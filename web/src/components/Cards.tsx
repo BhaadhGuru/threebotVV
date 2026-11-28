@@ -224,7 +224,8 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
     if (!q.multiSelect) submit(next);
   };
   const selection = pending ? answers[q.id] : resolved ? answered[q.id] : undefined;
-  const chosen = (value: string) => Array.isArray(selection) ? selection.includes(value) : selection === value;
+  const checklist = pending && q.multiSelect === true;
+  const chosen = (value: string) => Array.isArray(selection) ? selection.includes(value) : !checklist && selection === value;
   const values = resolved ? Array.isArray(selection) ? selection : typeof selection === "string" ? [selection] : [] : [];
   const customValues = values.filter((value) => !q.options.some((option) => (option.value ?? option.label) === value));
   const customAnswer = showCustom ? customQuestionAnswer(q, custom) : null;
@@ -248,8 +249,6 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
   const last = activeStep === questions.length - 1;
   const row = q.options.length <= 3 && q.options.every((option) => option.label.length <= 24);
   const notes = q.options.map((option) => option.description).filter(Boolean).join(" · ");
-  // Pending multi-select rows are checkboxes; the picked names are listed in pick order.
-  const checklist = pending && q.multiSelect === true;
   const picked = checklist && Array.isArray(selection) ? selection.map((value) => q.options.find((option) => (option.value ?? option.label) === value)?.label ?? value) : [];
 
   return (
@@ -261,11 +260,10 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
       {resolved && <span className="sr-only">Answered</span>}
       {!pending && !resolved && <p className="question-terminal-status">{statusLabel}</p>}
       {pending && q.multiSelect && <p className="question-hint">Choose all that apply</p>}
-      {picked.length > 0 && <ul className="question-picked" aria-label="Picked">{picked.map((label, index) => <li key={index}>{label}</li>)}</ul>}
       {takeOver && <div className="pb-2"><Pill onClick={() => openDialog({ kind: "computer", slug: bot.slug })} className="w-full"><Monitor size={14} /> Take over</Pill></div>}
       {resolved && <div className="question-answer-summary"><span>Your answer</span><p>{values.map(value => q.options.find(option => (option.value ?? option.label) === value)?.label ?? value).join(", ")}</p></div>}
       {/* Short choices are small pills in a row, with what they mean in one quiet line underneath. */}
-      <div className="question-options" data-layout={row ? "row" : "stack"} data-checklist={checklist || undefined} data-picked={picked.length > 0 || undefined}>
+      <div className="question-options" data-layout={row ? "row" : "stack"} data-checklist={checklist || undefined}>
         {q.options.map((option, index) => {
           const value = option.value ?? option.label;
           if (resolved && !chosen(value)) return null;
@@ -283,6 +281,7 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
           : <button type="button" disabled={response.disabled} onClick={revealCustom} className="question-custom-trigger">Something else</button>)}
       </div>
       {row && pending && notes && <p className="question-option-notes">{notes}</p>}
+      {picked.length > 0 && <ul className="question-picked" aria-label="Picked">{picked.map((label, index) => <li key={index}>{label}</li>)}</ul>}
       {showFooter && <div className="question-card-footer">
         {multiple && <div role="status" className="question-progress" aria-label={`Question ${activeStep + 1} of ${questions.length}`}><span className="question-step-label">Step {activeStep + 1} of {questions.length}</span>{questions.map((question, index) => <span key={question.id} aria-hidden="true" className="question-progress-dot" data-active={index === activeStep} />)}</div>}
         <div className="question-navigation-actions">
