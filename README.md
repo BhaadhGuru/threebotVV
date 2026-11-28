@@ -2,15 +2,15 @@
 
 <h1 align="center">Threebot</h1>
 
-<p align="center"><b>Your Bot is a T3 thread.</b><br />Personal agents on T3 Code, on your own subscriptions.</p>
+<p align="center"><b>Your Bot is a T3 thread.</b><br />Open-source, self-hosted personal AI agents on T3 Code, on your own subscriptions.</p>
 
-<p align="center"><a href="https://bot.swk.tools/"><b>Website</b></a> · <a href="https://t3.codes">T3 Code</a></p>
+<p align="center"><a href="https://bot.swk.tools/"><b>Website</b></a> · <a href="https://bot.swk.tools/docs/">Docs</a> · <a href="https://bot.swk.tools/llms.txt">llms.txt</a> · <a href="https://t3.codes">T3 Code</a></p>
 
 ![The ball looking over the Threebot desktop app](docs/assets/hero.webp)
 
-You already have [T3 Code](https://github.com/pingdotgg/t3code) and the AI plan behind it. Threebot turns one long-lived T3 thread into someone you can message: a Bot with a face, a memory and a place on your phone. It does what a personal assistant does, faster, and runs your other threads for you.
+**Threebot** is an open-source, self-hosted personal AI agents app built on [T3 Code](https://github.com/pingdotgg/t3code). Think Grok Bot, but you host it on your own machine and run it on the AI subscriptions or local models you already pay for.
 
-Nothing new to pay for. Threebot doesn't resell AI; your Bots use the subscriptions T3 Code already has.
+An open-source alternative to Grok Bot, OpenClaw, and hosted personal AI assistants: each Bot is a long-lived T3 thread with a face, Markdown memory, scheduled routines, an encrypted login vault, connected apps, and an installable messaging app on your phone. Nothing new to pay for — Threebot doesn't resell AI; your Bots use the subscriptions T3 Code already has.
 
 | First the Bot | Then its thread, with the same face |
 |---|---|
@@ -29,6 +29,52 @@ Nothing new to pay for. Threebot doesn't resell AI; your Bots use the subscripti
 | ![Do this every weekday at 8](web/public/welcome/img/routine-chat.webp) | ![Threebot's model selector](web/public/welcome/img/model-sheet.webp) |
 
 The screens are real runs on sample data.
+
+## Run it
+
+You need [T3 Code](https://t3.codes) on the same machine, with a provider signed in, and Node 22.18 or newer.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/swk-tools/threebot/main/install.sh | sh
+threebot up
+```
+
+On Windows, download `Threebot-Setup-<version>.exe` from [releases](https://github.com/swk-tools/threebot/releases) for a one-click install with no admin prompt, or the portable bundle (`Threebot-<version>-win64.zip`): unzip it and double-click `Threebot.exe`. Both install into `%LOCALAPPDATA%\Programs\Threebot`, add Start Menu and Startup shortcuts, start the gateway and open the app; Node and the icon come with them. Or use PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/swk-tools/threebot/main/install.ps1 | iex
+threebot up
+```
+
+The installer downloads the latest [release](https://github.com/swk-tools/threebot/releases), checks it against the release's SHA-256 sums and installs it in `~/.threebot`. `threebot up` asks T3 Code for a token, starts Threebot as a background service (launchd on macOS, systemd on Linux, the Startup folder on Windows) and prints its address, <http://127.0.0.1:3780>. Open it and create your first Bot.
+
+To use it on your phone, open **Settings → Remote access**:
+
+- **Tailscale**, one click: a private `https://…ts.net` link only you can open, from your own devices.
+- **Cloudflare**, one click after setting a password: a public `trycloudflare.com` link that works anywhere, with no Cloudflare account.
+- **Your own domain with Google sign-in**, through Cloudflare Access: [the guide](docs/cloudflare-access.md).
+
+**Settings → Updates** shows new releases and installs them, like T3 Code: it downloads and checks the new version, restarts the service, and goes back to the old one if the new one doesn't start. From a terminal, run `threebot update`. `threebot help` lists the other commands.
+
+**Settings → Usage stats** can share anonymous usage stats (versions, Bot and routine counts in ranges, and token counts per model). They are off unless you turn them on, and Settings shows the exact data before it's sent. [PRIVACY.md](PRIVACY.md) lists every field.
+
+Threebot listens on `127.0.0.1` by default, with no sign-in. [docs/self-hosting.md](docs/self-hosting.md) covers the other ways to expose it.
+
+### From source
+
+```sh
+git clone https://github.com/swk-tools/threebot.git
+cd threebot
+npm run setup
+
+cp .env.example .env
+t3 auth session issue --ttl 30d --label threebot --token-only   # paste into T3_TOKEN
+npm start
+```
+
+If T3 Code isn't on port 3773, set `T3_URL` in `.env`. A checkout updates with `git pull && npm run setup`.
+
+A Bot is a T3 thread, so it runs on whatever T3 Code runs: Claude, Codex, Cursor, Grok Build, OpenCode, Antigravity, Muse Code, Pi, fx, ACP agents such as Hermes, and local models. Threebot is tested on Claude and Codex. Pi and Antigravity need one extra step to load the Bot's MCP tools; see [docs/harnesses.md](docs/harnesses.md).
 
 ## What's in it
 
@@ -55,52 +101,6 @@ Everything stays a normal T3 thread, so you can open any of it in T3 Code at any
 - **Connected apps.** Gmail, GitHub, Slack and the rest, powered by [Executor](https://executor.sh), if you run it.
 - **Independent Bots.** A Bot decides and acts on its own, then tells you what it did. It stops to ask only for what's yours to decide, like your money or your identity, and for anything on your Always Ask list. See [SECURITY.md](SECURITY.md).
 - **A face.** The ball's weather tells you what it's doing: storms, aurora, a moon when it's asleep. Prefer an object? Pick one of 22 from [Open Bot Avatar](https://github.com/DominikScholz/open-bot-avatar) by Dominik Scholz, or ask your Bot to draw itself.
-
-## Run it
-
-You need [T3 Code](https://t3.codes) on the same machine, with a provider signed in, and Node 22.18 or newer.
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/RokaSwK/threebot/main/install.sh | sh
-threebot up
-```
-
-On Windows, download `Threebot-Setup-<version>.exe` from [releases](https://github.com/RokaSwK/threebot/releases) for a one-click install with no admin prompt, or the portable bundle (`Threebot-<version>-win64.zip`): unzip it and double-click `Threebot.exe`. Both install into `%LOCALAPPDATA%\Programs\Threebot`, add Start Menu and Startup shortcuts, start the gateway and open the app; Node and the icon come with them. Or use PowerShell:
-
-```powershell
-irm https://raw.githubusercontent.com/RokaSwK/threebot/main/install.ps1 | iex
-threebot up
-```
-
-The installer downloads the latest [release](https://github.com/RokaSwK/threebot/releases), checks it against the release's SHA-256 sums and installs it in `~/.threebot`. `threebot up` asks T3 Code for a token, starts Threebot as a background service (launchd on macOS, systemd on Linux, the Startup folder on Windows) and prints its address, <http://127.0.0.1:3780>. Open it and create your first Bot.
-
-To use it on your phone, open **Settings → Remote access**:
-
-- **Tailscale**, one click: a private `https://…ts.net` link only you can open, from your own devices.
-- **Cloudflare**, one click after setting a password: a public `trycloudflare.com` link that works anywhere, with no Cloudflare account.
-- **Your own domain with Google sign-in**, through Cloudflare Access: [the guide](docs/cloudflare-access.md).
-
-**Settings → Updates** shows new releases and installs them, like T3 Code: it downloads and checks the new version, restarts the service, and goes back to the old one if the new one doesn't start. From a terminal, run `threebot update`. `threebot help` lists the other commands.
-
-**Settings → Usage stats** can share anonymous usage stats (versions, Bot and routine counts in ranges, and token counts per model). They are off unless you turn them on, and Settings shows the exact data before it's sent. [PRIVACY.md](PRIVACY.md) lists every field.
-
-Threebot listens on `127.0.0.1` by default, with no sign-in. [docs/self-hosting.md](docs/self-hosting.md) covers the other ways to expose it.
-
-### From source
-
-```sh
-git clone https://github.com/RokaSwK/threebot.git
-cd threebot
-npm run setup
-
-cp .env.example .env
-t3 auth session issue --ttl 30d --label threebot --token-only   # paste into T3_TOKEN
-npm start
-```
-
-If T3 Code isn't on port 3773, set `T3_URL` in `.env`. A checkout updates with `git pull && npm run setup`.
-
-A Bot is a T3 thread, so it runs on whatever T3 Code runs: Claude, Codex, Cursor, Grok Build, OpenCode, Antigravity, Muse Code, Pi, fx, ACP agents such as Hermes, and local models. Threebot is tested on Claude and Codex. Pi and Antigravity need one extra step to load the Bot's MCP tools; see [docs/harnesses.md](docs/harnesses.md).
 
 ## How it works
 
