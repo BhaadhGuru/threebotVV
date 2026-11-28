@@ -113,7 +113,8 @@ export function parseTailscaleStatus(json: string | TailscaleStatusJson) {
 export type TailscaleStatus = { installed: boolean; error?: string } & Partial<ReturnType<typeof parseTailscaleStatus>>;
 /** The fields of `tailscale serve status --json` this file reads. */
 export interface ServeConfig {
-  TCP?: Record<string, unknown>;
+  TCP?: Record<string, { HTTPS?: boolean } | null>;
+  Foreground?: Record<string, ServeConfig | null>;
   Web?: Record<string, { Handlers?: Record<string, { Proxy?: string } | null> } | null>;
 }
 
@@ -136,7 +137,31 @@ export function serveOwner(serveJson: ServeConfig | null | undefined, port: numb
   }
   return null;
 }
+function findHttpsServePort(serve: ServeConfig, dnsName: string, listenerPort: number, savedPort?: number): number | null {
+  const configs = [...Object.values(serve.Foreground ?? {}), serve];
+  const loopback = new URL(`http://127.0.0.1:${listenerPort}`).href;
+  const localhost = new URL(`http://localhost:${listenerPort}`).href;
+  const seenPorts = new Set<string>();
+  for (const config of configs) {
+    for (const [port, handler] of Object.entries(config?.TCP ?? {})) {
+      if (seenPorts.has(port)) continue;
+      seenPorts.add(port);
+      if (!handler?.HTTPS || (savedPort !== undefined && Number(port) !== savedPort)) continue;
+      const proxy = config?.Web?.[`${dnsName}:${port}`]?.Handlers?.["/"]?.Proxy;
+      const target = URL.parse(proxy ?? "")?.href;
+      if (target === loopback || target === localhost) return Number(port);
+    }
+  }
+  return null;
+}
+
 export const tailnetUrl = (dnsName: string, port: number) => `https://${dnsName}${Number(port) === 443 ? "" : `:${port}`}`;
+
+/** The app opens at the HTTPS origin; credentials, paths and query strings stay out of shared links. */
+export function remoteAppOrigin(appUrl: string): string | null {
+  const url = URL.parse(appUrl);
+  return url?.protocol === "https:" ? url.origin : null;
+}
 
 /** What the gateway uses of createTailscale (tests stand in for it). */
 export interface TailscaleControl {
@@ -287,9 +312,13 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     const saved = await store.read();
     const ts = await tailscale.status();
     let tailnet: { url: string; serving: boolean } | null = null;
-    if (ts.installed && ts.running && ts.dnsName && saved.tailscale?.enabled) {
-      const owner = serveOwner(await tailscale.serveConfig(), saved.tailscale.httpsPort);
-      tailnet = { url: tailnetUrl(ts.dnsName, saved.tailscale.httpsPort), serving: owner === `http://127.0.0.1:${tailnetPort()}` };
+    const savedPort = !envTailnet && saved.tailscale?.enabled ? saved.tailscale.httpsPort : undefined;
+    if (ts.installed && ts.running && ts.dnsName && (envTailnet || savedPort)) {
+      const config = await tailscale.serveConfig();
+      const listenerPort = exposure.tailnetPort;
+      const activePort = listenerPort > 0 && ts.https !== false ? findHttpsServePort(config, ts.dnsName, listenerPort, savedPort) : null;
+      const httpsPort = savedPort ?? activePort;
+      if (httpsPort) tailnet = { url: tailnetUrl(ts.dnsName, httpsPort), serving: activePort !== null };
     }
     return {
       password: { set: await hasPassword(), fromEnv: Boolean(envPassword) },

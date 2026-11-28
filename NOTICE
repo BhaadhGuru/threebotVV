@@ -16,6 +16,10 @@ Open Bot Avatar (https://github.com/DominikScholz/open-bot-avatar)
   Object avatars use the open-bot-avatar package. server/object-avatars.json holds its example and
   gallery definitions. Copyright (c) 2026 Dominik Scholz, MIT License.
 
+uqr (https://github.com/unjs/uqr)
+  Generates QR codes in the browser. Copyright (c) Project Nayuki and
+  Copyright (c) 2023 Anthony Fu <https://github.com/antfu>, under the MIT license below.
+
 Executor (https://executor.sh)
   Connected apps run through Executor when you set it up.
 
