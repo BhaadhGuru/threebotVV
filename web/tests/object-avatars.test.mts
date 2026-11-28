@@ -55,12 +55,17 @@ test("imports get their own id and a readable error", () => {
   assert.equal(importDefinition("{}").ok, false);
 });
 
-test("busy objects keep looking up after the renderer's thinking state becomes dots", () => {
+test("object avatars map thread activity to the renderer's six states", () => {
   assert.deepEqual(objectLook("idle"), { state: "idle", mood: "neutral" });
-  assert.equal(objectLook("working").state.id, "threebot-look-up");
-  assert.equal(objectLook("waiting").state, objectLook("working").state);
-  assert.deepEqual(objectLook("celebrate"), { state: "idle", mood: "happy" });
-  assert.deepEqual(objectLook("failed"), { state: "idle", mood: "neutral" });
+  assert.deepEqual(objectLook("thinking"), { state: "thinking", mood: "neutral" });
+  for (const phase of ["working", "searching", "writing", "receiving", "orbit", "waking"]) {
+    assert.deepEqual(objectLook(phase), { state: "working", mood: "neutral" });
+  }
+  assert.deepEqual(objectLook("waiting"), { state: "waiting", mood: "neutral" });
+  assert.deepEqual(objectLook("failed"), { state: "blocked", mood: "neutral" });
+  assert.deepEqual(objectLook("happy"), { state: "done", mood: "happy" });
+  assert.deepEqual(objectLook("celebrate"), { state: "done", mood: "happy" });
+  assert.deepEqual(objectLook("sleeping"), { state: "idle", mood: "neutral" });
 });
 
 const side = (patch = {}) => ({ id: "s", title: "Side", status: "idle", activeRunId: null, latestRunId: "r1", latestRunCompletedAt: "2026-11-06T10:00:01Z", pendingRuntimeRequest: null, archivedAt: null,

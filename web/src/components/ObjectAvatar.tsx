@@ -3,7 +3,7 @@ import type { AvatarDefinition } from "open-bot-avatar";
 import { mountAvatar, type AvatarOptions, type CanvasMaterial } from "open-bot-avatar/dom";
 import type { AvatarOptions as LegacyOptions } from "open-bot-avatar-legacy/dom";
 import { botColor, fillInk, type AvatarState } from "../lib/character";
-import { isLegacyDefinition, objectColors, objectLook, resolvedObjectColor } from "../lib/objectAvatars";
+import { isLegacyDefinition, legacyObjectMood, objectColors, objectLook, resolvedObjectColor } from "../lib/objectAvatars";
 import { useApp } from "../store";
 import { avatarMaterial, type AvatarMaterialName } from "../../../shared/avatar-material.mts";
 
@@ -38,16 +38,16 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
   const fill = botColor(color), ink = fillInk(fill), eye = ink?.eye ?? EYE;
   const colors = () => live ? { color: fill, eyeColor: finish === "flat" ? eye : resolvedObjectColor(host.current!, eye) } : objectColors(host.current!, fill, eye);
   const options = (): AvatarOptions => ({ definition, ...colors(), ...objectLook(state), material: finish, still: !live, followPointer: live, label: "" });
-  const latest = useRef(options);
-  latest.current = options;
+  const latest = useRef({ state, options });
+  latest.current = { state, options };
 
   useLayoutEffect(() => {
     const element = host.current!;
     let disposed = false;
     if (legacy) {
       const originalOptions = (): LegacyOptions => {
-        const current = latest.current();
-        const mood = current.mood === "happy" ? "happy" : typeof current.state === "object" ? "thinking" : "idle";
+        const current = latest.current.options();
+        const mood = legacyObjectMood(latest.current.state);
         return { definition: current.definition, color: current.color, eyeColor: current.eyeColor, mood, still: current.still, followPointer: current.followPointer, label: current.label };
       };
       void import("open-bot-avatar-legacy/dom").then(({ mountAvatar: mountLegacy }) => {
@@ -56,8 +56,8 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
         avatar.current = { refresh: () => mounted.update(originalOptions()), destroy: () => mounted.destroy() };
       }).catch(() => { /* The optional compatibility renderer can be unavailable offline. */ });
     } else {
-      const mounted = mountAvatar(element, latest.current());
-      avatar.current = { refresh: () => mounted.update(latest.current()), destroy: () => mounted.destroy() };
+      const mounted = mountAvatar(element, latest.current.options());
+      avatar.current = { refresh: () => mounted.update(latest.current.options()), destroy: () => mounted.destroy() };
     }
     return () => {
       disposed = true;

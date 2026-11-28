@@ -12,6 +12,10 @@ import type { AvatarMaterialName } from "../../../shared/avatar-material.mts";
 export { SHAPE_NAMES, COLORS, COLOR_NAMES, botColor } from "../lib/character";
 export type { AppAvatarState, AvatarState } from "../lib/character";
 
+export function useObjectDefinition({ shape = "sphere", picture, definition }: { shape?: string; picture?: string | null; definition?: unknown }, enabled = true) {
+  return useApp((s) => enabled && !picture && isObjectShape(shape) ? safeDefinition(definition) ?? objectDefinition(shape, Object.values(s.bots)) ?? objectDefinition(shape, Object.values(s.historicalBots)) : null);
+}
+
 export function Avatar({
   shape = "sphere",
   color = "teal",
@@ -36,7 +40,7 @@ export function Avatar({
   definition?: unknown;
   still?: boolean;
 }) {
-  const object = useApp((s) => !picture && isObjectShape(shape) ? safeDefinition(definition) ?? objectDefinition(shape, Object.values(s.bots)) ?? objectDefinition(shape, Object.values(s.historicalBots)) : null);
+  const object = useObjectDefinition({ shape, picture, definition });
   const svg = useRef<SVGSVGElement>(null);
   const player = useRef<AvatarPlayer | null>(null);
   // An object nobody can resolve, such as one a Bot wrote badly, falls back to the ball.

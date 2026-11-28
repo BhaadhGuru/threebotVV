@@ -208,6 +208,19 @@ test("AvatarPicker returns chosen identity and disables saves while busy", async
 });
 
 const avatarBot = { slug: "example", name: "Example", shape: "sphere", color: "teal", projectId: null, mainThreadId: "example-main" };
+
+test("a waiting Bot switched from an object to a ball immediately uses the phone roster's quiet pose", async (t) => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const bot = { ...avatarBot, shape: "object:book", pinned: true };
+  useApp.setState({ bots: { [bot.slug]: bot }, threads: { [bot.mainThreadId]: { pendingRuntimeRequest: { id: "question" } } }, sidebarCompact: false });
+  await render(h(Sidebar, { wide: true }));
+  const state = () => host.querySelector(".pinned-bot [data-avatar-state]")?.getAttribute("data-avatar-state");
+  assert.equal(state(), "waiting");
+
+  await act(async () => useApp.setState({ bots: { [bot.slug]: { ...bot, shape: "ball" } } }));
+  assert.equal(state(), "idle");
+});
 test("T3 is the final unlabeled grid tile and keeps the color palette visible", async () => {
   let saved = { ...avatarBot };
   useApp.setState({ bots: { example: saved } });
