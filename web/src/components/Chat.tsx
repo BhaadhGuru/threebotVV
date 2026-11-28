@@ -171,6 +171,8 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
     : data?.stale ? "Saved copy" : statusLine(status);
 
   const { scroller, showJump, onScrollCapture, onUserScrollIntent, visibleEntries, hiddenCount, loadEarlier } = useChatScroll({ threadKey: threadId ?? `bot:${bot.slug}`, loaded: data?.loaded === true, entries });
+  // Only the latest messages are mounted, so the day they open on can have its divider further up.
+  const openDay = visibleEntries[0]?.kind === "date" ? undefined : entries.slice(0, hiddenCount).findLast((e) => e.kind === "date");
   // Older rows of a bounded thread come from T3 page by page; reveal them once they've rendered as hidden entries.
   const [olderLoading, setOlderLoading] = useState(false);
   const [revealOlder, setRevealOlder] = useState(false);
@@ -250,6 +252,7 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
             <BotBubble text={`Hey${settings?.userName ? ` ${settings.userName}` : ""}, good to meet you. What do you want me around for? Anything concrete, or more of a general sidekick?`} />
           )}
           {(hiddenCount > 0 || (data?.hasMoreHistory && !offline && !data.stale)) && <button className="mx-auto my-3 rounded-full bg-card px-4 py-2 text-[13px] text-muted hover:bg-hover disabled:opacity-60" disabled={olderLoading} onClick={showEarlier}>{olderLoading ? "Loading…" : "Load earlier messages"}</button>}
+          {openDay?.kind === "date" && <DateSep at={openDay.at} />}
           {visibleEntries.map((e, i) => (
             <div key={e.id} className="contents" data-chat-entry={e.id}>
               <EntryView entry={e} prev={visibleEntries[i - 1]} bot={bot} threadId={threadId!} onOpenFile={setOpenFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} />
