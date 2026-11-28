@@ -4,12 +4,13 @@ import type { Bot, ModelSelection, Run, RuntimeRequest, ScheduledTask, TurnItem 
 import { botDelivery, shortToolName } from "./botMessages";
 import { findRequest, questionAnswerMessageId, requestStatus } from "./runtimeRequests";
 import { parseReply } from "./reply";
+import { startsDay } from "./messageTime";
 
 // Turns T3 turn items into chat entries: bubbles, cards and
 // a few centered event lines. Raw tool activity stays hidden.
 
 export type Entry =
-  | { kind: "date"; id: string; label: string }
+  | { kind: "date"; id: string; at: string }
   | { kind: "user"; id: string; text: string; attachments: any[]; at: string; replyTo: string | null; runId: string | null }
   | { kind: "peer"; id: string; text: string; at: string; fromBot: Bot | null; fromName: string }
   | { kind: "bot"; id: string; text: string; at: string; streaming: boolean; attachments: any[]; runId: string | null }
@@ -58,19 +59,6 @@ function parseInput(i: TurnItem): any {
   return v ?? {};
 }
 
-function dayLabel(iso: string) {
-  const d = new Date(iso);
-  const now = new Date();
-  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const sameDay = d.toDateString() === now.toDateString();
-  const y = new Date(now);
-  y.setDate(now.getDate() - 1);
-  if (sameDay) return `Today ${time}`;
-  if (d.toDateString() === y.toDateString()) return `Yesterday ${time}`;
-  const diff = (now.getTime() - d.getTime()) / 86400000;
-  if (diff < 6) return `${d.toLocaleDateString([], { weekday: "long" })} ${time}`;
-  return `${d.toLocaleDateString([], { month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" })} ${time}`;
-}
 
 function relPath(fileName: string, root: string) {
   return fileName.startsWith(root) ? fileName.slice(root.length).replace(/^\/+/, "") : fileName.replace(/^\.\//, "");
@@ -135,16 +123,15 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
     return id ? [id] : [];
   }));
   const out: Entry[] = [];
-  let lastAt = 0;
+  let lastAt: string | undefined;
   const memoryRuns = new Set<string>();
   const filesSeen = new Set<string>();
   const fillsSeen = new Set<string>();
 
   const stamp = (iso: string | null | undefined, id: string) => {
-    if (!iso) return;
-    const t = new Date(iso).getTime();
-    if (t - lastAt > 45 * 60 * 1000) out.push({ kind: "date", id: `date-${id}`, label: dayLabel(iso) });
-    lastAt = t;
+    if (!iso || Number.isNaN(Date.parse(iso))) return;
+    if (startsDay(iso, lastAt)) out.push({ kind: "date", id: `date-${id}`, at: iso });
+    lastAt = iso;
   };
 
   for (const i of sorted) {
@@ -303,14 +290,18 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   // A run that showed a page inline doesn't also need a card for the copy it saved to the Library.
   const pageRuns = new Set(out.flatMap((e) => (e.kind === "page" ? [items.find((i) => i.id === e.id)?.runId] : [])).filter(Boolean));
   const entries = out.filter((e) => !(e.kind === "file" && e.path.endsWith(".html") && pageRuns.has(e.item.runId)));
-  for (const call of ctx.voiceCalls ?? []) {
-    const next = entries.findIndex((e) => "at" in e && e.at > call.at);
-    entries.splice(next < 0 ? entries.length : next, 0, { kind: "voice-call", id: `voice-${call.at}`, seconds: call.seconds, at: call.at });
-  }
-  for (const report of [...(ctx.routineReports ?? [])].sort((a, b) => a.at.localeCompare(b.at))) {
-    const next = entries.findIndex((e) => "at" in e && e.at > report.at);
-    entries.splice(next < 0 ? entries.length : next, 0, { kind: "routine-report", ...report, id: `routine-report:${report.id}` });
-  }
+  // Later than `at`; a day divider only counts when it opens another day than `at`'s.
+  const after = (at: string) => (e: Entry) => "at" in e && e.at > at && (e.kind !== "date" || startsDay(e.at, at));
+  // A call or report can be the only thing on its day, so it may open that day itself.
+  const place = (entry: Extract<Entry, { kind: "voice-call" | "routine-report" }>) => {
+    const next = entries.findIndex(after(entry.at));
+    const index = next < 0 ? entries.length : next;
+    const before = entries.slice(0, index).findLast((e) => "at" in e);
+    const opens = startsDay(entry.at, before && "at" in before ? before.at : undefined);
+    entries.splice(index, 0, ...(opens ? [{ kind: "date" as const, id: `date-${entry.id}`, at: entry.at }] : []), entry);
+  };
+  for (const call of ctx.voiceCalls ?? []) place({ kind: "voice-call", id: `voice-${call.at}`, seconds: call.seconds, at: call.at });
+  for (const report of [...(ctx.routineReports ?? [])].sort((a, b) => a.at.localeCompare(b.at))) place({ kind: "routine-report", ...report, id: `routine-report:${report.id}` });
   // A Bot can keep posting after it asks; an open question stays last so the user can find it.
   const open = (e: Entry) => e.kind === "question" && requestStatus(e.item, e.request) === "pending";
   return [...entries.filter((e) => !open(e)), ...entries.filter(open)];

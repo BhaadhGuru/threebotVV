@@ -7,6 +7,7 @@ import { MOBILE_CHAT_QUERY } from "../lib/chatBehavior";
 import { sentenceAt } from "../lib/reply";
 import { EmojiPicker } from "./EmojiPicker";
 import "./ChatMessageActions.css";
+import { fullTime } from "../lib/messageTime";
 
 type ActionState = "idle" | "copying" | "copied" | "copy-error" | "marking-unread" | "marked-unread" | "unread-error" | "selection-error";
 const QUICK_REACTIONS = ["👍", "👎", "❤️", "😂", "🎉", "😮", "🔥", "👀", "🙏", "😢", "💯"];
@@ -50,7 +51,7 @@ function renderedMessageText(body: HTMLElement) {
 }
 
 /** Message content stays mounted while actions and native text selection open. */
-export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onCite, side, children, className = "" }: { text: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string) => void; onCite?: (text: string) => void; side: "user" | "bot"; children: ReactNode; className?: string }) {
+export function ChatMessageActions({ text, at, threadId, itemId, runId, onReply, onCite, side, children, className = "" }: { text: string; at?: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string) => void; onCite?: (text: string) => void; side: "user" | "bot"; children: ReactNode; className?: string }) {
   const [position, setPosition] = useState<MenuAt | null>(null);
   const [citeAt, setCiteAt] = useState<{ style: CSSProperties; preview?: string } | null>(null);
   const [picking, setPicking] = useState(false);
@@ -342,6 +343,7 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
     <div className="chat-message-action-backdrop" data-mobile={sheet} onPointerDown={(event) => event.stopPropagation()} onClick={close} />
     <div ref={menu} role="menu" aria-label="Message actions" data-mobile={sheet} className="chat-message-action-menu" style={sheet ? undefined : { left, top: position.bottom === undefined ? top : undefined, bottom: position.bottom, maxHeight: position.maxHeight, maxWidth: sentenceMenu && viewport ? viewport.width - 16 : undefined, overflowY: sentenceMenu ? "auto" : undefined }}>
       <button type="button" className="chat-message-sheet-dismiss" aria-label="Close message actions" onClick={close}><span aria-hidden="true" /></button>
+      {at && !picking && !Number.isNaN(Date.parse(at)) && <p>{fullTime(new Date(at))}</p>}
       {picking ? <EmojiPicker onBack={() => setPicking(false)} onPick={react} /> : <>
       {position.sentence && <div role="group" aria-label="Cite" className="chat-message-action-group">
         <button type="button" role="menuitem" onPointerDown={keepSelection} onMouseDown={keepSelection} onClick={cite}><TextQuote size={20} aria-hidden="true" />{window.getSelection()?.toString() === position.quote ? "Cite sentence" : "Cite selection"}</button>

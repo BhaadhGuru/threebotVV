@@ -8,6 +8,7 @@ import { sameTaskBot } from "../lib/threadFamily";
 import { Pill, Spinner } from "./ui";
 import { answerQuestion, answerSecret, assetUrl, dismissQuestion, openDialog, respondRequest, selectThread, useApp } from "../store";
 import { timeAgo } from "../lib/projects";
+import { clockTime, dayLabel, fullTime } from "../lib/messageTime";
 import { assetKey, assetSource } from "../lib/assetCopies";
 import type { Entry } from "../lib/transcript";
 import type { Bot } from "../lib/types";
@@ -17,9 +18,20 @@ import "./RequestCards.css";
 import "./AutomatedCard.css";
 import "./PageCard.css";
 
-export function DateSep({ label }: { label: string }) {
-  return <div className="py-3 text-center text-[12px] text-muted">{label}</div>;
+export function DateSep({ at }: { at: string }) {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
+  return <div className="py-3 text-center text-[12px] text-muted"><time dateTime={at} title={fullTime(date)}>{dayLabel(date)}</time></div>;
 }
+
+/** A bubble's time of day. Hover shows the full date; a tap toggles it, for touch screens. */
+export const MessageTime = memo(function MessageTime({ at, className }: { at: string; className?: string }) {
+  const [full, setFull] = useState(false);
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
+  const long = fullTime(date);
+  return <time dateTime={at} title={long} onClick={() => setFull(!full)} className={clsx("select-none text-[11px] leading-4 text-faint tabular-nums", className)}>{full ? long : clockTime(date)}</time>;
+});
 
 const EVENT_ICON = {
   routine: <Clock size={13} />,

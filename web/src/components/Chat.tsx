@@ -6,7 +6,7 @@ import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent } from "./BotMention";
 import { BotExchange } from "./BotExchange";
-import { ApprovalCard, AutomatedCard, DateSep, ErrorLine, EventLine, FileCard, PageCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ToolImage, useBotsByThread } from "./Cards";
+import { ApprovalCard, AutomatedCard, DateSep, ErrorLine, MessageTime, EventLine, FileCard, PageCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ToolImage, useBotsByThread } from "./Cards";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
 import { workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
 import { fileGlyphKind, fileTypeLabel, messageFileLinks, soloFileLinkParagraph, soloMarkdownLink, aboutFilePrompt } from "../lib/fileCards";
@@ -308,7 +308,7 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
   const tight = prev && prev.kind === entry.kind && (entry.kind === "bot" || entry.kind === "user");
   switch (entry.kind) {
     case "date":
-      return <DateSep label={entry.label} />;
+      return <DateSep at={entry.at} />;
     case "event":
       return <EventLine entry={entry} />;
     case "routine-report":
@@ -324,7 +324,7 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
     case "user":
       return (
         <MessageImages>
-        <ChatMessageActions text={entry.text} threadId={threadId} itemId={entry.id} runId={entry.runId} onReply={onReply} onCite={onCite} side="user" className={clsx("fade-up flex flex-col items-end", tight ? "mt-1" : "mt-3")}>
+        <ChatMessageActions text={entry.text} at={entry.at} threadId={threadId} itemId={entry.id} runId={entry.runId} onReply={onReply} onCite={onCite} side="user" className={clsx("fade-up flex flex-col items-end", tight ? "mt-1" : "mt-3")}>
           {entry.replyTo && <ReplyChip quote={entry.replyTo} />}
           {entry.attachments.length > 0 && <AttachmentList attachments={entry.attachments} onAsk={onAsk} />}
           {entry.text && (
@@ -335,16 +335,20 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
               <UserMessageText text={entry.text} muted={accent === "bot" && bubbleColors(bot.color) !== null} />
             </div>
           )}
+        <MessageTime at={entry.at} className="mt-0.5 px-1" />
         </ChatMessageActions>
         </MessageImages>
       );
     case "peer":
       return (
-        <div className="chat-peer fade-up mt-1 flex items-end gap-2">
-          {entry.fromBot ? <Avatar shape={entry.fromBot.shape} color={entry.fromBot.color} picture={entry.fromBot.avatarImage} size={22} /> : <span className="size-[22px]" />}
-          <div className="md bubble rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px]">
-            <MessageImages><MessageContent text={entry.text} /></MessageImages>
+        <div className="fade-up mt-1">
+          <div className="chat-peer flex items-end gap-2">
+            {entry.fromBot ? <Avatar shape={entry.fromBot.shape} color={entry.fromBot.color} picture={entry.fromBot.avatarImage} size={22} /> : <span className="size-[22px]" />}
+            <div className="md bubble rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px]">
+              <MessageImages><MessageContent text={entry.text} /></MessageImages>
+            </div>
           </div>
+          <MessageTime at={entry.at} className="mt-0.5 block pl-[34px]" />
         </div>
       );
     case "bot":
@@ -352,7 +356,8 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
         <MessageImages>
           <div className={tight ? "mt-1" : "mt-3"}>
             {entry.attachments.length > 0 && <AttachmentList attachments={entry.attachments} align="start" onAsk={onAsk} />}
-            {entry.text && <BotBubble text={entry.text} threadId={threadId} itemId={entry.id} runId={entry.runId} onReply={onReply} onCite={onCite} />}
+            {entry.text && <BotBubble text={entry.text} at={entry.at} threadId={threadId} itemId={entry.id} runId={entry.runId} onReply={onReply} onCite={onCite} />}
+            <MessageTime at={entry.at} className="mt-0.5 block px-1" />
           </div>
         </MessageImages>
       );
@@ -377,14 +382,14 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
   }
 }
 
-export function BotBubble({ text, threadId, itemId, runId, onReply, onCite }: { text: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string) => void; onCite?: (text: string) => void }) {
+export function BotBubble({ text, at, threadId, itemId, runId, onReply, onCite }: { text: string; at?: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string) => void; onCite?: (text: string) => void }) {
   // Agents often write several short paragraphs; they read best as stacked bubbles.
   const workspace = useContext(WorkspaceFileContext);
   // A bubble that is only a file link is drawn by the file stack below, with its card, player or thumbnail.
   const parts = splitBubbles(text).filter((part) => !workspace || !soloMarkdownLink(part, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)));
   const stackPaths = useMemo(() => workspace ? new Set(messageFileLinks(text, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)).map((link) => link.path)) : null, [text, workspace]);
   return (
-    <ChatMessageActions text={text} threadId={threadId} itemId={itemId} runId={runId} onReply={onReply} onCite={onCite} side="bot">
+    <ChatMessageActions text={text} at={at} threadId={threadId} itemId={itemId} runId={runId} onReply={onReply} onCite={onCite} side="bot">
       <MessageImages>
         <FileStackContext.Provider value={stackPaths}>
         <div data-message-body="markdown" className="stack-left flex flex-col items-start gap-1">

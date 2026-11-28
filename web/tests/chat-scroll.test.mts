@@ -101,7 +101,7 @@ test('opening a large child bounds rendered history and earlier messages remain 
   await render(beta); await render(alpha, childId);
   assert.equal(host.querySelectorAll('[data-chat-entry]').length, count, 'return preserves expanded history');
   while (earlier()) await act(async () => earlier().click());
-  assert.equal(host.querySelector('[data-chat-entry="history-0"]')?.textContent, 'Message 0');
+  assert.equal(host.querySelector('[data-chat-entry="history-0"] [data-message-body]')?.textContent, 'Message 0');
   assert.match(host.textContent, /Message 749/);
 });
 

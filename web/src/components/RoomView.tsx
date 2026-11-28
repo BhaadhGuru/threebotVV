@@ -1,8 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowUp, ChevronLeft, ChevronRight, RefreshCw, Square, Users, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { BotLink } from "./BotMention";
-import { ApprovalCard, QuestionCard, SecretCard } from "./Cards";
+import { ApprovalCard, DateSep, MessageTime, QuestionCard, SecretCard } from "./Cards";
+import { startsDay } from "../lib/messageTime";
 import { MentionMenu } from "./MentionMenu";
 import { RichMarkdown } from "./RichMarkdown";
 import { RoomMembers } from "./RoomMembers";
@@ -273,7 +274,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             </div>
           )}
 
-          {timeline.map((row) => row.kind === "user" ? (
+          {timeline.map((row, index) => <Fragment key={row.id}>{startsDay(row.at, timeline[index - 1]?.at) && <DateSep at={row.at} />}{row.kind === "user" ? (
             <div key={row.id} className="fade-up mt-3 flex flex-col items-end">
               {!!row.turn.attachments?.length && <ChatAttachmentList attachments={row.turn.attachments} align="end" owner={`room:${roomId}`} />}
               {row.turn.text.trim() !== "" && (
@@ -281,6 +282,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
                   <UserMessageText text={row.turn.text} muted />
                 </div>
               )}
+              <MessageTime at={row.turn.at} className="mt-0.5 px-1" />
               {row.turn.status === "queued" && <p className="chat-model-switch">Queued · the room is answering first</p>}
               {row.turn.status !== "queued" && row.turn.status !== "running" && row.turn.attachments?.length && row.turn.attachments.every((attachment) => attachment.id.startsWith("pending-")) && (
                 <p className="pt-1 text-[11px] text-faint">No Bot received these files.</p>
@@ -296,7 +298,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
               <div className="min-w-0 w-full max-w-[85%]">
                 <div className="mb-1 flex items-baseline gap-2">
                   <span className="text-[12.5px] font-medium" style={{ color: botTextColor(row.member.color) }}>{row.member.name}</span>
-                  <span className="text-[11px] text-faint">{time(row.at)} · needs you</span>
+                  <span className="text-[11px] text-faint"><MessageTime at={row.at} /> · needs you</span>
                 </div>
                 {row.entry.kind === "approval"
                   ? <ApprovalCard entry={row.entry} threadId={row.threadId} />
@@ -311,7 +313,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
               <div className="min-w-0 flex-1">
                 <div className="mb-1 flex items-baseline gap-2">
                   <span className="text-[12.5px] font-medium" style={{ color: botTextColor(row.row.member.color) }}>{row.row.member.name}</span>
-                  <span className="text-[11px] text-faint">{time(row.at)}{row.row.late ? " · late" : ""}</span>
+                  <span className="text-[11px] text-faint"><MessageTime at={row.at} />{row.row.late ? " · late" : ""}</span>
                 </div>
                 <details className="group max-w-[85%] rounded-[12px] border border-line bg-card px-3 py-2">
                   <summary className="flex min-h-7 cursor-pointer list-none items-center gap-1.5 rounded-[8px] text-[12.5px] text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
@@ -348,14 +350,14 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
                 <div className="mb-1 flex items-baseline gap-2">
                   <span className="text-[12.5px] font-medium" style={{ color: botTextColor(row.reply.member.color) }}>{row.reply.member.name}</span>
                   {row.reply.member.removed && <span className="text-[11px] text-faint">left the room</span>}
-                  <span className="text-[11px] text-faint">{time(row.reply.at)}{row.reply.late ? " · late" : ""}</span>
+                  <span className="text-[11px] text-faint"><MessageTime at={row.reply.at} />{row.reply.late ? " · late" : ""}</span>
                 </div>
                 <div data-message-body="markdown" className="md bubble fade-up w-fit rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words">
                   <RichMarkdown bots={botNames} components={{ a: BotLink }}>{row.reply.text}</RichMarkdown>
                 </div>
               </div>
             </div>
-          ))}
+          )}</Fragment>)}
 
           {answering.map((member) => (
             <div key={`answering:${member.slug}`} className="fade-up flex items-center gap-2 py-2 pl-1 text-[13px]">
@@ -710,10 +712,4 @@ function taskState(status: string): "working" | "done" | "failed" | "stopped" {
   if (status === "completed") return "done";
   if (status === "failed" || status === "cancelled" || status === "rolled_back") return "failed";
   return "stopped";
-}
-
-function time(iso: string) {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
