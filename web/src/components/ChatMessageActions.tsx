@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { Check, Copy, MessageSquareDot, MoreHorizontal, Reply, SmilePlus, TextCursor, TextQuote } from "lucide-react";
 import { copyText } from "../lib/t3";
 import { markThreadUnread, toggleReaction, toast, useApp } from "../store";
@@ -12,12 +12,19 @@ type ActionState = "idle" | "copying" | "copied" | "copy-error" | "marking-unrea
 const QUICK_REACTIONS = ["👍", "👎", "❤️", "😂", "🎉", "😮", "🔥", "👀", "🙏", "😢", "💯"];
 type Point = { x: number; y: number };
 /** Where the menu opens. `bottom` anchors it above a selection that has no room below; `sentence` marks a long press, `quote` the sentence it picked. */
-type MenuAt = Point & { bottom?: number; sentence?: boolean; quote?: string };
+type MenuAt = Point & { bottom?: number; maxHeight?: number; sentence?: true; quote?: string };
 
 /** The long-press menu goes under the selection, or above it when the selection sits near the composer. */
 function menuUnder(range: Range, quote: string | undefined): MenuAt {
-  const rect = range.getBoundingClientRect(), view = window.visualViewport, height = (view?.offsetTop ?? 0) + (view?.height ?? window.innerHeight);
-  return rect.bottom + 360 < height ? { x: rect.left, y: rect.bottom + 8, sentence: true, quote } : { x: rect.left, y: 0, bottom: document.documentElement.clientHeight - rect.top + 8, sentence: true, quote };
+  const rect = range.getBoundingClientRect(), view = window.visualViewport;
+  const top = view?.offsetTop ?? 0, height = view?.height ?? window.innerHeight;
+  const upper = Math.min(rect.top, top + height), lower = Math.max(rect.bottom, top);
+  const above = upper - top - 16, below = top + height - lower - 16;
+  const anchor = { x: rect.left, sentence: true as const, quote };
+  // If the selection fills the viewport, keep the actions reachable over its edge.
+  if (Math.max(above, below) < 88) return { ...anchor, y: top + 8, maxHeight: height - 16 };
+  if (below >= 360 || below >= above) return { ...anchor, y: lower + 8, maxHeight: below };
+  return { ...anchor, y: 0, bottom: document.documentElement.clientHeight - upper + 8, maxHeight: above };
 }
 
 function interactive(target: EventTarget | null) {
@@ -55,10 +62,12 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
   const menu = useRef<HTMLDivElement>(null);
   const copyButton = useRef<HTMLButtonElement>(null);
   const operation = useRef<symbol | null>(null);
-  const hold = useRef<{ timer: number; point: Point } | null>(null);
-  const swipe = useRef<{ x: number; y: number; dx: number } | null>(null);
+  const hold = useRef<{ timer: number; point: Point; pointerId: number } | null>(null);
+  const swipe = useRef<(Point & { pointerId: number; dragging: boolean; stopListening: () => void }) | null>(null);
   // Long press selects the sentence and swipe cites the reply, on Bot replies only.
   const citable = !!onCite && side === "bot";
+  const menuOpen = position !== null;
+  const sentenceMenu = position?.sentence === true;
   const cancelHold = () => { if (hold.current) window.clearTimeout(hold.current.timer); hold.current = null; };
   const messageBody = () => wrapper.current?.querySelector<HTMLElement>("[data-message-body]");
   const ownsSelection = () => {
@@ -79,7 +88,7 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
 
   useEffect(() => {
     setPosition(null); setState("idle"); setSelecting(false); setPicking(false);
-    return () => { operation.current = null; cancelHold(); if (ownsSelection()) window.getSelection()?.removeAllRanges(); };
+    return () => { operation.current = null; cancelHold(); endSwipe(); if (ownsSelection()) window.getSelection()?.removeAllRanges(); };
   }, [text, threadId]);
   useEffect(() => {
     if (state !== "copied" && state !== "marked-unread") return;
@@ -98,7 +107,7 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
       const touch = window.matchMedia(MOBILE_CHAT_QUERY).matches;
       const composer = touch && wrapper.current?.closest(".chat-view")?.querySelector(".composer-shell")?.getBoundingClientRect();
       if (!last) setCiteAt(null);
-      else if (composer) setCiteAt({ preview: selection?.toString().replace(/\s+/g, " ").trim(), style: { left: composer.left, width: composer.width, bottom: document.documentElement.clientHeight - composer.top + 6 } });
+      else if (composer) setCiteAt({ preview: (selectedText() ?? "").replace(/\s+/g, " ").trim(), style: { left: composer.left, width: composer.width, bottom: document.documentElement.clientHeight - composer.top + 6 } });
       else setCiteAt({ style: {
         left: Math.max(x + 8, Math.min(last.right - 40, x + (view?.width ?? window.innerWidth) - 104)),
         top: Math.max(y + 8, Math.min(last.bottom + (touch ? 28 : 8), y + (view?.height ?? window.innerHeight) - 52)),
@@ -107,25 +116,33 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
     const changed = () => {
       const owned = ownsSelection(), selection = window.getSelection();
       setSelecting(owned); place();
-      // Dragging the handles moves the long-press menu with the selection.
-      if (owned && selection) setPosition((at) => at?.sentence ? menuUnder(selection.getRangeAt(selection.rangeCount - 1), at.quote) : at);
+      const range = owned && selection?.rangeCount ? selection.getRangeAt(selection.rangeCount - 1) : null;
+      setPosition((at) => at?.sentence ? range ? menuUnder(range, at.quote) : null : at);
     };
     place();
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault(); event.stopImmediatePropagation();
       if (ownsSelection()) window.getSelection()?.removeAllRanges();
+      setPosition(null);
       setSelecting(false); trigger.current?.focus({ preventScroll: true });
     };
     document.addEventListener("selectionchange", changed);
     window.addEventListener("keydown", escape, true);
     window.addEventListener("scroll", place, true);
     window.addEventListener("resize", place);
-    return () => { document.removeEventListener("selectionchange", changed); window.removeEventListener("keydown", escape, true); window.removeEventListener("scroll", place, true); window.removeEventListener("resize", place); };
+    const view = window.visualViewport;
+    view?.addEventListener("resize", changed);
+    view?.addEventListener("scroll", changed);
+    return () => {
+      document.removeEventListener("selectionchange", changed); window.removeEventListener("keydown", escape, true);
+      window.removeEventListener("scroll", place, true); window.removeEventListener("resize", place);
+      view?.removeEventListener("resize", changed); view?.removeEventListener("scroll", changed);
+    };
   }, [selecting]);
   useEffect(() => {
-    if (!position) { setPicking(false); return; }
-    copyButton.current?.focus({ preventScroll: true });
+    if (!menuOpen) { setPicking(false); return; }
+    if (!sentenceMenu) copyButton.current?.focus({ preventScroll: true });
     const close = () => setPosition(null);
     const scrolling = (event: Event) => { if (!(event.target instanceof Node && menu.current?.contains(event.target))) close(); };
     const outside = (event: globalThis.PointerEvent) => {
@@ -139,13 +156,13 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
         const items = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? []);
         const current = items.findIndex((item) => item === document.activeElement);
         const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowUp" ? (current <= 0 ? items.length - 1 : current - 1) : (current + 1) % items.length;
-        items[next]?.focus({ preventScroll: true });
+        items[next]?.focus({ preventScroll: !sentenceMenu });
       } else if (event.key === "Tab") { close(); trigger.current?.focus({ preventScroll: true }); }
     };
     window.addEventListener("pointerdown", outside);
     window.addEventListener("keydown", key, true);
     const overflow = document.body.style.overflow;
-    const mobile = window.matchMedia(MOBILE_CHAT_QUERY).matches && !position.sentence;
+    const mobile = window.matchMedia(MOBILE_CHAT_QUERY).matches && !sentenceMenu;
     if (mobile) document.body.style.overflow = "hidden";
     window.addEventListener("scroll", scrolling, true);
     window.addEventListener("resize", close);
@@ -154,7 +171,7 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
       window.removeEventListener("scroll", scrolling, true); window.removeEventListener("resize", close);
       if (mobile) document.body.style.overflow = overflow;
     };
-  }, [position]);
+  }, [menuOpen, sentenceMenu]);
 
   const copy = async () => {
     if (operation.current) return;
@@ -173,8 +190,9 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
   const selectText = () => {
     const body = messageBody(), selection = window.getSelection();
     if (!body || !selection) { setState("selection-error"); return; }
-    cancelHold(); setState("idle"); setSelecting(true); setPosition(null);
+    cancelHold(); setState("idle"); setPosition(null);
     const range = document.createRange(); range.selectNodeContents(body);
+    flushSync(() => setSelecting(true));
     selection.removeAllRanges(); selection.addRange(range);
   };
   const markUnread = async () => {
@@ -213,48 +231,73 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
   };
   /** A long press, from its timer or the browser's contextmenu, whichever comes first. */
   const held = (point: Point) => {
-    cancelHold(); swipe.current = null;
+    cancelHold(); endSwipe();
     navigator.vibrate?.(10);
     const body = messageBody(), selection = window.getSelection();
     // A press on text that's already selected keeps that selection; elsewhere it picks the sentence.
     const current = ownsSelection() && selection?.rangeCount ? selection.getRangeAt(0) : null;
     const inside = current && [...current.getClientRects()].some((rect) => point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom);
-    const range = citable && body && selection ? inside ? current : sentenceAt(body, point.x, point.y) : null;
-    if (!range || !selection) { setPosition(point); return; }
-    setSelecting(true);
+    const sentence = citable && body && selection ? sentenceAt(body, point.x, point.y) : null;
+    if (!sentence || !selection) { setPosition(point); return; }
+    const range = inside ? current : sentence;
+    // Enable text selection on the message before setting the native range.
+    flushSync(() => setSelecting(true));
     if (range !== current) { selection.removeAllRanges(); selection.addRange(range); }
     setPosition(menuUnder(range, inside ? undefined : range.toString()));
   };
   const startHold = (event: PointerEvent<HTMLDivElement>) => {
-    cancelHold(); swipe.current = null;
-    if (event.pointerType !== "touch" && event.pointerType !== "pen" || interactive(event.target)) return;
+    if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+    cancelHold(); endSwipe();
+    if (!event.isPrimary || interactive(event.target)) return;
     // With a selection already up, a long press still belongs to us on Bot replies, so the menu is always ours.
     const selected = selecting || ownsSelection();
     if (selected && !citable) return;
     const point = { x: event.clientX, y: event.clientY };
-    if (citable && !selected) swipe.current = { ...point, dx: 0 };
-    hold.current = { point, timer: window.setTimeout(() => held(point), 500) };
+    if (citable && !selected && !(event.target instanceof Element && event.target.closest("pre,table"))) {
+      const cancelOnSecondTouch = (pointer: globalThis.PointerEvent) => {
+        if (pointer.pointerType === "touch" && !pointer.isPrimary) { cancelHold(); endSwipe(); }
+      };
+      window.addEventListener("pointerdown", cancelOnSecondTouch, true);
+      const stopListening = () => window.removeEventListener("pointerdown", cancelOnSecondTouch, true);
+      swipe.current = { ...point, pointerId: event.pointerId, dragging: false, stopListening };
+    }
+    hold.current = { point, pointerId: event.pointerId, timer: window.setTimeout(() => held(point), 500) };
   };
   const moveHold = (event: PointerEvent<HTMLDivElement>) => {
-    const point = hold.current?.point;
+    const point = hold.current?.pointerId === event.pointerId ? hold.current.point : null;
     if (point && Math.hypot(event.clientX - point.x, event.clientY - point.y) > 10) cancelHold();
     const start = swipe.current, el = wrapper.current;
-    if (!start || !el) return;
+    if (!start || !el || start.pointerId !== event.pointerId) return;
     const dx = event.clientX - start.x, dy = event.clientY - start.y;
-    if (!start.dx && Math.abs(dy) > 10) { swipe.current = null; return; }
-    if (dx > 10 && dx > Math.abs(dy)) { start.dx = dx; el.style.transition = "none"; el.style.transform = `translateX(${Math.min(dx, 72)}px)`; }
+    if (!start.dragging) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) >= dx) { endSwipe(); return; }
+      if (dx <= 10 || dx <= Math.abs(dy)) return;
+      start.dragging = true;
+    }
+    el.style.transition = "none";
+    el.style.transform = `translateX(${Math.max(0, Math.min(dx, 72))}px)`;
   };
   /** Swipe right past the threshold cites the whole reply, like a chat app's swipe to reply. */
-  const endSwipe = (release: boolean) => {
-    const dx = swipe.current?.dx ?? 0, el = wrapper.current, body = messageBody();
+  const endSwipe = (release?: PointerEvent<HTMLDivElement>) => {
+    const start = swipe.current;
+    if (!start) return;
     swipe.current = null;
+    start.stopListening();
+    const el = wrapper.current;
     if (el) { el.style.transition = ""; el.style.transform = ""; }
-    if (release && dx >= 56 && body) onCite?.(renderedMessageText(body));
+    if (release && start.dragging && release.clientX - start.x >= 56) {
+      const body = messageBody();
+      if (body) onCite?.(renderedMessageText(body));
+    }
+  };
+  const finishGesture = (event: PointerEvent<HTMLDivElement>) => {
+    if (hold.current?.pointerId === event.pointerId) cancelHold();
+    if (swipe.current?.pointerId === event.pointerId) endSwipe(event.type === "pointerup" ? event : undefined);
   };
   const viewport = window.visualViewport;
   const offsetX = viewport?.offsetLeft ?? 0, offsetY = viewport?.offsetTop ?? 0;
   const left = position ? Math.max(offsetX + 8, Math.min(position.x, offsetX + (viewport?.width ?? window.innerWidth) - 232)) : 0;
-  const top = position ? Math.max(offsetY + 8, Math.min(position.y, offsetY + (viewport?.height ?? window.innerHeight) - (threadId ? 330 : 150))) : 0;
+  const top = position?.sentence ? position.y : position ? Math.max(offsetY + 8, Math.min(position.y, offsetY + (viewport?.height ?? window.innerHeight) - (threadId ? 330 : 150))) : 0;
   const pending = state === "copying" || state === "marking-unread";
   // Resize dismisses the menu, so its next open uses the current input layout.
   const mobile = typeof window.matchMedia === "function" && window.matchMedia(MOBILE_CHAT_QUERY).matches;
@@ -267,7 +310,7 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
 
   const reactionChips = reactions?.length ? <div className="chat-reactions" role="group" aria-label="Reactions">{reactions.map((emoji) => <button key={emoji} type="button" aria-pressed="true" aria-label={`You reacted with ${emoji}. Remove your ${emoji} reaction`} onClick={() => react(emoji)}>{emoji}</button>)}</div> : null;
   if (!text.length) return <div className={className}>{children}{reactionChips}</div>;
-  return <div ref={wrapper} className={`chat-message-actions ${className}`} data-side={side} data-actions-open={!!position} data-selecting={selecting} data-mobile={mobile}
+  return <div ref={wrapper} className={`chat-message-actions ${className}`} data-side={side} data-actions-open={menuOpen} data-selecting={selecting} data-mobile={mobile} data-swipeable={citable && !selecting}
     onCopy={(event) => {
       const selected = selectedText();
       if (selected === null) return;
@@ -281,7 +324,7 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
     }}
     onPointerDown={(event) => { startHold(event); if (onCite && event.pointerType === "mouse") document.addEventListener("pointerup", noticeSelection, { once: true }); }}
     onPointerMove={moveHold}
-    onPointerUp={() => { cancelHold(); endSwipe(true); }} onPointerCancel={() => { cancelHold(); endSwipe(false); }} onPointerLeave={cancelHold}>
+    onPointerUp={finishGesture} onPointerCancel={finishGesture} onPointerLeave={finishGesture}>
     {children}
     {reactionChips}
     <button ref={trigger} type="button" className="chat-message-action-trigger" aria-label="Message actions" aria-haspopup="menu" aria-expanded={!!position}
@@ -297,7 +340,7 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
     </div>, document.body)}
     {position && createPortal(<>
     <div className="chat-message-action-backdrop" data-mobile={sheet} onPointerDown={(event) => event.stopPropagation()} onClick={close} />
-    <div ref={menu} role="menu" aria-label="Message actions" data-mobile={sheet} className="chat-message-action-menu" style={sheet ? undefined : position.bottom === undefined ? { left, top } : { left, bottom: position.bottom }}>
+    <div ref={menu} role="menu" aria-label="Message actions" data-mobile={sheet} className="chat-message-action-menu" style={sheet ? undefined : { left, top: position.bottom === undefined ? top : undefined, bottom: position.bottom, maxHeight: position.maxHeight, maxWidth: sentenceMenu && viewport ? viewport.width - 16 : undefined, overflowY: sentenceMenu ? "auto" : undefined }}>
       <button type="button" className="chat-message-sheet-dismiss" aria-label="Close message actions" onClick={close}><span aria-hidden="true" /></button>
       {picking ? <EmojiPicker onBack={() => setPicking(false)} onPick={react} /> : <>
       {position.sentence && <div role="group" aria-label="Cite" className="chat-message-action-group">

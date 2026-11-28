@@ -152,12 +152,12 @@ test("same-turn copy clicks make one clipboard write and old completions cannot 
 
 test("touch long-press opens Copy but scrolling cancels the gesture", async () => {
   await render("user", "Touch message"); const bubble = host.querySelector(".bubble");
-  await act(async () => { bubble.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", clientX: 20, clientY: 20 })); await new Promise((resolve) => setTimeout(resolve, 550)); });
+  await longPress(bubble);
   assert.ok(button("Copy message"));
   await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" })));
   await act(async () => {
-    bubble.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", clientX: 20, clientY: 20 }));
-    bubble.dispatchEvent(new window.PointerEvent("pointermove", { bubbles: true, pointerType: "touch", clientX: 20, clientY: 70 }));
+    touch("pointerdown", bubble, 20, 20);
+    touch("pointermove", bubble, 20, 70);
     await new Promise((resolve) => setTimeout(resolve, 550));
   });
   assert.equal(document.querySelector('[role="menu"]'), null);
@@ -370,13 +370,13 @@ const touchAt = (word, rects = [{ left: 0, right: 390, top: 0, bottom: 300 }]) =
   const buzz = []; Object.defineProperty(navigator, "vibrate", { configurable: true, value: (ms) => buzz.push(ms) });
   return buzz;
 };
-const touch = (type, element, x, y) => element.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "touch", clientX: x, clientY: y }));
+const touch = (type, element, x, y, pointerId = 1) => element.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "touch", pointerId, isPrimary: pointerId === 1, clientX: x, clientY: y }));
 const longPress = async (element, contextMenuFirst = false) => act(async () => {
   touch("pointerdown", element, 20, 20);
   if (contextMenuFirst) element.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
   await new Promise((resolve) => setTimeout(resolve, 550));
 });
-afterEach(() => { delete document.caretPositionFromPoint; delete navigator.vibrate; });
+afterEach(() => { delete document.caretPositionFromPoint; delete navigator.vibrate; Reflect.deleteProperty(window, "visualViewport"); });
 
 for (const contextMenuFirst of [false, true]) test(`a long press on a Bot reply selects the sentence and opens the menu under it, with Cite sentence first${contextMenuFirst ? " (contextmenu before the timer)" : ""}`, async () => {
   const cited = [];
@@ -440,12 +440,54 @@ test("a long press near the composer opens the menu above the sentence, and one 
   const menu = document.querySelector<HTMLElement>('[role="menu"]');
   assert.equal(menu.style.top, ""); assert.ok(menu.style.bottom, "anchored above the sentence");
   await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" })));
-  await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" })));
+  assert.equal(document.querySelector('[role="menu"]'), null);
   window.getSelection().removeAllRanges();
   touchAt("Only", [{ left: 100, right: 200, top: 100, bottom: 120 }]);
   await longPress(host.querySelector(".bubble"));
   assert.equal(document.querySelector('[role="menu"]').getAttribute("data-mobile"), "true", "the press missed the text: today's sheet");
   assert.equal(button("Cite sentence"), undefined); assert.equal(window.getSelection().rangeCount, 0);
+});
+
+test("a short viewport keeps Cite within reach, even at the last character, and clears its menu with the selection", async () => {
+  const viewport = Object.assign(new window.EventTarget(), { width: 390, height: 844, offsetLeft: 0, offsetTop: 0 });
+  Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+  await render("bot", "Only sentence.", [], "main", () => {});
+  touchAt("Only");
+  const node = host.querySelector("p").firstChild;
+  document.caretPositionFromPoint = () => ({ offsetNode: node, offset: node.textContent.length, getClientRect: () => null });
+  mock.method(window.Range.prototype, "getBoundingClientRect", () => ({ left: 12, right: 300, top: 120, bottom: 145 }));
+  await longPress(host.querySelector(".bubble"));
+  const menu = document.querySelector<HTMLElement>('[role="menu"]');
+  assert.equal(menu.style.top, "153px");
+  assert.equal(menu.style.maxHeight, "683px");
+  await act(async () => {
+    viewport.height = 445;
+    viewport.dispatchEvent(new window.Event("resize"));
+  });
+  assert.equal(menu.style.maxHeight, "284px");
+  assert.equal(window.getSelection().toString(), "Only sentence.");
+  assert.ok(button("Cite sentence"));
+  await act(async () => { window.getSelection().removeAllRanges(); await flush(); });
+  assert.equal(document.querySelector('[role="menu"]'), null);
+});
+
+test("code and user long presses retain Message actions, including when code is already selected", async () => {
+  const cited = [];
+  const onCite = (text) => cited.push(text);
+  await render("bot", "Inline `snippet`.\n\n```\nconst value = 1;\n```", [], "main", onCite);
+  await click(button("Message actions")); await click(button("Select Text"));
+  for (const [selector, word] of [["pre code", "const"], ["p code", "snippet"]]) {
+    touchAt(word);
+    await longPress(host.querySelector(selector));
+    assert.equal(document.querySelector('[role="menu"]').getAttribute("data-mobile"), "true");
+    assert.equal(button("Cite selection"), undefined);
+    await click(button("Close message actions"));
+  }
+  await render("user", "My own message.", [], "main", onCite);
+  await longPress(host.querySelector(".bubble"));
+  assert.equal(document.querySelector('[role="menu"]').getAttribute("data-mobile"), "true");
+  assert.ok(button("Copy message"));
+  assert.deepEqual(cited, []);
 });
 
 test("swiping a Bot reply to the right cites all of it; short or vertical moves don't", async () => {
@@ -454,6 +496,7 @@ test("swiping a Bot reply to the right cites all of it; short or vertical moves 
   const bubble = host.querySelector(".bubble"), wrapper = document.querySelector<HTMLElement>(".chat-message-actions");
   const swipe = async (points) => act(async () => { touch("pointerdown", bubble, 20, 20); for (const [x, y] of points) touch("pointermove", bubble, x, y); const [x, y] = points.at(-1); touch("pointerup", bubble, x, y); });
   await swipe([[40, 22], [70, 24]]);
+  await swipe([[100, 24], [24, 24]]);
   assert.deepEqual(cited, []);
   await act(async () => { touch("pointerdown", bubble, 20, 20); touch("pointermove", bubble, 60, 22); touch("pointermove", bubble, 100, 24); });
   assert.equal(wrapper.style.transform, "translateX(72px)", "the reply follows the finger, up to a limit");
@@ -464,6 +507,11 @@ test("swiping a Bot reply to the right cites all of it; short or vertical moves 
   assert.equal(cited.length, 1, "a vertical start is a scroll, not a swipe");
   await act(async () => { touch("pointerdown", bubble, 20, 20); touch("pointermove", bubble, 100, 24); touch("pointercancel", bubble, 100, 24); });
   assert.equal(cited.length, 1, "the browser taking the gesture cancels it"); assert.equal(wrapper.style.transform, "");
+  await act(async () => {
+    touch("pointerdown", bubble, 20, 20); touch("pointermove", bubble, 100, 24);
+    touch("pointerdown", document.body, 30, 20, 2); touch("pointerup", bubble, 100, 24);
+  });
+  assert.equal(cited.length, 1, "a second finger outside the message cancels the swipe"); assert.equal(wrapper.style.transform, "");
   await render("user", "My own message.", [], "main", (text) => cited.push(text));
   const mine = host.querySelector(".bubble");
   await act(async () => { touch("pointerdown", mine, 20, 20); touch("pointermove", mine, 100, 22); touch("pointerup", mine, 100, 22); });

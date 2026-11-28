@@ -27,21 +27,26 @@ export function citation(draft: string, selection: string) {
 
 /** The sentence under a point, as a range inside its paragraph, or null when the point isn't on message text. */
 export function sentenceAt(body: HTMLElement, x: number, y: number) {
+  if (typeof Intl.Segmenter !== "function") return null;
+  const proseBlock = "p,li,blockquote,td,th,h1,h2,h3,h4,h5,h6";
+  const controls = "pre,button,.mermaid-card,.sr-only,[role=status],[role=alert]";
   const caret = document.caretPositionFromPoint?.(x, y);
   const hit = caret ? null : document.caretRangeFromPoint?.(x, y);
   const node = caret?.offsetNode ?? hit?.startContainer, offset = caret?.offset ?? hit?.startOffset ?? 0;
-  // Code blocks have no sentences; they keep today's action sheet.
-  if (!(node instanceof Text) || !body.contains(node) || node.parentElement?.closest("pre")) return null;
-  const found = node.parentElement?.closest("p,li,blockquote,td,th,h1,h2,h3,h4,h5,h6,[data-message-body]");
-  const block = found && body.contains(found) ? found : body;
+  if (!(node instanceof Text) || !body.contains(node) || node.parentElement?.closest(`code,${controls}`)) return null;
+  const block = node.parentElement?.closest(proseBlock);
+  if (!block || !body.contains(block)) return null;
   const nodes: { node: Text; start: number }[] = [];
   let text = "", at = -1;
   const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
   for (let next = walker.nextNode(); next; next = walker.nextNode()) {
+    if (!(next instanceof Text) || next.parentElement?.closest(proseBlock) !== block || next.parentElement.closest(controls)) continue;
     if (next === node) at = text.length + offset;
-    nodes.push({ node: next as Text, start: text.length }); text += next.textContent ?? "";
+    nodes.push({ node: next, start: text.length }); text += next.data;
   }
-  const sentence = [...new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(text)].find(({ index, segment }) => at < index + segment.length);
+  if (at < 0 || !text) return null;
+  const cursor = Math.min(at, text.length - 1);
+  const sentence = new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(text).containing(cursor);
   if (!sentence?.segment.trim()) return null;
   const end = sentence.index + sentence.segment.trimEnd().length;
   const place = (position: number, edge: "start" | "end") => {

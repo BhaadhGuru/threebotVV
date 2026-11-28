@@ -107,4 +107,7 @@
 .chat-message-cite-bar > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-message-cite-bar > .chat-message-cite { position: static; min-height: 36px; box-shadow: none; color: var(--fg); }
 /* Horizontal moves belong to swipe-to-cite; vertical scroll and pinch stay with the browser. */
-.chat-message-actions[data-mobile="true"] { touch-action: pan-y pinch-zoom; transition: transform .18s ease-out; }
+.chat-message-actions[data-mobile="true"][data-swipeable="true"] { touch-action: pan-y pinch-zoom; transition: transform .18s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-message-actions[data-mobile="true"][data-swipeable="true"] { transition: none; }
+}
