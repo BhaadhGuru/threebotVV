@@ -1,3 +1,5 @@
+import type { AvatarMaterialName } from "../../../shared/avatar-material.mts";
+
 export type DetailsTab = "details" | "instructions" | "library" | "computer" | "memory";
 
 export type Bot = {
@@ -7,6 +9,7 @@ export type Bot = {
   label: string;
   shape: string;
   color: string;
+  material?: AvatarMaterialName;
   avatarImage?: string | null;
   /** The Bot's own object look, for `shape: "object:<its id>"`. Unvalidated until read through objectAvatars. */
   avatarDefinition?: unknown;

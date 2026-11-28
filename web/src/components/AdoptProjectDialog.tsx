@@ -99,7 +99,7 @@ function AdoptProjectForm({ project, onBack }: { project: AdoptableProject; onBa
         </ul>
         <p className="mt-3 text-[12.5px] text-muted">The project's own threads, files and git history stay as they are. You can turn it back into a plain project any time.</p>
         <div className="mt-4 text-[12.5px] text-muted">Look</div>
-        <AvatarPicker shape={avatar.shape} color={avatar.color} disabled={busy} onChange={(shape, color) => setAvatar({ shape, color, avatarImage: null, avatarDefinition: shape === avatar.shape ? avatar.avatarDefinition : null })} />
+        <AvatarPicker shape={avatar.shape} color={avatar.color} disabled={busy} onChange={(shape, color) => setAvatar({ ...avatar, shape, color, avatarImage: null, avatarDefinition: shape === avatar.shape ? avatar.avatarDefinition : null })} />
       </div>
       <div className="dialog-footer flex items-center gap-2 border-t border-line px-3 py-3">
         <Pill onClick={create} disabled={!name.trim() || busy}>{busy && <Spinner />} Make Bot</Pill>

@@ -208,7 +208,7 @@ function mutateBots<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
-export async function createBot(input: { name: string; label?: string; instructions?: string; shape: string; color: string; avatarImage?: string | null; avatarDefinition?: unknown; model?: ModelSelection | null; section?: string | null; primary?: boolean }) {
+export async function createBot(input: { name: string; label?: string; instructions?: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarDefinition?: unknown; model?: ModelSelection | null; section?: string | null; primary?: boolean }) {
   const model = input.model ?? defaultModel();
   if (!model) throw new Error("No agent provider is ready on T3");
   const bot = await mutateBots(async () => {
@@ -242,7 +242,7 @@ export function updateBot(slug: string, patch: Partial<Bot>) {
   });
 }
 
-export async function adoptProject(input: { projectId: string; threadId: string | null; name: string; shape: string; color: string; avatarImage?: string | null; avatarDefinition?: unknown; primary?: boolean }) {
+export async function adoptProject(input: { projectId: string; threadId: string | null; name: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarDefinition?: unknown; primary?: boolean }) {
   const model = defaultModel();
   const bot = await mutateBots(async () => {
     const created = await api.adoptProject({ ...input, section: null, model });

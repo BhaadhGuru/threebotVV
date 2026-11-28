@@ -30,6 +30,14 @@ test("a Bot's own definition works, and a bad one falls back to the engine", () 
   assert.match(renderBotAvatar({ shape: "object:missing", color: "teal" }), /<svg/);
 });
 
+test("drawings accepted before finer curve sampling can still be saved and rendered as icons", () => {
+  const original = { ...fox, body: { path: "M20 17Q47 23.37 80 18L80 80L20 80Z" }, eyes: { ...fox.eyes, y: 27 } };
+  const saved = objectAvatarPatch({ avatarDefinition: original });
+  assert.equal(saved.avatarDefinition.eyes.y, 27);
+  assert.match(renderBotAvatar({ ...saved, shape: "object:fox", color: "teal" }), /<svg[^>]+aria-label="Fox"/);
+  assert.throws(() => objectAvatarPatch({ avatarDefinition: { ...original, name: "<img>" } }));
+});
+
 test("a gallery id can't be redefined by a Bot's file", () => {
   const ghost = objectDefinition({ shape: "object:ghost", avatarDefinition: { ...fox, id: "ghost" } });
   assert.notEqual(ghost!.body.path, fox.body.path);

@@ -479,7 +479,7 @@ function EmptyBoard({ onAdd }: { onAdd: (kind: Kind) => void }) {
   const main = Object.values(bots).find((bot) => bot.primary && !bot.hidden) ?? Object.values(bots).find((bot) => !bot.hidden);
   return (
     <div className="mx-auto flex max-w-[460px] flex-col items-center px-6 pt-16 pb-10 text-center">
-      {main ? <Avatar shape={main.shape} color={main.color} picture={main.avatarImage} size={64} state="happy" /> : <FolderKanban size={40} className="text-muted" />}
+      {main ? <Avatar shape={main.shape} color={main.color} material={main.material} picture={main.avatarImage} size={64} state="happy" /> : <FolderKanban size={40} className="text-muted" />}
       <h2 className="mt-5 text-[20px] font-semibold tracking-tight">One place for everything you're on</h2>
       <p className="mt-2 text-[14px] text-muted">Projects, to-dos, your machines and what runs on each, repos and links. You and your Bots keep it up to date together, and every change shows up here as it happens.</p>
       {main && <Pill className="mt-6 h-10 px-5 text-[14px]" onClick={() => askBot(main, SETUP_REQUEST)}><Sparkles size={15} />Ask {main.name} to set it up</Pill>}

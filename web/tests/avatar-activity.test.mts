@@ -10,14 +10,14 @@ const bundle = await buildOnce({
   plugins: [{
     name: "avatar-activity-test-entry",
     resolveId: (id) => id.endsWith("virtual:avatar-activity-test") ? "\0avatar-activity-test" : undefined,
-    load: (id) => id === "\0avatar-activity-test" ? `export * from ${JSON.stringify(`${src}lib/avatarActivity.ts`)}; export { objectMood } from ${JSON.stringify(`${src}lib/objectAvatars.ts`)}; export { default as config } from ${JSON.stringify(`${src}../../shared/avatar-config.json`)};` : undefined,
+    load: (id) => id === "\0avatar-activity-test" ? `export * from ${JSON.stringify(`${src}lib/avatarActivity.ts`)}; export { default as config } from ${JSON.stringify(`${src}../../shared/avatar-config.json`)};` : undefined,
   }],
   ssr: { noExternal: true },
   build: { ssr: "virtual:avatar-activity-test", write: false },
 });
 const entry = entryChunk(bundle);
 assert.ok(entry, "test bundle has an entry point");
-const { deriveActivity, holdStep, holdWake, objectMood, config, HOLD_MS, WAKE_MS, CHEER_MS, SPAWN_MS, DROWSY_AFTER_MS, SLEEP_AFTER_MS, CELEBRATE_AFTER_MS } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
+const { deriveActivity, holdStep, holdWake, config, HOLD_MS, WAKE_MS, CHEER_MS, SPAWN_MS, DROWSY_AFTER_MS, SLEEP_AFTER_MS, CELEBRATE_AFTER_MS } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
 
 const NOW = Date.parse("2026-11-06T03:00:00.000Z");
 const iso = (ms) => new Date(ms).toISOString();
@@ -129,14 +129,9 @@ test("a sleeping Bot wakes up before it starts work", () => {
   assert.equal(holdStep(holdStep(null, "sleeping", NOW), "idle", NOW + HOLD_MS).shown, "idle");
 });
 
-test("every state it can pick exists in the engine, and objects get a close mood", () => {
+test("every state it can pick exists in the ball engine", () => {
   const picked = ["thinking", "searching", "writing", "working", "sending", "receiving", "uploading", "spawning", "orbit", "listening", "dictating", "waiting", "failed", "happy", "celebrate", "idle", "drowsy", "sleeping", "waking"];
   for (const state of picked) assert.ok(Object.hasOwn(config.states, state), state);
-  assert.equal(objectMood("searching"), "thinking");
-  assert.equal(objectMood("orbit"), "thinking");
-  assert.equal(objectMood("waiting"), "thinking");
-  assert.equal(objectMood("celebrate"), "happy");
-  assert.equal(objectMood("sleeping"), "idle");
   // Normal work never picks the ring-shaped states.
   assert.ok(!picked.some((state) => ["loading", "progress", "radar"].includes(state)));
 });

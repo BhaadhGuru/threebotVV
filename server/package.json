@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "linkedom": "^0.18.14",
-    "open-bot-avatar": "0.2.0",
+    "open-bot-avatar": "0.5.2",
+    "open-bot-avatar-legacy": "npm:open-bot-avatar@0.2.0",
     "sharp": "^0.35.5",
     "web-push": "^4.0.0",
     "ws": "^8.18.0"

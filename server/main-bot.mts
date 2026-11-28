@@ -1,10 +1,12 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { ADOPTED_DATA, readAdopted, type AdoptedBot } from "./adopted-bots.mts";
+import { avatarMaterial, type AvatarMaterialName } from "../shared/avatar-material.mts";
 
 /** A Bot as the app sees it: its `.bot/bot.json`, with defaults filled in, plus where its folder is. */
 export interface Bot {
   slug: string; workspaceRoot: string; name: string; label: string; shape: string; color: string;
+  material?: AvatarMaterialName;
   section: string | null; pinned: boolean; hidden: boolean; primary: boolean; creator: boolean; notifications: boolean;
   projectId: string | null; mainThreadId: string | null; createdAt: string; updatedAt?: string;
   /** Made from an existing T3 project: it lives in that project's folder, with its own things in `.bot/`. */
@@ -80,6 +82,7 @@ export function createMainBotRegistry({
         label: "", shape: "sphere", color: "teal", section: null, pinned: false,
         hidden: false, primary: false, notifications: true, projectId: null, mainThreadId: null,
         ...meta, name: typeof meta.name === "string" && meta.name.trim() ? meta.name : slug,
+        ...(meta.material !== undefined ? { material: avatarMaterial(meta.material) } : {}),
         creator: meta.creator === true,
         createdAt, slug, workspaceRoot, adopted: Boolean(entry), environmentId: entry?.environmentId ?? "local",
         dataDir: entry ? path.join(workspaceRoot, ADOPTED_DATA) : workspaceRoot,
@@ -169,6 +172,7 @@ export function createMainBotRegistry({
         throw failure("Choose another main Bot first.");
       }
       const { primary: requestedMain, ...clean } = withoutDerived(patch);
+      if ("material" in clean) clean.material = avatarMaterial(clean.material);
       const next = { ...current, ...clean, slug, primary: current?.primary ?? false, updatedAt: new Date().toISOString() };
       if (requestedMain === true) next.hidden = false;
       await persistMetadata(next);

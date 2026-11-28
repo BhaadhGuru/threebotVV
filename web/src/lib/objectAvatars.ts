@@ -1,4 +1,6 @@
-import { validateAvatar, type AvatarDefinition, type AvatarMotion } from "open-bot-avatar";
+import { stateDefinition, validateAvatar, type AvatarDefinition, type AvatarStateDefinition } from "open-bot-avatar";
+import { validateAvatar as validateLegacyAvatar } from "open-bot-avatar-legacy";
+import type { AvatarOptions } from "open-bot-avatar/dom";
 import gallery from "../../../server/object-avatars.json";
 import type { AvatarState } from "./character";
 import type { Bot } from "./types";
@@ -7,6 +9,18 @@ import type { Bot } from "./types";
 // them with innerHTML, so only validateAvatar's rebuilt output ever reaches it.
 const PREFIX = "object:";
 const checked = new WeakMap<object, AvatarDefinition | null>();
+const legacy = new WeakSet<AvatarDefinition>();
+export const isLegacyDefinition = (definition: AvatarDefinition) => legacy.has(definition);
+
+function validateObject(value: unknown) {
+  const result = validateAvatar(value);
+  if (result.ok) return result;
+  // Finer curve sampling can reject a drawing the first renderer accepted.
+  const original = validateLegacyAvatar(value);
+  if (!original.ok) return result;
+  legacy.add(original.value);
+  return original;
+}
 
 export const OBJECT_AVATARS = gallery as AvatarDefinition[];
 const builtIn = new Map(OBJECT_AVATARS.map((definition) => [definition.id, definition]));
@@ -17,7 +31,7 @@ export const objectShape = (id: string) => `${PREFIX}${id}`;
 export function safeDefinition(value: unknown): AvatarDefinition | null {
   if (typeof value !== "object" || value === null) return null;
   if (!checked.has(value)) {
-    const result = validateAvatar(value);
+    const result = validateObject(value);
     checked.set(value, result.ok ? result.value : null);
   }
   return checked.get(value) ?? null;
@@ -53,7 +67,7 @@ export function importDefinition(json: string): { ok: true; definition: AvatarDe
   let parsed: unknown;
   try { parsed = JSON.parse(json); }
   catch { return { ok: false, error: "That isn't valid JSON." }; }
-  const result = validateAvatar(parsed);
+  const result = validateObject(parsed);
   if (!result.ok) return { ok: false, error: result.errors[0] };
   let hash = 0;
   for (const char of result.value.body.path) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
@@ -62,9 +76,19 @@ export function importDefinition(json: string): { ok: true; definition: AvatarDe
 
 const THINKING: AvatarState[] = ["thinking", "searching", "working", "listening", "loading", "dictating", "writing", "sending", "receiving", "uploading", "spawning", "waiting", "radar", "orbit", "progress"];
 const HAPPY: AvatarState[] = ["happy", "excited", "celebrate", "proud", "laughing", "playful", "humming", "bouncing"];
-/** The object renderer has three moods; the ball's full range of states stays on the ball. */
-export function objectMood(state: AvatarState): AvatarMotion {
-  return THINKING.includes(state) ? "thinking" : HAPPY.includes(state) ? "happy" : "idle";
+// Keep the old upward glance. In 0.5 the named thinking state replaces the body with dots.
+const LOOK_UP: AvatarStateDefinition = {
+  id: "threebot-look-up",
+  pose: (context) => ({ ...stateDefinition("thinking").pose(context), marks: [] }),
+};
+
+export function objectLook(state: AvatarState): Pick<AvatarOptions, "state" | "mood"> {
+  return { state: THINKING.includes(state) ? LOOK_UP : "idle", mood: HAPPY.includes(state) ? "happy" : "neutral" };
+}
+
+export function resolvedObjectColor(element: HTMLElement, value: string) {
+  element.style.color = value;
+  return getComputedStyle(element).color;
 }
 
 /**
@@ -73,8 +97,7 @@ export function objectMood(state: AvatarState): AvatarMotion {
  */
 export function objectColors(element: HTMLElement, css: string, eye: string) {
   const resolve = (value: string, fallback: string) => {
-    element.style.color = value;
-    const parts = getComputedStyle(element).color.match(/\d+(?:\.\d+)?/g)?.slice(0, 3).map(Number);
+    const parts = resolvedObjectColor(element, value).match(/\d+(?:\.\d+)?/g)?.slice(0, 3).map(Number);
     return parts?.length === 3 ? `#${parts.map((part) => Math.round(part).toString(16).padStart(2, "0")).join("")}` : fallback;
   };
   return { color: resolve(css, css), eyeColor: resolve(eye, "#151515") };

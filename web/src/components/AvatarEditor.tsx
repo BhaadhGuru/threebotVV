@@ -6,13 +6,16 @@ import { Avatar } from "./Avatar";
 import { IconButton, Modal, Pill } from "./ui";
 import { avatarShape, botColor, DEFAULT_AVATAR, isCustomColor, PICKER_COLORS, PICKER_SHAPES } from "../lib/character";
 import { colorHex } from "../../../shared/avatar-color.mts";
+import { avatarMaterial, type AvatarMaterialName } from "../../../shared/avatar-material.mts";
 import { ColorPicker } from "./ColorPicker";
-import { importDefinition, OBJECT_AVATARS, objectShape } from "../lib/objectAvatars";
+import { importDefinition, isLegacyDefinition, isObjectShape, OBJECT_AVATARS, objectShape, safeDefinition } from "../lib/objectAvatars";
 import type { Drawing, DrawingOption } from "../lib/avatarDrawing";
 import "./avatar-editor.css";
 
-export type AvatarDraft = { shape: string; color: string; avatarImage?: string | null; avatarDefinition?: unknown };
-export const resetAvatar = (): AvatarDraft => ({ ...DEFAULT_AVATAR, avatarImage: null, avatarDefinition: null });
+export type AvatarDraft = { shape: string; color: string; material?: AvatarMaterialName; avatarImage?: string | null; avatarDefinition?: unknown };
+export const resetAvatar = (): AvatarDraft => ({ ...DEFAULT_AVATAR, material: "flat", avatarImage: null, avatarDefinition: null });
+const MATERIALS = { flat: "Flat", fluffy: "Fluffy", glass: "Glass" } satisfies Record<AvatarMaterialName, string>;
+const materialNames: AvatarMaterialName[] = ["flat", "fluffy", "glass"];
 
 /** A Bot drawing itself in the background: see useAvatarDrawing. */
 export type DrawControls = {
@@ -20,7 +23,7 @@ export type DrawControls = {
   start: (description: string) => void;
   retry: () => void;
   discard: () => void;
-  use: (definition: AvatarDefinition) => Promise<void>;
+  use: (definition: AvatarDefinition, material?: AvatarMaterialName) => Promise<void>;
   /** The model that draws, by name, and a way to change it in Settings. */
   model?: string | null;
   changeModel?: () => void;
@@ -193,6 +196,12 @@ export function AvatarEditor({ value, onChange, disabled = false, onPendingChang
   const [loading, setLoading] = useState(false);
   // A drawn option shows here before Use, like any other choice; closing without Use keeps the saved one.
   const [drawn, setDrawn] = useState<AvatarDefinition | null>(null);
+  const [drawingMaterial, setDrawingMaterial] = useState<{ startedAt?: string; material: AvatarMaterialName } | null>(null);
+  const startedAt = draw?.drawing?.startedAt;
+  const previewMaterial = drawn && drawingMaterial && drawingMaterial.startedAt === startedAt ? drawingMaterial.material : value.material;
+  const previewDefinition = safeDefinition(drawn ?? value.avatarDefinition);
+  const materialAvailable = (drawn || (!value.avatarImage && isObjectShape(value.shape))) && !(previewDefinition && isLegacyDefinition(previewDefinition));
+  const drawWithMaterial = draw && { ...draw, use: (definition: AvatarDefinition) => draw.use(definition, previewMaterial) };
   const input = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
   const version = useRef(0);
@@ -247,9 +256,13 @@ export function AvatarEditor({ value, onChange, disabled = false, onPendingChang
       {tabs}
       <span className="avatar-desktop avatar-editor-actions"><button type="button" className="avatar-editor-reset" disabled={disabled} onClick={reset}>Reset</button>{actions}</span>
     </div>
-    <div className="avatar-editor-preview" aria-label="Avatar preview">{drawn ? <Avatar shape={objectShape(drawn.id)} color={value.color} definition={drawn} size={112} /> : <Avatar shape={value.shape} color={value.color} picture={value.avatarImage} definition={value.avatarDefinition} size={112} />}</div>
+    <div className="avatar-editor-preview" aria-label="Avatar preview"><Avatar shape={drawn ? objectShape(drawn.id) : value.shape} color={value.color} material={previewMaterial} picture={drawn ? null : value.avatarImage} definition={drawn ?? value.avatarDefinition} size={112} /></div>
     <div className="avatar-editor-body">
-      {tab === "bot" ? <AvatarPicker labels shape={value.shape} color={value.color} disabled={disabled} shared={shared} draw={draw} onPreview={setDrawn} onChange={(shape, color, definition) => onChange({ shape, color, avatarImage: null, avatarDefinition: definition ?? (shape === value.shape ? value.avatarDefinition : null) })} /> : <div className={clsx("avatar-upload", loading && "opacity-50")} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void load(e.dataTransfer.files[0]); }}>
+      {tab === "bot" && materialAvailable && <fieldset className="mb-4 flex flex-wrap gap-2" disabled={disabled}>
+        <legend className="avatar-section-title !mt-0">Material</legend>
+        {materialNames.map(material => <Pill key={material} variant={avatarMaterial(previewMaterial) === material ? "primary" : "soft"} aria-pressed={avatarMaterial(previewMaterial) === material} onClick={() => drawn ? setDrawingMaterial({ startedAt, material }) : onChange({ ...value, material })}>{MATERIALS[material]}</Pill>)}
+      </fieldset>}
+      {tab === "bot" ? <AvatarPicker labels shape={value.shape} color={value.color} disabled={disabled} shared={shared} draw={drawWithMaterial} onPreview={setDrawn} onChange={(shape, color, definition) => onChange({ ...value, shape, color, avatarImage: null, avatarDefinition: definition ?? (shape === value.shape ? value.avatarDefinition : null) })} /> : <div className={clsx("avatar-upload", loading && "opacity-50")} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void load(e.dataTransfer.files[0]); }}>
         {crop ? <>
           <div className="avatar-crop" aria-label="Drag to reposition" onPointerDown={e => { if (disabled) return; e.currentTarget.setPointerCapture(e.pointerId); drag.current = { x: e.clientX, y: e.clientY, startX: crop.x, startY: crop.y }; }} onPointerMove={e => { if (!drag.current) return; const size = e.currentTarget.clientWidth; setCrop(limitCrop({ ...crop, x: drag.current.startX + (e.clientX - drag.current.x) / size, y: drag.current.startY + (e.clientY - drag.current.y) / size })); }} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}>
             <img draggable={false} alt="" src={crop.source.src} style={{ width: `${100 * crop.source.naturalWidth / Math.min(crop.source.naturalWidth, crop.source.naturalHeight) * crop.zoom}%`, maxWidth: "none", transform: `translate(calc(-50% + ${crop.x * 240}px), calc(-50% + ${crop.y * 240}px))` }} />
@@ -265,7 +278,7 @@ export function AvatarEditor({ value, onChange, disabled = false, onPendingChang
         <input ref={input} hidden aria-label="Browse files" type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={disabled} onChange={e => { void load(e.target.files?.[0]); e.target.value = ""; }} />
         <input ref={camera} hidden aria-label="Take Photo" type="file" accept="image/*" capture="environment" disabled={disabled} onChange={e => { void load(e.target.files?.[0]); e.target.value = ""; }} />
       </div>}
-      {tab === "bot" && <AvatarImport color={value.color} disabled={disabled} onImport={onChange} />}
+      {tab === "bot" && <AvatarImport color={value.color} disabled={disabled} onImport={imported => onChange({ ...value, ...imported })} />}
       {tab === "bot" && <button type="button" className="avatar-mobile avatar-reset" disabled={disabled} onClick={reset}>Reset to default</button>}
     </div>
     {error && <p role="alert" className="avatar-editor-error">{error}</p>}
@@ -277,7 +290,7 @@ export function AvatarEditorDialog({ initial, onSave, onClose, shared, draw }: {
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const changed = draft.shape !== initial.shape || draft.color !== initial.color || (draft.avatarImage ?? null) !== (initial.avatarImage ?? null) || (draft.avatarDefinition ?? null) !== (initial.avatarDefinition ?? null);
+  const changed = draft.shape !== initial.shape || draft.color !== initial.color || avatarMaterial(draft.material) !== avatarMaterial(initial.material) || (draft.avatarImage ?? null) !== (initial.avatarImage ?? null) || (draft.avatarDefinition ?? null) !== (initial.avatarDefinition ?? null);
   const close = () => { if (!saving) onClose(); };
   const save = async () => {
     if (saving || pending) return;
@@ -286,9 +299,9 @@ export function AvatarEditorDialog({ initial, onSave, onClose, shared, draw }: {
     try { await onSave(draft); onClose(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't save the avatar"); setSaving(false); }
   };
-  // Use saves the drawing straight to the Bot (with the colour picked here) and clears the job.
-  const use = async (definition: AvatarDefinition) => {
-    const next = { shape: objectShape(definition.id), color: draft.color, avatarImage: null, avatarDefinition: definition };
+  // Use saves the drawing and its chosen colour and material, then clears the job.
+  const use = async (definition: AvatarDefinition, material?: AvatarMaterialName) => {
+    const next = { ...draft, shape: objectShape(definition.id), material, avatarImage: null, avatarDefinition: definition };
     await onSave(next);
     setDraft(next);
     draw?.discard();

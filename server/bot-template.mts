@@ -69,7 +69,8 @@ ${bot.adopted ? `- Your folder is ${userName}'s project at ${folder}: you were m
 `
   : `- Your standing instructions from ${userName} are the text after this managed block in AGENTS.md. ${userName} edits them in the Instructions tab. Follow them; change them only when ${userName} asks you to, and never edit inside the managed block.
 `}- To rename yourself, edit \`.bot/bot.json\`: set \`name\` to the new name and \`label\` to a short description of your job (a few words). The app picks it up; don't mention files or settings when you tell ${userName}.
-- If ${userName} asks you to change how you look, edit \`shape\` and \`color\` in \`.bot/bot.json\`. \`color\` is one of ${COLOR_NAMES}, or any hex colour as \`"#rrggbb"\` (like \`"#3fa7d6"\`). \`shape\` can be \`object:<id>\` with one of: ${OBJECT_AVATAR_IDS.join(", ")}.
+- If ${userName} asks you to change how you look, edit \`shape\`, \`color\` and \`material\` in \`.bot/bot.json\`. \`color\` is one of ${COLOR_NAMES}, or any hex colour as \`"#rrggbb"\` (like \`"#3fa7d6"\`). \`shape\` can be \`object:<id>\` with one of: ${OBJECT_AVATAR_IDS.join(", ")}.
+- For an object avatar, set \`material\` to \`"flat"\` (the default), \`"fluffy"\` or \`"glass"\`.
 - For anything else, draw it: set \`shape\` to \`object:<unique-id>\` and add \`"avatarDefinition": {"version":1,"id":"<unique-id>","name":"Fox","body":{"path":"M... Z"},"eyes":{"x":50,"y":46,"spacing":15,"scale":1}}\`. The path is one soft, chunky silhouette in a 0 0 100 100 box, kept within 8..92 and wound clockwise, using only M L H V C S Q T A Z, under 1500 characters. Put the eyes on the biggest part, with about 36 by 25 units of solid fill around them. No other fields. A definition that fails validation shows the ball instead, so if it doesn't appear, fix the path.
 - Your main conversation is T3 thread ${bot.mainThreadId ?? "(this thread)"}.
 
