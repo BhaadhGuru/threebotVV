@@ -154,8 +154,9 @@ export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () 
   const shown = submenu?.items ?? items;
   // The rendered height depends on the device's row size and the open submenu.
   useLayoutEffect(() => {
-    const box = ref.current?.getBoundingClientRect();
-    if (box) setPlacement({ left: Math.max(8, Math.min(x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(y, window.innerHeight - box.height - 8)) });
+    // offset sizes, not the bounding box: the pop-in animation starts scaled down.
+    const box = ref.current;
+    if (box) setPlacement({ left: Math.max(8, Math.min(x, window.innerWidth - box.offsetWidth - 8)), top: Math.max(8, Math.min(y, window.innerHeight - box.offsetHeight - 8)) });
   }, [x, y, shown]);
   useEffect(() => {
     const close = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && onClose();
@@ -168,7 +169,7 @@ export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () 
     };
   }, [onClose]);
   return (
-    <div ref={ref} role="menu" className="app-menu pop-in fixed z-[60] min-w-[210px] rounded-xl border border-line bg-elevated p-1 shadow-[var(--shadow-pop)]" style={placement}>
+    <div ref={ref} role="menu" className="app-menu pop-in fixed z-[60] w-max min-w-[210px] rounded-xl border border-line bg-elevated p-1 shadow-[var(--shadow-pop)]" style={placement}>
       {submenu && <button role="menuitem" onClick={() => setSubmenu(null)} className="app-menu-item flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-muted hover:bg-hover"><span className="grid w-4 place-items-center opacity-80"><ChevronLeft size={14} /></span>{submenu.label}</button>}
       {shown.map((it, i) =>
         it === "divider" ? (
@@ -186,8 +187,8 @@ export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () 
             className={clsx("app-menu-item flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] hover:bg-hover disabled:opacity-40", it.danger && "text-danger")}
           >
             <span className="grid w-4 place-items-center opacity-80">{it.icon}</span>
-            <span className="min-w-0 flex-1 truncate">{it.label}</span>
-            {it.detail && <span className="shrink-0 text-muted">{it.detail}</span>}
+            <span className={clsx("min-w-0 truncate", it.detail ? "shrink-0" : "flex-1")}>{it.label}</span>
+            {it.detail && <span className="min-w-0 flex-1 truncate text-right text-muted">{it.detail}</span>}
             {(it.items || it.chevron) && <ChevronRight size={14} className="shrink-0 opacity-60" />}
           </button>
         ),
