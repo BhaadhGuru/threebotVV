@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { forceStopThread, selectThread, useApp, watchThread } from "../store";
-import { ApprovalCard } from "./Cards";
+import { ApprovalCard, QuestionCard, SecretCard } from "./Cards";
 import { Pill } from "./ui";
 import { buildEntries, isActiveRun, type Entry } from "../lib/transcript";
-import { requestStatus } from "../lib/runtimeRequests";
+import { requestStatus, secretStatus } from "../lib/runtimeRequests";
 import { threadTarget } from "../lib/t3";
 import type { Bot, ThreadShell, TurnItem } from "../lib/types";
 
@@ -44,6 +44,23 @@ function ChildApproval({ bot, child }: { bot: Bot; child: ThreadShell }) {
     <button onClick={() => selectThread(bot, child.id)} className="px-2.5 pt-1 text-left text-[12.5px] text-muted hover:underline">From {name}</button>
     {approvals.map((entry) => <ApprovalCard key={entry.id} entry={entry} threadId={child.id} />)}
   </div>;
+}
+
+export function PendingThreadCards({ bot, threadId, requestId }: { bot: Bot; threadId: string; requestId: string }) {
+  useEffect(() => watchThread(threadId), [threadId]);
+  const data = useApp((s) => s.threadData[threadId]);
+  const cards = useMemo(() => {
+    if (!data?.loaded || data.stale) return [];
+    return buildEntries(Object.values(data.items), { bot, botsByThread: new Map(), tasks: [], requests: data.requests }).flatMap((entry) => {
+      if (entry.kind === "secret" && entry.item.id === requestId && secretStatus(entry.item) === "pending") {
+        return [<SecretCard key={entry.id} entry={entry} threadId={threadId} />];
+      }
+      if ((entry.kind !== "approval" && entry.kind !== "question") || (entry.request?.id ?? entry.item.requestId) !== requestId || requestStatus(entry.item, entry.request) !== "pending") return [];
+      return [entry.kind === "approval" ? <ApprovalCard key={entry.id} entry={entry} threadId={threadId} /> : <QuestionCard key={entry.id} entry={entry} threadId={threadId} />];
+    });
+  }, [bot, data, requestId, threadId]);
+  if (cards.length) return <div className="min-w-0 px-2 pb-1 [overflow-wrap:anywhere]">{cards}</div>;
+  return <p className="px-3 pb-3 text-[13px] text-muted">{data?.loaded && !data.stale ? "Open the thread for this request." : "Loading request…"}</p>;
 }
 
 /** The latest Stop the agent didn't confirm, while its run is still going. */

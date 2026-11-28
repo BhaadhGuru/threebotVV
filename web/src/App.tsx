@@ -17,6 +17,8 @@ import { useAutoUpdateNotice } from "./components/RemoteAccess";
 import { ProjectsPage } from "./components/Projects";
 import { RoomDialog } from "./components/Rooms";
 import { RoomView } from "./components/RoomView";
+import { WorkPage } from "./components/Work";
+import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Modal, Pill, Spinner } from "./components/ui";
 import { boot, botStatus, machineOf, openDialog, select, setDetailsOpen, setMainBot, setSidebarCompact, updateBot, useApp, useProjectsOn, type MainBotIntent } from "./store";
@@ -123,6 +125,11 @@ function useTitleBadge() {
   }, [bots, threads]);
 }
 
+function WorkScope({ open, children }: { open: boolean; children: ReactNode }) {
+  const rows = useWorkOverview(open);
+  return <WorkRows.Provider value={rows}>{children}</WorkRows.Provider>;
+}
+
 function Shell() {
   useTitleBadge();
   const bots = useApp((s) => s.bots);
@@ -153,7 +160,7 @@ function Shell() {
     }
   }, [bot, bots, narrow, page]);
 
-  return (
+  const content = (
     <div className="flex h-full bg-app">
       <div className={narrow && (bot || page) ? "hidden" : "contents"}><Sidebar wide={narrow} /></div>
       {!narrow && !sidebarCompact && <ColumnDivider column="sidebar" />}
@@ -162,6 +169,8 @@ function Shell() {
           <ErrorBoundary key="projects"><ProjectsPage narrow={narrow} onBack={narrow ? () => history.back() : undefined} /></ErrorBoundary>
         ) : page === "map" ? (
           <BotMap narrow={narrow} onBack={narrow ? () => history.back() : () => useApp.setState({ page: null })} />
+        ) : page === "work" ? (
+          <WorkPage onBack={narrow ? () => history.back() : undefined} />
         ) : page === "room" && selectedRoom ? (
           <ErrorBoundary key={`room:${selectedRoom}`}><RoomView roomId={selectedRoom} onBack={narrow ? () => history.back() : undefined} /></ErrorBoundary>
         ) : bot ? (
@@ -181,6 +190,7 @@ function Shell() {
       <Dialogs />
     </div>
   );
+  return <WorkScope open={page === "work"}>{content}</WorkScope>;
 }
 
 function useNavigationHistory(narrow: boolean) {

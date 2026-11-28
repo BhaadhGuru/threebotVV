@@ -44,6 +44,10 @@ export function openBotMap() {
   set({ page: "map", projectItemId: null, exchangeBotSlug: null, dialog: null, detailsOpen: false });
 }
 
+export function openWork() {
+  set({ page: "work", projectItemId: null, exchangeBotSlug: null, dialog: null, detailsOpen: false });
+}
+
 export function openDialog(dialog: Dialog) {
   set({ dialog });
 }

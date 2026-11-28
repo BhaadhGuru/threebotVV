@@ -10,7 +10,7 @@ import { startGatewayEvents } from "./events";
 import { refreshBots, refreshRoutineAlerts, subscribeTasks } from "./botsSlice";
 import { hydrateRooms, loadRoom, loadRooms, selectRoom } from "./roomsSlice";
 import { flushCache, flushPendingOutbox, loadArchivedThreads, resubscribeThreads, subscribeShell } from "./threadsSlice";
-import { openBotMap } from "./uiSlice";
+import { openBotMap, openWork } from "./uiSlice";
 
 let booted = false;
 let runtimeStarted = false;
@@ -111,6 +111,7 @@ function openRoute(bots: Bot[], historical: Bot[]) {
   if (!routeBot && route.get("environment") && route.get("thread")) set({ selected: bots.find((bot) => bot.slug === get().selected)?.slug ?? bots.find((bot) => bot.primary)?.slug ?? bots[0]?.slug ?? null, selectedThreadId: threadKey({ environmentId: route.get("environment")!, threadId: route.get("thread")! }) });
   if (route.get("page") === "projects" || route.get("item")) set({ page: "projects", projectItemId: /^[a-z0-9]{4,24}$/.test(route.get("item") ?? "") ? route.get("item") : null });
   else if (route.get("page") === "map") openBotMap();
+  else if (route.get("page") === "work") openWork();
   if (routeBot) set({ selected: bots.includes(routeBot) ? routeBot.slug : `archived:${routeBot.mainThreadId}`, selectedThreadId: route.get("thread") && route.get("environment") ? threadKey({ environmentId: route.get("environment")!, threadId: route.get("thread")! }) : route.get("thread"), exchangeBotSlug: bots.some((b) => b.slug === route.get("exchange")) ? route.get("exchange") : null });
   if (routeRoom && !routeRoomOpened) {
     routeRoomOpened = true;
@@ -141,7 +142,7 @@ async function loadProviders() {
     set({
       providers: cfg.providers.filter((p: Provider) => p.enabled && p.status === "ready"),
       providerModelPreferences: cfg.settings?.providerModelPreferences ?? {},
-      runtimeFeatures: { shellOlderSettled: cfg.shellOlderSettled === true, threadFind: cfg.threadFind === true, threadResumeCompletionMarker: cfg.threadResumeCompletionMarker === true, sideChats: cfg.environment?.capabilities?.sideChats === true, threadForceStop: cfg.environment?.capabilities?.threadForceStop === true, voiceTranscription: cfg.environment?.capabilities?.voiceTranscription === true, freshContext: cfg.environment?.capabilities?.freshContext === true, scheduledTaskThreadModes: cfg.environment?.capabilities?.scheduledTaskThreadModes === true },
+      runtimeFeatures: { shellOlderSettled: cfg.shellOlderSettled === true, threadFind: cfg.threadFind === true, threadResumeCompletionMarker: cfg.threadResumeCompletionMarker === true, sideChats: cfg.environment?.capabilities?.sideChats === true, threadForceStop: cfg.environment?.capabilities?.threadForceStop === true, voiceTranscription: cfg.environment?.capabilities?.voiceTranscription === true, freshContext: cfg.environment?.capabilities?.freshContext === true, scheduledTaskThreadModes: cfg.environment?.capabilities?.scheduledTaskThreadModes === true, linkThreadStream: cfg.environment?.capabilities?.linkThreadStream === true },
       snoozePresets: cfg.settings?.snoozePresets ?? [],
       fallbackModel: cfg.settings?.fallbackModelSelection ?? null,
     });

@@ -29,6 +29,7 @@ export type ThreadProjection = {
   /** The message rows carry the routine that sent them; newer projections only. */
   messages?: ProjectionMessage[] | null;
   runs?: ProjectionRun[] | null;
+  subagents?: { status?: unknown; completedAt?: string | null; updatedAt?: string; remoteChild?: { stoppedThere?: boolean } | null }[] | null;
 };
 type ProjectionRow = (Partial<TurnItem> & { item?: TurnItem | null }) | null | undefined;
 type ProjectionMessage = { id?: unknown; runId?: unknown; scheduledTaskId?: unknown };
@@ -40,6 +41,9 @@ export type Preview = {
   at: string | null;
   /** Set when the newest run was sent by a routine: the message it dispatched is that task's. */
   routine?: { taskId: string; runId: string };
+  /** The routine that created the conversation, even after a manual follow-up. */
+  routineOrigin?: { taskId: string; runId: string };
+  remoteWork?: { kind: "active" } | { kind: "done"; at: string };
 };
 export type NameFor = (threadId: string) => string | null | undefined;
 type VoiceCall = { at: string; seconds: number };
@@ -69,24 +73,35 @@ export function previewText(value: unknown): string {
     .slice(0, 200);
 }
 
-/** The routine that sent the newest run's prompt, when T3 exposes the message and run rows. */
-export function latestRoutine(projection: ThreadProjection | null | undefined): { taskId: string; runId: string } | null {
-  const runs = (projection?.runs ?? []).filter((run) => typeof run?.id === "string" && run.id);
-  // The newest run is the one that just finished or waits. An older routine message must not label it.
-  const latest = [...runs].sort((a, b) => String(a.requestedAt ?? "").localeCompare(String(b.requestedAt ?? ""))).at(-1);
-  if (!latest?.id) return null;
-  const message = (projection?.messages ?? []).find((item) =>
-    item?.runId === latest.id && typeof item.scheduledTaskId === "string" && item.scheduledTaskId,
+function routineForRun(projection: ThreadProjection | null | undefined, run: ProjectionRun | undefined) {
+  if (typeof run?.id !== "string" || !run.id) return null;
+  const message = (projection?.messages ?? []).find((item) => item &&
+    (item.runId === run.id || (typeof run.userMessageId === "string" && item.id === run.userMessageId)) &&
+    typeof item.scheduledTaskId === "string" && item.scheduledTaskId,
   );
-  return message && typeof message.scheduledTaskId === "string" ? { taskId: message.scheduledTaskId, runId: latest.id as string } : null;
+  return typeof message?.scheduledTaskId === "string" ? { taskId: message.scheduledTaskId, runId: run.id } : null;
 }
 
 /** The newest thing a person would recognize in this conversation, or null when it has none. */
 export function latestPreview(projection: ThreadProjection | null | undefined, nameFor: NameFor = () => null): Preview | null {
   const rows = projection?.visibleTurnItems ?? projection?.turnItems ?? [];
   const items = (rows.map((row) => row?.item ?? row).filter(Boolean) as TurnItem[]).sort((a, b) => b.ordinal - a.ordinal);
-  const routine = latestRoutine(projection);
-  const withRoutine = (preview: Omit<Preview, "routine">): Preview => ({ ...preview, ...(routine ? { routine } : {}) });
+  const runs = (projection?.runs ?? []).filter((run) => typeof run?.id === "string" && run.id)
+    .sort((a, b) => String(a.requestedAt ?? "").localeCompare(String(b.requestedAt ?? "")));
+  const routine = routineForRun(projection, runs.at(-1));
+  const routineOrigin = routineForRun(projection, runs[0]);
+  const remoteAgents = routineOrigin ? projection?.subagents?.filter((agent) => agent?.remoteChild) ?? [] : [];
+  const active = remoteAgents.some((agent) => !agent.remoteChild?.stoppedThere &&
+    typeof agent.status === "string" && ["pending", "preparing", "queued", "starting", "running", "waiting"].includes(agent.status));
+  const latestFinish = remoteAgents.flatMap((agent) => {
+    if (typeof agent.status !== "string" || !["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(agent.status)) return [];
+    const at = agent.completedAt ?? agent.updatedAt;
+    return at && Number.isFinite(Date.parse(at)) ? [at] : [];
+  }).sort().at(-1);
+  const remoteWork: Preview["remoteWork"] = active ? { kind: "active" } : latestFinish ? { kind: "done", at: latestFinish } : undefined;
+  const withRoutine = (preview: Preview): Preview => ({
+    ...preview, ...(routine ? { routine } : {}), ...(routineOrigin ? { routineOrigin } : {}), ...(remoteWork ? { remoteWork } : {}),
+  });
   for (const item of items) {
     const at = item.completedAt ?? item.startedAt ?? item.updatedAt ?? null;
     if (item.type === "user_message" || item.type === "assistant_message") {
