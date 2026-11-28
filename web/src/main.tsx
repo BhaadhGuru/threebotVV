@@ -4,6 +4,7 @@ import "./index.css";
 import App from "./App";
 import "./threebot.css";
 import { applyCorners } from "./lib/corners";
+import { keepFullscreen } from "./lib/fullscreen";
 import { ensurePushSubscription, startPushPresence } from "./lib/push";
 import { useApp, watchedView } from "./store";
 
@@ -13,6 +14,7 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </StrictMode>,
 );
+keepFullscreen();
 
 if ("serviceWorker" in navigator && window.isSecureContext && !import.meta.env.DEV) {
   let controller = navigator.serviceWorker.controller;

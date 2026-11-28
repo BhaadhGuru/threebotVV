@@ -43,6 +43,7 @@ const bundle = await buildOnce({
       export { AvatarPlayer } from ${JSON.stringify(`${src}components/avatarPlayer.ts`)};
       export { AvatarDialog } from ${JSON.stringify(`${src}components/Details.tsx`)};
       export { Modal } from ${JSON.stringify(`${src}components/ui.tsx`)};
+      export { keepFullscreen } from ${JSON.stringify(`${src}lib/fullscreen.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};` : undefined,
     transform: (code, id) => isModule(id, `${src}components/Details.tsx`) ? { code: `${code}\nexport { AvatarDialog };`, map: null } : undefined }],
   ssr: { noExternal: true }, build: { ssr: "virtual:settings-tests", write: false },
@@ -52,7 +53,7 @@ assert.ok(entry);
 const testDir = await mkdtemp(join(tmpdir(), "bot-settings-tests-"));
 const testEntry = join(testDir, "components.mjs");
 await writeFile(testEntry, entry.code);
-const { parseVaultCsv, parseCsv, createElement: h, act, useState, createRoot, SettingsDialog, SkillsDialog, t3, AvatarPicker, NewBotDialog, RenameBotDialog, AvatarEditorDialog, AvatarDialog, Modal, useApp, createCharacter, AvatarPlayer, Sidebar } = await import(pathToFileURL(testEntry).href);
+const { parseVaultCsv, parseCsv, createElement: h, act, useState, createRoot, SettingsDialog, SkillsDialog, t3, AvatarPicker, NewBotDialog, RenameBotDialog, AvatarEditorDialog, AvatarDialog, Modal, useApp, createCharacter, AvatarPlayer, Sidebar, keepFullscreen } = await import(pathToFileURL(testEntry).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(testDir, { recursive: true }); });
 let root, host, requests, settings, handleRequest;
 beforeEach(() => {
@@ -157,6 +158,39 @@ test("Square corners is a per-device switch that zeroes every radius", async () 
     await click(labeled("Square corners"));
     assert.equal(document.documentElement.dataset.corners, undefined); assert.equal(localStorage.getItem("bot.corners"), null);
   } finally { localStorage.removeItem("bot.corners"); delete document.documentElement.dataset.corners; }
+});
+
+test("Full screen is a per-device switch that enters on a tap and leaves when switched off", async () => {
+  useApp.setState({ settingsPane: "appearance" }); await render();
+  assert.equal(labeled("Full screen"), null, "hidden without the Fullscreen API");
+
+  const doc = document.documentElement; let current = null; const calls = [];
+  const changed = () => document.dispatchEvent(new window.Event("fullscreenchange"));
+  Object.defineProperty(document, "fullscreenEnabled", { configurable: true, get: () => true });
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => current });
+  doc.requestFullscreen = async (options) => { calls.push(["enter", options]); current = doc; changed(); };
+  document.exitFullscreen = async () => { calls.push(["exit"]); current = null; changed(); };
+  const stop = keepFullscreen();
+  try {
+    await act(async () => root.unmount()); root = createRoot(host); await render();
+    const toggle = labeled("Full screen");
+    assert.equal(toggle.getAttribute("aria-checked"), "false");
+    await click(toggle);
+    assert.equal(localStorage.getItem("bot.fullscreen"), "1");
+    assert.deepEqual(calls, [["enter", { navigationUI: "hide" }]]);
+
+    current = null; await click(button("Dark")); // dropped after another app; the next tap comes back
+    assert.equal(calls.length, 2);
+    current = null; await click(toggle); // the switch's own tap enters first, then it leaves
+    assert.equal(localStorage.getItem("bot.fullscreen"), null);
+    assert.deepEqual(calls.slice(2).map(([kind]) => kind), ["enter", "exit"]);
+    assert.equal(current, null);
+    await click(button("Dark"));
+    assert.equal(calls.length, 4, "no entry while off");
+  } finally {
+    stop(); localStorage.removeItem("bot.fullscreen");
+    for (const [target, key] of [[doc, "requestFullscreen"], [document, "exitFullscreen"], [document, "fullscreenEnabled"], [document, "fullscreenElement"]] as const) Reflect.deleteProperty(target, key);
+  }
 });
 
 test("failed save shows status and retains the permission rule draft", async () => {

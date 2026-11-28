@@ -14,6 +14,7 @@ import { RemoteAccessPane, UpdatesPane, useUpdateNotice } from "./RemoteAccess";
 import { UsageStatsPane } from "./UsageStats";
 import { MachinesPane } from "./MachinesPane";
 import { setSquareCorners, squareCorners } from "../lib/corners";
+import { fullscreenSupported, fullscreenWanted, setFullscreen } from "../lib/fullscreen";
 import { fastDrawingModel } from "../lib/avatarDrawing";
 import { defaultModel, forgetDeviceCopy, openDialog, saveFallbackModel, saveSettings, toast, useApp } from "../store";
 import { api, signOutTarget } from "../lib/api";
@@ -302,12 +303,16 @@ function Appearance({ s }: { s: Settings }) {
   return <><div className="appearance-panel"><div className="appearance-themes" role="radiogroup" aria-label="Theme">{themes.map(([theme, label, icon]) => <button key={theme} role="radio" aria-checked={s.theme === theme} onClick={() => save({ theme })}><span className="appearance-tile">{icon}</span><span>{label}</span></button>)}</div>
     <div className="appearance-palettes" role="radiogroup" aria-label="Colors">{PALETTES.map((item) => { const dark = document.documentElement.classList.contains("dark"); const [bg, accent] = (dark ? item.dark : item.light) ?? item.dark; return <button key={item.id} role="radio" aria-checked={palette === item.id} onClick={() => save({ palette: item.id })}><span className="appearance-tile appearance-swatch" style={{ background: bg }}><span style={{ background: accent }} />{!item.light && <small>Dark only</small>}</span><span>{item.label}</span></button>; })}</div>
     <div className="appearance-accents" role="radiogroup" aria-label="Accent">{accents.map(([accent, label]) => <button key={accent} role="radio" aria-checked={s.accent === accent} onClick={() => save({ accent })}><span className="appearance-tile"><span className={accent === "bot" ? "appearance-spectrum" : "appearance-black"} /></span><span>{label}</span></button>)}</div></div>
-    <CornersRow /></>;
+    <DeviceGroup /></>;
 }
 
-function CornersRow() {
+function DeviceGroup() {
   const [square, setSquare] = useState(squareCorners);
-  return <Group title="This device"><Row title="Square corners" desc="Make every rounded corner square."><Switch checked={square} onChange={(next) => { setSquareCorners(next); setSquare(next); }} label="Square corners" /></Row></Group>;
+  const [full, setFull] = useState(fullscreenWanted);
+  return <Group title="This device">
+    <Row title="Square corners" desc="Make every rounded corner square."><Switch checked={square} onChange={(next) => { setSquareCorners(next); setSquare(next); }} label="Square corners" /></Row>
+    {fullscreenSupported() && <Row title="Full screen" desc="Hide the status bar. Comes back after a tap if you leave the app."><Switch checked={full} onChange={(next) => { setFullscreen(next); setFull(next); }} label="Full screen" /></Row>}
+  </Group>;
 }
 
 function RuleList({ title, desc, rules, onChange }: { title: string; desc: string; rules: string[]; onChange: (r: string[]) => Promise<boolean> }) {
