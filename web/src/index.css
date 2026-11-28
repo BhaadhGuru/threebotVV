@@ -353,7 +353,7 @@ button {
 .mobile-home .sidebar-header > * { pointer-events: auto; }
 .mobile-home .mobile-account { width: 44px; height: 44px; font-size: 17px; color: var(--fg-muted); border-color: var(--border-strong); }
 .mobile-home .new-bot-button { width: 44px; height: 44px; background: var(--bg-elevated); border-color: var(--border-strong); color: var(--fg); }
-.mobile-home .bot-list { padding: 66px 0 92px; }
+.mobile-home .bot-list { padding: 66px 0 12px; }
 .mobile-home .pinned-bots { justify-content: center; gap: 44px; padding: 22px 16px 26px; }
 .mobile-home .pinned-bot { width: 100px; padding: 0; gap: 10px; background: transparent; }
 .mobile-home .pinned-bot > span:last-child { font-size: 15px; line-height: 20px; color: var(--fg); }
@@ -380,8 +380,8 @@ button {
   .app-menu-item > span:first-child { width: 22px; }
   .app-menu-item svg { width: 20px; height: 20px; }
 }
-.mobile-home-toolbar { position: absolute; z-index: 5; inset: auto 0 0; padding-top: 28px; background: linear-gradient(transparent, color-mix(in srgb, var(--bg-chat) 82%, transparent) 40%); padding-bottom: max(14px, env(safe-area-inset-bottom)); }
-.mobile-home-toolbar > * { backdrop-filter: blur(14px); }
+/* Its own row, not floating: floating over the list hid the last row behind the Connect apps button. */
+.mobile-home-toolbar { padding-top: 8px; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .chat-header { height: 76px; justify-content: flex-start; gap: 9px; padding: 10px 16px; }

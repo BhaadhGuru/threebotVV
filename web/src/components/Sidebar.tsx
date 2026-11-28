@@ -83,7 +83,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
     if (!wide || !scroller) return setAttention(null);
     const view = scroller.getBoundingClientRect();
     const rows = Array.from(scroller.querySelectorAll<HTMLElement>('[data-status="waiting"]')).map((row) => row.getBoundingClientRect());
-    if (rows.some((row) => row.bottom > view.top + 76 && row.top < view.bottom - 76)) return setAttention(null);
+    if (rows.some((row) => row.bottom > view.top + 76 && row.top < view.bottom)) return setAttention(null);
     setAttention(rows.some((row) => row.top <= view.top + 76) ? "above" : rows.length ? "below" : null);
   };
   useEffect(measureAttention);
