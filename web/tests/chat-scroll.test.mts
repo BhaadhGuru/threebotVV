@@ -105,6 +105,17 @@ test('opening a large child bounds rendered history and earlier messages remain 
   assert.match(host.textContent, /Message 749/);
 });
 
+test('reactions on your message sit above its time instead of over it', async () => {
+  const sent = { id: 'sent', ordinal: 2, type: 'user_message', messageId: 'sent', text: 'Hello', status: 'completed', startedAt: '2026-01-01T09:30:00Z', updatedAt: '2026-01-01T09:30:00Z' };
+  await act(async () => useApp.setState({ threadData: { ...data, [alpha.mainThreadId]: { loaded: true, items: { sent }, runs: {}, requests: {} } }, threadMeta: { [alpha.mainThreadId]: { reactions: { sent: ['👍'] }, voiceCalls: [] } } }));
+  await render();
+  const entry = host.querySelector('[data-chat-entry="sent"]');
+  const reactions = entry.querySelector('.chat-reactions'), time = entry.querySelector('time[datetime="2026-01-01T09:30:00Z"]');
+  assert.ok(reactions && time);
+  // Chips pull up over whatever is above them, so the time has to come after them.
+  assert.ok(reactions.compareDocumentPosition(time) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+});
+
 test('unchanged messages are not reparsed on shell events or identical Bot polling', async () => {
   globalThis.markdownParses = 0;
   await render();

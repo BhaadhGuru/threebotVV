@@ -324,7 +324,8 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
     case "user":
       return (
         <MessageImages>
-        <ChatMessageActions text={entry.text} at={entry.at} threadId={threadId} itemId={entry.id} runId={entry.runId} onReply={onReply} onCite={onCite} side="user" className={clsx("fade-up flex flex-col items-end", tight ? "mt-1" : "mt-3")}>
+        <div className={clsx("fade-up flex flex-col items-end", tight ? "mt-1" : "mt-3")}>
+        <ChatMessageActions text={entry.text} at={entry.at} threadId={threadId} itemId={entry.id} runId={entry.runId} onReply={onReply} onCite={onCite} side="user" className="flex w-full flex-col items-end">
           {entry.replyTo && <ReplyChip quote={entry.replyTo} />}
           {entry.attachments.length > 0 && <AttachmentList attachments={entry.attachments} onAsk={onAsk} />}
           {entry.text && (
@@ -335,8 +336,9 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
               <UserMessageText text={entry.text} muted={accent === "bot" && bubbleColors(bot.color) !== null} />
             </div>
           )}
-        <MessageTime at={entry.at} className="mt-0.5 px-1" />
         </ChatMessageActions>
+        <MessageTime at={entry.at} className="mt-0.5 px-1" />
+        </div>
         </MessageImages>
       );
     case "peer":
