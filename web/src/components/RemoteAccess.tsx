@@ -4,6 +4,7 @@ import { Copy, ExternalLink, RefreshCw, X } from "lucide-react";
 import { api, type AccessState, type ReleaseInfo, type SystemInfo, type UpdateNotice } from "../lib/api";
 import { timeAgo } from "../lib/projects";
 import { openDialog, toast, useApp } from "../store";
+import { QrCode } from "./QrCode";
 import { ReleaseNotesView } from "./ReleaseNotes";
 import { Group, Row } from "./SettingsParts";
 import { IconButton, Pill, Spinner, Switch } from "./ui";
@@ -24,6 +25,14 @@ export function Address({ url }: { url: string }) {
     <a href={url} target="_blank" rel="noopener noreferrer" className="min-w-0 truncate text-accent underline-offset-2 hover:underline">{url}</a>
     <IconButton type="button" onClick={() => void copy(url)} aria-label="Copy link" title="Copy link" className="size-7 shrink-0"><Copy size={14} /></IconButton>
   </span>;
+}
+
+function ScanLink({ url }: { url: string }) {
+  const onThisLink = new URL(url).origin === window.location.origin;
+  return <div className={`items-center gap-3 px-5 pb-3.5 text-[12.5px] leading-5 text-muted ${onThisLink ? "hidden sm:flex" : "flex"}`}>
+    <QrCode url={url} className="size-36" />
+    <p>Scan with your phone to open Threebot, then add it to your Home Screen.</p>
+  </div>;
 }
 
 /** Settings → Remote access: the one-click Tailscale and Cloudflare setups. */
@@ -49,7 +58,7 @@ export function RemoteAccessPane() {
   const ts = state.tailscale, tunnel = state.tunnel;
 
   let tsDesc: React.ReactNode, tsAction: React.ReactNode = null;
-  if (ts.fromEnv) tsDesc = "Set up in .env (TAILNET_PORT).";
+  if (ts.fromEnv) tsDesc = <>Set up in .env (TAILNET_PORT).{ts.url && <Address url={ts.url} />}</>;
   else if (!ts.installed) { tsDesc = "Tailscale isn't installed on this machine."; tsAction = <Link href="https://tailscale.com/download">Get Tailscale</Link>; }
   else if (ts.needsLogin) { tsDesc = "Tailscale is signed out on this machine."; tsAction = ts.authUrl ? <Link href={ts.authUrl}>Sign in</Link> : <span className="text-[12.5px] text-muted">Open Tailscale and sign in</span>; }
   else if (!ts.running) tsDesc = "Tailscale isn't running on this machine. Start it, then check again.";
@@ -70,11 +79,13 @@ export function RemoteAccessPane() {
         {tsAction}
         {!ts.enabled && !ts.fromEnv && <IconButton type="button" onClick={() => void act("check", api.access)} aria-label="Check again" title="Check again" className="size-8"><RefreshCw size={14} /></IconButton>}
       </Row>
+      {(ts.fromEnv || (ts.enabled && ts.https)) && ts.serving !== false && ts.url && <ScanLink url={ts.url} />}
     </Group>
     <Group title="Your own domain · Google sign-in">
-      <Row title="Cloudflare Access" desc={state.cloudflareAccess ? `On. ${state.cloudflareAccess.emails.join(", ")} can sign in with Google on your domain.` : "Put Threebot on your own domain and sign in with Google instead of a password. Takes about 15 minutes in Cloudflare and Google."}>
+      <Row title="Cloudflare Access" desc={state.cloudflareAccess ? <>On. {state.cloudflareAccess.emails.join(", ")} can sign in with Google on your domain.{state.cloudflareAccess.url && <Address url={state.cloudflareAccess.url} />}</> : "Put Threebot on your own domain and sign in with Google instead of a password. Takes about 15 minutes in Cloudflare and Google."}>
         {!state.cloudflareAccess && <Link href={ACCESS_GUIDE}>Guide</Link>}
       </Row>
+      {state.cloudflareAccess?.url && <ScanLink url={state.cloudflareAccess.url} />}
     </Group>
     <Group title="Public link · Cloudflare">
       <Row title="Password" desc={state.password.fromEnv ? "Set by BOT_PASSWORD in .env." : state.password.set ? "Set. Changing it signs out every other device." : "Anyone with a public link sees the sign-in page first, so set a password before turning one on."}>
@@ -89,6 +100,7 @@ export function RemoteAccessPane() {
           : <Pill disabled={busy !== null || !state.password.set} title={state.password.set ? undefined : "Set a password first"} onClick={() => void act("tunnel", () => api.tunnel(true))}>{busy === "tunnel" ? (tunnel.available ? "Starting…" : "Downloading cloudflared…") : "Turn on"}</Pill>}
       </Row>
       {tunnel.url && <div className="px-5 pb-3.5 text-[12.5px] text-muted">Anyone with this link sees the sign-in page.<Address url={tunnel.url} /></div>}
+      {!state.landingOnly && tunnel.enabled && tunnel.url && <ScanLink url={tunnel.url} />}
     </Group>
   </>;
 }

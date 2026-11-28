@@ -49,7 +49,7 @@ import { objectAvatarPatch } from "./object-avatars.mts";
 import { avatarColorPatch } from "../shared/avatar-color.mts";
 import { allowedOrigins, sameOriginRequest } from "./request-origin.mts";
 import { safeEqual } from "./safe-equal.mts";
-import { createAccessStore, createRemoteAccess } from "./remote-access.mts";
+import { createAccessStore, createRemoteAccess, remoteAppOrigin } from "./remote-access.mts";
 import {
   DEFAULT_UPDATE_INTERVAL_MS,
   DEFAULT_UPDATE_JITTER_RATIO,
@@ -289,6 +289,8 @@ const remoteAccess = createRemoteAccess({
   store: createAccessStore(path.join(appDir, "access.json")),
   home: dataRoot, localPort: cfg.port, urlFile: path.join(appDir, "tunnel-url"), exposure, envPassword: cfg.password, envTailnet, openTailnet, closeTailnet,
 });
+const cloudflareAccess = verifyAccess ? { emails: accessEmails, url: exposure.landingOnly ? null : remoteAppOrigin(appUrl) } : null;
+const accessStatus = async () => ({ ...(await remoteAccess.status()), cloudflareAccess, landingOnly: exposure.landingOnly });
 let updating: { version: string; startedAt: number } | null = null;
 /**
  * Settings → Updates, and the automatic update: hand the update to `threebot update`, which swaps versions
@@ -1511,7 +1513,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await autoUpdate.status());
     }
     if (p === "/api/system/update" && req.method === "POST") return send(res, 202, await startSelfUpdate());
-    if (p === "/api/access" && req.method === "GET") return send(res, 200, { ...(await remoteAccess.status()), cloudflareAccess: verifyAccess ? { emails: accessEmails } : null });
+    if (p === "/api/access" && req.method === "GET") return send(res, 200, await accessStatus());
     if (p === "/api/access/password" && req.method === "PUT") {
       const { password } = await readBody(req, 4096);
       await remoteAccess.setPassword(password ?? null);
@@ -1519,17 +1521,17 @@ const server = http.createServer(async (req, res) => {
       await rotateSessionSecret();
       dropUpgraded();
       const secure = isHttps(req) ? "; Secure" : "";
-      return send(res, 200, await remoteAccess.status(), password ? { "set-cookie": `${COOKIE}=${makeSession()}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 3600}${secure}` } : {});
+      return send(res, 200, await accessStatus(), password ? { "set-cookie": `${COOKIE}=${makeSession()}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 3600}${secure}` } : {});
     }
     if (p === "/api/access/tailscale" && req.method === "POST") {
       const { on } = await readBody(req, 1024);
       if (on) await remoteAccess.tailscaleOn(); else await remoteAccess.tailscaleOff();
-      return send(res, 200, await remoteAccess.status());
+      return send(res, 200, await accessStatus());
     }
     if (p === "/api/access/tunnel" && req.method === "POST") {
       const { on } = await readBody(req, 1024);
       if (on) await remoteAccess.tunnelOn(); else await remoteAccess.tunnelOff();
-      return send(res, 200, await remoteAccess.status());
+      return send(res, 200, await accessStatus());
     }
     if (p === "/api/telemetry" && req.method === "GET") return send(res, 200, await telemetry.status(), { "cache-control": "no-store" });
     if (p === "/api/telemetry" && req.method === "PUT") return send(res, 200, await telemetry.setEnabled((await readBody(req)).enabled));

@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { renderSVG } from "uqr";
 import { api, type AccessState } from "../lib/api";
 import { mobileLink, type MobileLink } from "../lib/mobileLink";
 import { openDialog, useApp } from "../store";
+import { QrCode } from "./QrCode";
 import { Address } from "./RemoteAccess";
 import { Modal, Pill, Spinner } from "./ui";
 
@@ -19,14 +19,6 @@ function Steps({ items }: { items: string[] }) {
       <span className="min-w-0">{text}</span>
     </li>)}
   </ol>;
-}
-
-function Qr({ url }: { url: string }) {
-  // The SVG comes from uqr, generated locally from our own access URL, so its markup is trusted.
-  return <div className="flex flex-col items-center gap-2">
-    <div role="img" aria-label={`QR code for ${url}`} className="size-[184px] rounded-[18px] bg-white p-3 text-black [&>svg]:size-full" dangerouslySetInnerHTML={{ __html: renderSVG(url) }} />
-    <Address url={url} />
-  </div>;
 }
 
 function Option({ title, badge, text, items }: { title: string; badge?: string; text: string; items: string[] }) {
@@ -57,7 +49,7 @@ function LinkView({ link }: { link: MobileLink }) {
   </>;
   return <div className="min-h-0 overflow-y-auto p-4">
     <p className="mb-4 text-[13px] leading-5 text-muted">Scan with your phone's camera.</p>
-    <Qr url={link.url} />
+    <div className="flex flex-col items-center gap-2"><QrCode url={link.url} className="size-[184px]" /><Address url={link.url} /></div>
     {link.kind === "tailscale" ? <>
       <div className="mt-4"><Steps items={["Install Tailscale on your phone and sign in with the same account.", "Scan the code and open the link.", "Add it to your Home Screen from the browser's Share or ⋮ menu, so it opens like an app."]} /></div>
       <p className="mt-4 text-[12.5px] leading-5 text-muted">Private: only you can open it, from devices on your tailnet. Works while this computer is awake.</p>

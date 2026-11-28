@@ -56,7 +56,7 @@ const socketStatus = (port: number, headers: Record<string, string>) => new Prom
 
 describe('landing-only mode', () => {
   let gateway: Awaited<ReturnType<typeof startGateway>>;
-  before(async () => { gateway = await startGateway({ PUBLIC_LANDING_ONLY: 'true' }); });
+  before(async () => { gateway = await startGateway({ PUBLIC_LANDING_ONLY: 'true', APP_URL: 'https://bot.example.com' }); });
   after(() => gateway.stop());
 
   test('the public port shows the landing page and nothing else', async () => {
@@ -94,15 +94,24 @@ describe('landing-only mode', () => {
     const config = await (await get(gateway.tailnet, '/api/config', you)).json();
     assert.equal(config.accessLogout, false);
   });
+
+  test('the configured public origin is withheld when it only serves the landing page', async () => {
+    const access = await (await get(gateway.tailnet, '/api/access', you)).json();
+    assert.equal(access.landingOnly, true);
+    assert.equal(access.cloudflareAccess.url, null);
+  });
 });
 
 test('with the switch off, the public port behaves as before', async () => {
-  const gateway = await startGateway({});
+  const gateway = await startGateway({ APP_URL: 'https://user:fixture@bot.example.com/path?token=fixture#secret' });
   try {
     assert.equal(await (await get(gateway.port, '/')).text(), 'APP SHELL');
     assert.equal((await get(gateway.port, '/api/bots')).status, 401);
     assert.equal((await get(gateway.port, '/api/bots', you)).status, 401, 'a Tailscale header means nothing on the public port');
     assert.equal(await socketStatus(gateway.port, you), 401);
+    const access = await (await get(gateway.tailnet, '/api/access', you)).json();
+    assert.equal(access.landingOnly, false);
+    assert.deepEqual(access.cloudflareAccess, { emails: ['me@example.com'], url: 'https://bot.example.com' });
   } finally { await gateway.stop(); }
 });
 

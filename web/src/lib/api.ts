@@ -42,7 +42,8 @@ export type AccessState = {
   password: { set: boolean; fromEnv: boolean };
   tailscale: TailscaleState;
   tunnel: { enabled: boolean; url: string | null; error: string | null; available: boolean };
-  cloudflareAccess: { emails: string[] } | null;
+  cloudflareAccess: { emails: string[]; url: string | null } | null;
+  landingOnly: boolean;
 };
 
 /** Settings → Usage stats. `choice` is null until the user has answered the one-time question. */

@@ -96,6 +96,40 @@ test("Connect apps is nested and Back preserves the Settings overview", async ()
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 1); assert.equal(useApp.getState().settingsPane, "overview");
 });
 
+test("Remote access shows scannable links for the active routes only", async () => {
+  const state = {
+    landingOnly: false,
+    password: { set: true, fromEnv: true },
+    tailscale: { installed: true, running: true, authUrl: null, fromEnv: true, enabled: false, users: [], serving: true, url: "https://box.example.ts.net:8443" },
+    tunnel: { enabled: true, available: true, error: null, url: "https://threebot-example.trycloudflare.com" },
+    cloudflareAccess: { emails: ["user@example.com"], url: "https://bot.example.com" },
+  };
+  handleRequest = async () => Response.json(state);
+  useApp.setState({ settingsPane: "access" }); await render();
+  const codes = () => [...document.querySelectorAll('[role="img"][aria-label^="QR code for "]')];
+  assert.deepEqual(codes().map((code) => code.getAttribute("aria-label")),
+    [state.tailscale.url, state.cloudflareAccess?.url, state.tunnel.url].map((url) => `QR code for ${url}`));
+  assert.ok(codes().every((code) => code.querySelector("svg path")));
+  assert.ok(codes().every((code) => code.parentElement?.classList.contains("flex")));
+
+  handleRequest = async () => Response.json({
+    ...state,
+    tailscale: { ...state.tailscale, fromEnv: false, enabled: true, https: true, serving: false },
+    tunnel: { ...state.tunnel, url: null },
+    cloudflareAccess: { ...state.cloudflareAccess, url: window.location.origin },
+  });
+  useApp.setState({ settingsPane: "overview" }); await render();
+  useApp.setState({ settingsPane: "access" }); await render();
+  assert.deepEqual(codes().map((code) => code.getAttribute("aria-label")), [`QR code for ${window.location.origin}`]);
+  assert.ok(codes()[0]?.parentElement?.classList.contains("hidden"));
+  assert.ok(codes()[0]?.parentElement?.classList.contains("sm:flex"));
+
+  handleRequest = async () => Response.json({ ...state, landingOnly: true, cloudflareAccess: null });
+  useApp.setState({ settingsPane: "overview" }); await render();
+  useApp.setState({ settingsPane: "access" }); await render();
+  assert.deepEqual(codes().map((code) => code.getAttribute("aria-label")), [`QR code for ${state.tailscale.url}`]);
+});
+
 test("General saves theme, accent, timezone and trimmed name through real PUTs", async () => {
   useApp.setState({ settingsPane: "general" }); await render();
   useApp.setState({ settingsPane: "appearance" }); await render(); await click(button("Dark")); await click(button("Black"));

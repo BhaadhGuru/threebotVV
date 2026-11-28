@@ -37,26 +37,29 @@ test("passwords are stored as scrypt hashes and checked against them", async () 
   assert.equal(await verifyPassword(undefined, stored), false);
 });
 
-function setup({ tsStatus = { installed: true, ...parseTailscaleStatus(running) }, serveConfig = {}, envPassword = "" }: { tsStatus?: TailscaleStatus; serveConfig?: ServeConfig; envPassword?: string } = {}) {
+function setup({ tsStatus = { installed: true, ...parseTailscaleStatus(running) }, serveConfig = {}, envPassword = "", envTailnet = false }: { tsStatus?: TailscaleStatus; serveConfig?: ServeConfig; envPassword?: string; envTailnet?: boolean } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "tb-access-"));
   const calls: unknown[][] = [];
-  const exposure = { tailnetPort: 0, tailnetUsers: new Set<string>() };
+  const exposure = { tailnetPort: envTailnet ? 3781 : 0, tailnetUsers: new Set<string>() };
   const tailscale = {
     status: async () => tsStatus,
     serveConfig: async () => serveConfig,
-    serve: async (port: number, url: string) => { calls.push(["serve", port, url]); serveConfig = { Web: { [`box:${port}`]: { Handlers: { "/": { Proxy: url } } } } }; },
+    serve: async (port: number, url: string) => {
+      calls.push(["serve", port, url]);
+      serveConfig = { TCP: { [port]: { HTTPS: true } }, Web: { [`${tsStatus.dnsName}:${port}`]: { Handlers: { "/": { Proxy: url } } } } };
+    },
     unserve: async (port: number) => { calls.push(["unserve", port]); serveConfig = {}; },
   };
   let stopped = 0;
   const access = createRemoteAccess({
-    store: createAccessStore(path.join(dir, "access.json")), home: dir, localPort: 3780, urlFile: path.join(dir, "tunnel-url"), exposure, envPassword,
+    store: createAccessStore(path.join(dir, "access.json")), home: dir, localPort: 3780, urlFile: path.join(dir, "tunnel-url"), exposure, envPassword, envTailnet,
     openTailnet: async (port, users) => { calls.push(["open", port, users]); exposure.tailnetPort = port; },
     closeTailnet: async () => { calls.push(["close"]); exposure.tailnetPort = 0; },
     tailscale, tunnelBin: () => "/bin/cloudflared", installTunnelBin: async () => "/bin/cloudflared",
     startTunnel: async ({ localUrl, onExit }) => { calls.push(["tunnel", localUrl]); return { url: "https://abc-def.trycloudflare.com", stop: () => { stopped++; onExit(0); } }; },
     log: {},
   });
-  return { dir, calls, access, stopped: () => stopped };
+  return { dir, calls, access, exposure, tailscale, stopped: () => stopped };
 }
 
 test("Tailscale turns on in one call: listener for the signed-in user, then Serve on a free port", async () => {
@@ -77,6 +80,48 @@ test("Tailscale explains what's missing instead of half setting up", async () =>
     await assert.rejects(access.tailscaleOn(), (error) => (error as { code?: string }).code === code);
     assert.deepEqual(calls, []);
   }
+});
+
+test("an env-configured tailnet advertises the HTTPS route to its listener", async () => {
+  const serveConfig = {
+    TCP: { 443: { HTTPS: true }, 8080: {} },
+    Web: {
+      "box.tail1.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:8000" } } },
+      "box.tail1.ts.net:8080": { Handlers: { "/": { Proxy: "http://127.0.0.1:3781" } } },
+    },
+  };
+  const { access: withoutHttps } = setup({ envTailnet: true, serveConfig });
+  assert.equal((await withoutHttps.status()).tailscale.url, undefined);
+
+  const foreground = { TCP: { 8443: { HTTPS: true } }, Web: {
+    "box.tail1.ts.net:8443": { Handlers: { "/": { Proxy: "http://localhost:3781/" } } },
+  } };
+  const { access } = setup({ envTailnet: true, serveConfig: { ...serveConfig, Foreground: { session: foreground } } });
+  assert.equal((await access.status()).tailscale.url, "https://box.tail1.ts.net:8443");
+
+  const port80 = { TCP: { 443: { HTTPS: true } }, Web: {
+    "box.tail1.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:80/" } } },
+  } };
+  const { access: onPort80, exposure } = setup({ envTailnet: true, serveConfig: port80 });
+  exposure.tailnetPort = 80;
+  assert.equal((await onPort80.status()).tailscale.url, "https://box.tail1.ts.net");
+});
+
+test("a saved Tailscale route needs a live listener, HTTPS certificates and an HTTPS handler", async () => {
+  const tsStatus = { installed: true, ...parseTailscaleStatus(running) };
+  const { access, exposure, tailscale } = setup({ tsStatus });
+  await access.tailscaleOn();
+  exposure.tailnetPort = 0;
+  assert.equal((await access.status()).tailscale.serving, false);
+
+  exposure.tailnetPort = 3781;
+  tsStatus.https = false;
+  assert.equal((await access.status()).tailscale.serving, false);
+
+  tsStatus.https = true;
+  const config = await tailscale.serveConfig();
+  config.TCP = { 443: {} };
+  assert.equal((await access.status()).tailscale.serving, false);
 });
 
 test("a public Cloudflare link needs a password, and its address is left for `threebot tunnel status`", async () => {
