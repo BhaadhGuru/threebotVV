@@ -48,7 +48,7 @@ export type CodingMachine = { environmentId: string; label: string };
 export type CodingWork = { preferred: CodingMachine | null; fallback: CodingMachine | null };
 
 /** The roster line for a conversation, which T3's shell stream leaves empty. */
-export type ThreadPreview = { kind: "text" | "attachment" | "question" | "sent"; role: "user" | "assistant"; text: string; at: string | null; routine?: { taskId: string; runId: string } };
+export type ThreadPreview = { kind: "text" | "attachment" | "question" | "sent"; role: "user" | "assistant"; text: string; at: string | null; routine?: { taskId: string; runId: string }; routineOrigin?: { taskId: string; runId: string }; remoteWork?: { kind: "active" } | { kind: "done"; at: string } };
 
 export type ThreadMeta = { reactions: Record<string, string[]>; voiceCalls: { at: string; seconds: number }[] };
 
@@ -100,6 +100,7 @@ export type ThreadShell = {
   title: string;
   status: RunStatus;
   activityRunStatus?: RunStatus | null;
+  activityRunStartedAt?: string | null;
   activeRunId: string | null;
   latestRunId: string | null;
   /** Missing on older servers; explicit null means no completed latest run. */
@@ -114,6 +115,7 @@ export type ThreadShell = {
   latestVisibleMessage: { id: string; role: string; text: string; updatedAt: string } | null;
   latestUserMessageAt: string | null;
   lineage: { parentThreadId: string | null; relationshipToParent: string | null; rootThreadId: string; sideChat?: boolean };
+  delegatedFrom?: { environmentId: string; threadId: string };
   /** Set when the thread works in its own git worktree instead of the project's folder. */
   worktreePath?: string | null;
   archivedAt: string | null;
@@ -140,7 +142,7 @@ export type Subagent = {
   title: string | null;
   status: string;
   childThreadId: string | null;
-  remoteChild?: { threadId: string; environmentId: string; label?: string };
+  remoteChild?: { threadId: string; environmentId: string; label?: string; stoppedThere?: boolean };
   /** The harness and model T3 runs the task on; older servers may omit them. */
   driver?: string | null;
   providerInstanceId?: string | null;
@@ -270,4 +272,4 @@ export type ScheduledTask = {
 };
 
 export type SnoozePreset = { kind: "after"; minutes: number } | { kind: "at"; day: "today" | "tomorrow" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday"; time: string };
-export type RuntimeFeatures = { shellOlderSettled: boolean; threadFind: boolean; threadResumeCompletionMarker: boolean; sideChats: boolean; threadForceStop: boolean; voiceTranscription: boolean; freshContext: boolean; scheduledTaskThreadModes: boolean };
+export type RuntimeFeatures = { shellOlderSettled: boolean; threadFind: boolean; threadResumeCompletionMarker: boolean; sideChats: boolean; threadForceStop: boolean; voiceTranscription: boolean; freshContext: boolean; scheduledTaskThreadModes: boolean; linkThreadStream?: boolean };

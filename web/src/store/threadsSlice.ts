@@ -300,10 +300,10 @@ function patchThread(threadId: string, fn: (d: ThreadData) => ThreadData) {
   scheduleCache(threadId);
 }
 
-function scopedShell(thread: ThreadShell, environmentId?: string): ThreadShell {
+export function scopedShell(thread: ThreadShell, environmentId?: string): ThreadShell {
   if (!environmentId) return thread;
   const key = (id: string) => threadKey({ threadId: id, environmentId });
-  return { ...thread, id: key(thread.id), environmentId, lineage: { ...thread.lineage, parentThreadId: thread.lineage.parentThreadId ? key(thread.lineage.parentThreadId) : null, rootThreadId: key(thread.lineage.rootThreadId) } };
+  return { ...thread, id: key(thread.id), environmentId, lineage: { ...thread.lineage, parentThreadId: thread.lineage?.parentThreadId ? key(thread.lineage.parentThreadId) : null, rootThreadId: key(thread.lineage?.rootThreadId ?? thread.id) } };
 }
 
 function openThreadStream(threadId: string, bounded = true): StreamHandle {
@@ -525,10 +525,20 @@ export function loadThreadFamily(threadId: string): Promise<void> {
   const pending = familyLoads.get(threadId);
   if (pending) return pending;
   const target = threadTarget(threadId);
+  const before = get().threads;
   const request = threadClient(threadId).call<{ threads: ThreadShell[] }>("orchestration.getThreadFamily", { threadId: target.threadId }).then((family) => {
     family.threads = family.threads.map((thread) => scopedShell(thread, target.environmentId));
     for (const thread of family.threads) if (target.environmentId || thread.lineage.relationshipToParent === "subagent") storeShared.familyThreadIds.add(thread.id);
-    set((s) => ({ threads: { ...s.threads, ...Object.fromEntries(family.threads.map((thread) => [thread.id, s.threads[thread.id]?.updatedAt > thread.updatedAt ? s.threads[thread.id] : thread])) } }));
+    set((s) => {
+      const threads = { ...s.threads };
+      for (const thread of family.threads) {
+        const current = threads[thread.id];
+        // Shell updates can carry a new request state with the same thread timestamp.
+        if (current?.updatedAt > thread.updatedAt || (current !== before[thread.id] && (!current || current.updatedAt === thread.updatedAt))) continue;
+        threads[thread.id] = thread;
+      }
+      return { threads };
+    });
   }).catch(() => {}).finally(() => { familyLoads.delete(threadId); });
   familyLoads.set(threadId, request);
   return request;

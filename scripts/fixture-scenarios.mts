@@ -77,7 +77,7 @@ export const INTERACTION_IDS = {
 };
 
 export function validateScenario(scenario: string) {
-  if (!['basic', 'interactions', 'executor', 'library', 'landing', 'latest-t3', 'avatars', 'activity', 'adopt', 'release-notes', 'rooms'].includes(scenario)) throw new Error('Scenario must be basic, interactions, executor, library, landing, latest-t3, avatars, activity, adopt, release-notes or rooms.');
+  if (!['basic', 'interactions', 'executor', 'library', 'landing', 'latest-t3', 'avatars', 'activity', 'adopt', 'release-notes', 'rooms', 'work'].includes(scenario)) throw new Error('Scenario must be basic, interactions, executor, library, landing, latest-t3, avatars, activity, adopt, release-notes, rooms or work.');
 }
 
 // A believable personal setup for product screenshots. Everything here is invented;
@@ -753,4 +753,73 @@ export function fixtureReleases(current: string) {
     next, previous,
     list: [release(next, nextBody, new Date(Date.now() - 2 * 3600_000).toISOString()), release(current, currentBody, new Date(Date.now() - 3 * 86400_000).toISOString())],
   };
+}
+
+/** Threebot's Work page, including a routine whose conversation has no Bot parent. */
+export function seedWork({ threads, items, runs, model, routineDelegated = false }: {
+  routineDelegated?: boolean; threads: FixtureThread[]; items: Map<string, FixtureItem[]>; runs: Map<string, FixtureRun[]>; model: FixtureModel;
+}) {
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const present = (thread: FixtureThread, title: string, status: string, minutes: number) => {
+    const at = ago(minutes);
+    const live = status === 'running' || status === 'waiting';
+    const run = { id: `run-${thread.id}`, ordinal: 1, status, requestedAt: at, startedAt: at, completedAt: live ? null : at, modelSelection: model };
+    Object.assign(thread, { title, status, latestRunId: run.id, activeRunId: live ? run.id : null, latestRunStartedAt: at, latestRunCompletedAt: run.completedAt, updatedAt: at });
+    runs.set(thread.id, [run]);
+    return run;
+  };
+  const alpha = threads.find((thread) => thread.id === 'thread-alpha')!;
+  const beta = threads.find((thread) => thread.id === 'thread-beta')!;
+  const gamma = threads.find((thread) => thread.id === 'thread-gamma')!;
+  const approval = threads.find((thread) => thread.id === 'thread-alpha-child')!;
+  const addThread = (id: string, parent: FixtureThread, sideChat = false): FixtureThread => {
+    const thread = { ...parent, id, pendingRuntimeRequest: null, lineage: { parentThreadId: sideChat ? parent.id : null, relationshipToParent: sideChat ? 'fork' : null, rootThreadId: sideChat ? parent.id : id, sideChat } };
+    threads.push(thread);
+    items.set(id, []);
+    return thread;
+  };
+  const side = addThread('thread-work-side', beta, true);
+  const routine = addThread('thread-work-routine', gamma);
+  const stopped = addThread('thread-work-cancelled', alpha, true);
+  const unrelated = addThread('thread-work-personal', gamma);
+  const old = addThread('thread-work-old', beta, true);
+  const job = present(routine, 'Check the docs links', routineDelegated ? 'completed' : 'running', routineDelegated ? 25 * 60 : 11);
+  const task = { id: 'work-docs', title: routine.title, projectId: routine.projectId, threadId: null, threadMode: 'new_thread', enabled: true, schedule: { type: 'interval', everyMs: 3_600_000 } };
+  items.get(routine.id)!.push({ id: 'work-routine-message', threadId: routine.id, runId: job.id, type: 'user_message', ordinal: 1, status: 'completed', startedAt: job.startedAt, completedAt: job.startedAt, updatedAt: job.startedAt, text: 'Check the docs links.', scheduledTaskId: task.id });
+  present(alpha, 'Draft the release notes', 'running', 4);
+  present(beta, 'Update the style guide', 'completed', 24);
+  present(gamma, 'Export the inventory', 'failed', 43);
+  // Native subagents have a shell but no run. Their parent records the result.
+  const finishedAt = ago(56);
+  Object.assign(stopped, { title: 'Try the new report layout', updatedAt: finishedAt, latestRunCompletedAt: null });
+  stopped.lineage = { parentThreadId: alpha.id, rootThreadId: alpha.id, relationshipToParent: 'subagent' };
+  const native = { id: 'work-native', title: stopped.title, status: 'interrupted', childThreadId: stopped.id, startedAt: ago(58), completedAt: finishedAt, updatedAt: finishedAt, result: null };
+  const subagents = new Map([[alpha.id, [native]]]);
+  present(old, 'Older than a day', 'completed', 25 * 60);
+  present(unrelated, 'Personal work in the same project', 'running', 6);
+  const requests = new Map<string, FixtureRequest[]>();
+  const ask = (thread: FixtureThread, title: string, kind: string, extra: Partial<FixtureItem>) => {
+    const run = present(thread, title, 'waiting', 2);
+    const request = { id: `request-${thread.id}`, kind, status: 'pending', responseCapability: { type: 'live' }, createdAt: run.startedAt, resolvedAt: null };
+    thread.pendingRuntimeRequest = { id: request.id, kind, blocking: true };
+    requests.set(thread.id, [request]);
+    items.get(thread.id)!.push({ id: `card-${thread.id}`, threadId: thread.id, runId: run.id, ordinal: 1, type: kind === 'user_input' ? 'user_input_request' : 'approval_request', status: 'waiting', startedAt: run.startedAt, updatedAt: run.startedAt, completedAt: null, requestId: request.id, ...extra });
+  };
+  ask(approval, 'Review the build output', 'command', { requestKind: 'command', title: 'List the files in the build folder', prompt: 'ls ./build', options: [{ decision: 'accept', label: 'Allow once' }, { decision: 'decline', label: 'Deny' }] });
+  ask(side, 'Plan the team offsite', 'user_input', { questions: [{ id: 'day', question: 'Which day works for the offsite?', options: [{ label: 'Tuesday' }, { label: 'Thursday' }], allowCustomAnswer: false }] });
+  const calls: { threadId: string; requestId: string }[] = [];
+  return {
+    tasks: [task], requests, subagents, inspect: () => ({ calls }), armFailure: () => false,
+    respond(tag: string, payload: { type?: string; threadId?: string; requestId?: string }): FixtureResponse | null {
+      if (tag !== 'orchestration.dispatchCommand' || payload.type !== 'runtime-request.respond') return null;
+      const thread = threads.find((entry) => entry.id === payload.threadId);
+      const request = thread && requests.get(thread.id)?.find((entry) => entry.id === payload.requestId);
+      if (!thread || !request || request.status !== 'pending') return { error: 'Unknown work request' };
+      request.status = 'resolved';
+      thread.pendingRuntimeRequest = null;
+      present(thread, thread.title, 'completed', 0);
+      calls.push({ threadId: thread.id, requestId: request.id });
+      return { ok: true };
+    },
+  } satisfies FixtureInteractions & { tasks: unknown[]; subagents: unknown };
 }

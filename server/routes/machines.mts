@@ -84,8 +84,8 @@ export function createMachineRoutes({
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(environmentId) || !/^[\w:%.-]{1,1024}$/.test(threadId)) return send(res, 400, { error: "Invalid thread reference" });
     // Machines the gateway can reach (paired, configured, or linked in T3) stay inside the app;
     // anything else keeps the existing T3 handoff.
-    const reachable = await resolveEnvironment(environmentId).then(() => true, () => false)
-      || (await machines.list().catch(() => null))?.machines.some((machine) => machine.environmentId === environmentId && !machine.local && machine.route !== "none");
+    const reachable = url.searchParams.get("handoff") !== "t3" && (await resolveEnvironment(environmentId).then(() => true, () => false)
+      || (await machines.list().catch(() => null))?.machines.some((machine) => machine.environmentId === environmentId && !machine.local && machine.route !== "none"));
     if (reachable) {
       res.writeHead(302, { location: `/?environment=${encodeURIComponent(environmentId)}&thread=${encodeURIComponent(threadId)}`, "cache-control": "no-store" });
       return res.end();

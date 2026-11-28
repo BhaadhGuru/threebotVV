@@ -131,3 +131,10 @@ test('a fresh session shows a New session divider above the message or routine r
  const shape=entries.filter(e=>e.kind!=='date').map(e=>e.kind==='model-switch'?e.text:e.kind==='event'?e.strong:e.text);
  assert.deepEqual(shape,['Earlier','New session','Start over','New session','Morning brief']);
 });
+
+test('phone history can restore Work independently of the selected Bot', () => {
+ const route=navigationFor({page:'work',selected:'alpha',selectedThreadId:'child',exchangeBotSlug:null,detailsOpen:false,dialog:null},true);
+ assert.equal(navigationUrl(route,'/'),'/?page=work');
+ assert.deepEqual(readNavigation(route),{view:'work'});
+ assert.equal(restoreNavigation(route,bots).page,'work');
+});

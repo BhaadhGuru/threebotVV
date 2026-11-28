@@ -28,7 +28,7 @@ test("only the newest run's scheduledTaskId is routine evidence; an older routin
   const projection = {
     turnItems: [message(3, "assistant_message", { text: "Manual reply" })],
     messages: [
-      { id: "routine-message", runId: "run-routine", scheduledTaskId: "task-1" },
+      { id: "routine-message", scheduledTaskId: "task-1" },
       { id: "manual-message", runId: "run-manual" },
     ],
     runs: [
@@ -37,6 +37,11 @@ test("only the newest run's scheduledTaskId is routine evidence; an older routin
     ],
   };
   assert.equal(latestPreview(projection)!.routine, undefined, "a manual run after the routine is not its result");
+  assert.deepEqual(latestPreview(projection)!.routineOrigin, { taskId: "task-1", runId: "run-routine" });
+  assert.deepEqual(latestPreview({ ...projection, subagents: [{ status: "running", remoteChild: {} }] })!.remoteWork, { kind: "active" });
+  const at = "2026-10-30T11:00:00.000Z";
+  assert.equal(latestPreview({ ...projection, subagents: [{ status: "running", updatedAt: at, remoteChild: { stoppedThere: true } }] })!.remoteWork, undefined);
+  assert.deepEqual(latestPreview({ ...projection, subagents: [{ status: "completed", completedAt: at, remoteChild: {} }] })!.remoteWork, { kind: "done", at });
   const running = { ...projection, runs: [projection.runs[0]] };
   assert.deepEqual(latestPreview(running)!.routine, { taskId: "task-1", runId: "run-routine" });
   // Without the message rows the preview is still a preview; it just cannot prove a routine.
