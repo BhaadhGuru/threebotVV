@@ -39,6 +39,10 @@ jobs:
           mkdir -p _site
           cp -R web/public/welcome _site/welcome
           cp web/public/welcome/index.html _site/index.html
+          cp web/public/welcome/llms.txt _site/llms.txt
+          cp -R web/public/welcome/docs _site/docs
+          cp web/public/welcome/robots.txt _site/robots.txt
+          cp web/public/welcome/sitemap.xml _site/sitemap.xml
           cp install.sh _site/install.sh
           # Retires the old app's service worker in browsers that visited bot.swk.tools when it was a Threebot.
           cp web/src/landing/sw-reset.js _site/sw.js
@@ -52,6 +56,7 @@ jobs:
           version="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null | sed 's/^v//')" || true
           if printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             sed -i "s|<b data-release-name>Threebot [^<]*</b>|<b data-release-name>Threebot $version</b>|" _site/index.html _site/welcome/index.html
+            sed -i "s|\"softwareVersion\": \"[^\"]*\"|\"softwareVersion\": \"$version\"|" _site/docs/index.html _site/welcome/docs/index.html
             grep -c "Threebot $version</b>" _site/index.html
           else
             echo "No latest release found; keeping the version in the page."

@@ -3,18 +3,61 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Threebot: your Bot is a T3 thread</title>
-<meta name="description" content="Threebot gives a T3 Code thread a face, a memory and a place on your phone. On your machine, on the plans you already pay for." />
+<title>Threebot: open-source, self-hosted personal AI agents on T3 Code</title>
+<meta name="description" content="Threebot is an open-source, self-hosted personal AI agents app built on T3 Code. Think Grok Bot, on your own machine and the AI subscriptions you already pay for." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
-<meta property="og:title" content="Threebot" />
-<meta property="og:description" content="Your Bot is a T3 thread. Personal agents on T3 Code, on the subscriptions you already have." />
+<link rel="canonical" href="https://bot.swk.tools/" />
+<link rel="alternate" type="text/plain" title="LLM summary" href="https://bot.swk.tools/llms.txt" />
+<meta property="og:title" content="Threebot — Open-source, self-hosted personal AI agents on T3 Code" />
+<meta property="og:description" content="Threebot is an open-source, self-hosted personal AI agents app built on T3 Code. Think Grok Bot, on your own machine and the AI subscriptions you already pay for." />
 <meta property="og:type" content="website" />
+<meta property="og:url" content="https://bot.swk.tools/" />
 <meta property="og:image" content="https://bot.swk.tools/welcome/img/og.png" />
 <meta name="twitter:card" content="summary_large_image" />
 <link rel="icon" href="/welcome/img/ball.webp" type="image/webp" />
 <link rel="preload" href="/welcome/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="preload" href="/welcome/img/ball.webp" as="image" />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "name": "Threebot",
+      "applicationCategory": "ProductivityApplication",
+      "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
+      "url": "https://bot.swk.tools/",
+      "downloadUrl": "https://github.com/swk-tools/threebot/releases/latest",
+      "license": "https://opensource.org/licenses/MIT",
+      "isAccessibleForFree": true,
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+      "description": "Threebot is an open-source, self-hosted personal AI agents app built on T3 Code. Think Grok Bot, but you host it on your own machine and run it on the AI subscriptions or local models you already pay for."
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "What is Threebot?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Threebot is an open-source, self-hosted personal AI agents app built on T3 Code. It gives a long-lived T3 Code thread a face, persistent Markdown memory, scheduled routines, an encrypted login vault, connected apps, and a place on your phone."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Threebot vs Grok Bot",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Think Grok Bot, except you self-host Threebot on your own machine or server, keep all your Markdown memory and files locally, and bring the AI subscriptions or local models you already use in T3 Code (Claude, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, Ollama, and more). Threebot is free and MIT-licensed open source."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
 <style>
 @font-face { font-family: "Rubik"; font-style: normal; font-weight: 300 900; font-display: swap; src: url("/welcome/fonts/rubik.woff2") format("woff2"); }
 /* The app's own dark theme. The only loud colour on the page is a Bot's face. */
@@ -47,10 +90,6 @@ h1, h2, h3, p, ul { margin: 0; }
 ul { padding: 0; list-style: none; }
 img { display: block; max-width: 100%; height: auto; }
 button { font: inherit; color: inherit; }
-.post { display: none !important; }
-.public .post { display: inline-flex !important; }
-.public p.post, .public span.post { display: inline !important; }
-.public .pre { display: none !important; }
 .wrap { width: min(var(--wrap), 100% - 32px); margin-inline: auto; }
 
 /* Nav */
@@ -79,13 +118,11 @@ button { font: inherit; color: inherit; }
 .cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 
 /* The one-line installer */
-.install { display: none; align-items: center; gap: 4px; max-width: min(100%, 720px); margin-top: 18px; padding: 5px 5px 5px 16px; border-radius: 999px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--line); font: 400 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); text-align: left; }
-.public .install { display: inline-flex; }
+.install { display: inline-flex; align-items: center; gap: 4px; max-width: min(100%, 720px); margin-top: 18px; padding: 5px 5px 5px 16px; border-radius: 999px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--line); font: 400 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); text-align: left; }
 .install code { min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
 .install code::-webkit-scrollbar { display: none; }
 .install button { flex: none; height: 30px; padding-inline: 12px; border: 0; border-radius: 999px; background: var(--pill-soft); color: var(--fg); font: 500 13px/1 "Rubik", system-ui, sans-serif; cursor: pointer; }
-.install-note { display: none; margin-top: 10px; font-size: 14px; color: var(--faint); }
-.public .install-note { display: block; }
+.install-note { display: block; margin-top: 10px; font-size: 14px; color: var(--faint); }
 .install-note code { color: var(--muted); }
 
 /* The ball, with eyes that are alive */
@@ -393,9 +430,12 @@ svg.claude { width: 15px; height: 15px; flex: none; }
 
 /* FAQ */
 .faq-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: clamp(24px, 5vw, 80px); align-items: start; }
+.faq-lead { display: grid; gap: 14px; justify-items: start; }
+.faq-lead p { color: var(--muted); font-size: 16px; }
 .faq { border-top: 1px solid var(--line); }
 details { border-bottom: 1px solid var(--line); }
 summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 2px; font-size: 17px; font-weight: 500; cursor: pointer; list-style: none; }
+summary h3 { font: inherit; margin: 0; }
 summary::-webkit-details-marker { display: none; }
 summary::after { content: "+"; font-size: 22px; font-weight: 300; line-height: 1; color: var(--faint); transition: transform .25s var(--ease); }
 details[open] summary::after { transform: rotate(45deg); }
@@ -451,25 +491,25 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#how">How it works</a>
     <a href="#bots">Bots</a>
     <a href="#faq">FAQ</a>
+    <a href="/docs/">Docs</a>
     <a href="https://t3.codes/" rel="noopener">T3 Code</a>
-    <a class="btn sm post" href="https://github.com/RokaSwK/threebot/releases/latest" rel="noopener">Download</a>
+    <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
 
 <main id="top">
   <header class="hero">
     <div class="wrap">
-      <a class="badge blur-in post" href="https://github.com/RokaSwK/threebot/releases/latest" rel="noopener" data-release><b data-release-name>Threebot 0.1.5</b> Release notes <i aria-hidden="true">&#8599;</i></a>
+      <a class="badge blur-in" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener" data-release><b data-release-name>Threebot 0.1.17</b> Release notes <i aria-hidden="true">&#8599;</i></a>
       <button type="button" class="ball" data-live-ball aria-label="Show the ball's next animation"><img src="/welcome/img/ball.webp" width="720" height="720" alt="" fetchpriority="high" /><i class="pill l"></i><i class="pill r"></i></button>
       <h1 class="blur-in d1">Your Bot is a T3 thread</h1>
-      <p class="lede blur-in d2">Threebot gives a T3 Code thread a face, a memory and a place on your phone. On your machine, on the plans you already pay for.</p>
+      <p class="lede blur-in d2">Open-source, self-hosted personal AI agents built on T3 Code. Think Grok Bot, on your own machine and the plans you already pay for.</p>
       <div class="cta blur-in d3">
-        <a class="btn post" href="https://github.com/RokaSwK/threebot/releases/latest" rel="noopener"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8m-3.5-3.5L8 10l3.5-3.5M3 13h10"/></svg>Download</a>
-        <a class="btn soft post" href="https://github.com/RokaSwK/threebot" rel="noopener">View on GitHub<span class="stars" data-stars><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6l1.95 3.95 4.35.63-3.15 3.07.74 4.34L8 11.54l-3.89 2.05.74-4.34L1.7 6.18l4.35-.63z"/></svg><span class="sr">, </span><span data-star-count>28</span><span class="sr"> stars</span></span></a>
-        <a class="btn soft pre" href="https://t3.codes/" rel="noopener">t3.codes</a>
-        <span class="btn off pre">On GitHub soon</span>
+        <a class="btn" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8m-3.5-3.5L8 10l3.5-3.5M3 13h10"/></svg>Download</a>
+        <a class="btn soft" href="https://github.com/swk-tools/threebot" rel="noopener">View on GitHub<span class="stars" data-stars><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6l1.95 3.95 4.35.63-3.15 3.07.74 4.34L8 11.54l-3.89 2.05.74-4.34L1.7 6.18l4.35-.63z"/></svg><span class="sr">, </span><span data-star-count>61</span><span class="sr"> stars</span></span></a>
+        <a class="btn soft" href="/docs/">Docs</a>
       </div>
-      <div class="blur-in d3"><div class="install" data-install><code>curl -fsSL https://raw.githubusercontent.com/RokaSwK/threebot/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div></div>
+      <div class="blur-in d3"><div class="install" data-install><code>curl -fsSL https://raw.githubusercontent.com/swk-tools/threebot/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div></div>
       <p class="install-note blur-in d3">Then run <code>threebot up</code>. It connects to T3 Code and starts in the background.</p>
 
       <div class="stage blur-in d4" id="how">
@@ -676,14 +716,19 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 
   <section class="sec" id="faq">
     <div class="wrap faq-grid">
-      <h2>Good questions</h2>
+      <div class="faq-lead">
+        <h2>Good questions</h2>
+        <p>Looking for setup guides, architecture, or a full comparison?</p>
+        <a class="btn soft sm" href="/docs/">Read the docs &rarr;</a>
+      </div>
       <div class="faq">
-        <details><summary>What is Threebot?</summary><p>An app that gives a T3 Code thread a face, a memory and a place on your phone. You message it like a person, and it runs your other threads for you.</p></details>
-        <details><summary>How is it different from T3 Code?</summary><p>T3 Code is where threads run. Threebot sits on top of it and keeps things small: one or two Bots for each part of your life, each with its own thread, running the others.</p></details>
-        <details><summary>Do I need another subscription?</summary><p>No. Your Bots run on the provider you already use with T3 Code, or on your own local models. Threebot has no account of its own.</p></details>
-        <details><summary>Where does it run?</summary><p>On your own machine or server. Your Bots, their memory and your saved logins all stay there. Nothing is hosted for you.</p></details>
-        <details><summary>Can I use it?</summary><p class="pre">Soon. It will be free and open source, and you'll need T3 Code. The repository opens at launch.</p><p class="post">Yes, if you run T3 Code. It's free and open source: install it with the one-line installer at the top of this page, or from the <a href="https://github.com/RokaSwK/threebot" rel="noopener">repository</a>. Settings then gets it onto your phone through Tailscale or a Cloudflare link in one click.</p></details>
-        <details><summary>Is this made by the T3 Code team?</summary><p>No. Threebot is an independent project built on T3 Code. It isn't affiliated with or endorsed by its team.</p></details>
+        <details open><summary><h3>What is Threebot?</h3></summary><p>Threebot is an open-source, self-hosted personal AI agents app built on T3 Code. It gives a long-lived T3 Code thread a face, persistent Markdown memory, scheduled routines, an encrypted login vault, connected apps, and a place on your phone. You message it like a person, and it runs your other threads for you.</p></details>
+        <details open><summary><h3>Threebot vs Grok Bot</h3></summary><p>Think Grok Bot, except you self-host Threebot on your own machine or server, own all your Markdown memory and files locally, and use the AI subscriptions or local models you already have in T3 Code (Claude, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, Ollama, and more). Threebot is free, MIT-licensed open source, and an alternative to Grok Bot, OpenClaw, and hosted personal AI assistants. <a href="/docs/#threebot-vs-grok-bot">Full comparison &rarr;</a></p></details>
+        <details><summary><h3>How is it different from T3 Code?</h3></summary><p>T3 Code is where threads run. Threebot sits on top of it and keeps things small: one or two Bots for each part of your life, each with its own thread, running the others.</p></details>
+        <details><summary><h3>Do I need another subscription?</h3></summary><p>No. Your Bots run on the provider you already use with T3 Code, or on your own local models. Threebot has no account of its own.</p></details>
+        <details><summary><h3>Where does it run?</h3></summary><p>On your own machine or server. Your Bots, their memory and your saved logins all stay there. Nothing is hosted for you.</p></details>
+        <details><summary><h3>Can I use it?</h3></summary><p>Yes, if you run T3 Code. It's free and open source: install it with the one-line installer at the top of this page, or from the <a href="https://github.com/swk-tools/threebot" rel="noopener">repository</a>. Settings then gets it onto your phone through Tailscale or a Cloudflare link in one click.</p></details>
+        <details><summary><h3>Is this made by the T3 Code team?</h3></summary><p>No. Threebot is an independent project built on T3 Code. It isn't affiliated with or endorsed by its team.</p></details>
       </div>
     </div>
   </section>
@@ -694,15 +739,15 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
         <button type="button" class="ball" data-live-ball aria-label="Show the ball's next animation"><img src="/welcome/img/ball.webp" width="720" height="720" alt="" loading="lazy" /><i class="pill l"></i><i class="pill r"></i></button>
         <p class="ball-hint" data-ball-state>Click the ball</p>
         <h2>Give your thread a face</h2>
-        <div class="cta"><a class="btn post" href="https://github.com/RokaSwK/threebot/releases/latest" rel="noopener">Download</a><a class="btn soft post" href="https://github.com/RokaSwK/threebot" rel="noopener">GitHub<span class="stars" data-stars><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6l1.95 3.95 4.35.63-3.15 3.07.74 4.34L8 11.54l-3.89 2.05.74-4.34L1.7 6.18l4.35-.63z"/></svg><span class="sr">, </span><span data-star-count>28</span><span class="sr"> stars</span></span></a><span class="btn off pre">On GitHub soon</span></div>
-        <div class="install" data-install><code>curl -fsSL https://raw.githubusercontent.com/RokaSwK/threebot/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div>
+        <div class="cta"><a class="btn" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a><a class="btn soft" href="https://github.com/swk-tools/threebot" rel="noopener">GitHub<span class="stars" data-stars><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6l1.95 3.95 4.35.63-3.15 3.07.74 4.34L8 11.54l-3.89 2.05.74-4.34L1.7 6.18l4.35-.63z"/></svg><span class="sr">, </span><span data-star-count>61</span><span class="sr"> stars</span></span></a><a class="btn soft" href="/docs/">Docs</a></div>
+        <div class="install" data-install><code>curl -fsSL https://raw.githubusercontent.com/swk-tools/threebot/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div>
       </div>
     </div>
   </section>
 </main>
 
 <footer class="wrap">
-  <span>Threebot is an independent project, built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>.</span>
+  <span>Threebot is an independent project, built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. · <a href="/docs/">Docs</a> · <a href="/llms.txt">llms.txt</a></span>
   <span>The app scenes are drawn in HTML with Threebot's real Bot faces and play sample data. Film music: "House Vibes" by Alejandro Magaña, Mixkit.</span>
 </footer>
 
@@ -717,28 +762,24 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
   // bot.swk.tools once ran a real Threebot; drop its leftover service worker (sw.js there now retires it too).
   // Only on that host: this page is also served by every Threebot at /welcome, under the app's own worker.
   if (location.hostname === "bot.swk.tools") navigator.serviceWorker?.getRegistrations().then((all) => all.forEach((r) => r.unregister())).catch(() => {});
-  // The GitHub links turn on by themselves once the repository is public.
-  // The star count in the HTML is a fallback from the last edit; the live one replaces it. A rate-limited
-  // API (403/429) still means the repository is public, so the page keeps the baked count.
+  // The star count in the HTML is a fallback from the last edit; the live one replaces it when GitHub answers.
   const stars = (n) => {
     const text = n >= 1000 ? new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n) : String(n);
     for (const el of document.querySelectorAll("[data-star-count]")) el.textContent = text;
     for (const el of document.querySelectorAll("[data-stars]")) el.hidden = n < 1;
   };
-  fetch("https://api.github.com/repos/RokaSwK/threebot").then(async (r) => {
-    if (r.status === 403 || r.status === 429) return root.classList.add("public");
+  fetch("https://api.github.com/repos/swk-tools/threebot").then(async (r) => {
     if (!r.ok) return;
-    root.classList.add("public");
     const n = (await r.json()).stargazers_count;
     if (Number.isFinite(n)) stars(n);
   }).catch(() => {});
   // The release pill: the version in the HTML is the latest one when the page was deployed (the Pages
   // workflow writes it in), and the live latest release replaces it.
-  fetch("https://api.github.com/repos/RokaSwK/threebot/releases/latest").then((r) => r.ok ? r.json() : null).then((release) => {
+  fetch("https://api.github.com/repos/swk-tools/threebot/releases/latest").then((r) => r.ok ? r.json() : null).then((release) => {
     const version = /^v?(\d+\.\d+\.\d+)$/.exec(release?.tag_name || "")?.[1];
     if (!version) return;
     document.querySelector("[data-release-name]").textContent = `Threebot ${version}`;
-    if (release.html_url?.startsWith("https://github.com/RokaSwK/threebot/releases/")) document.querySelector("[data-release]").href = release.html_url;
+    if (release.html_url?.startsWith("https://github.com/swk-tools/threebot/releases/")) document.querySelector("[data-release]").href = release.html_url;
   }).catch(() => {});
   for (const box of document.querySelectorAll("[data-install]")) {
     const button = box.querySelector("[data-copy]");
