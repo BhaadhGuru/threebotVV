@@ -14,7 +14,8 @@ T3 Code (https://t3.codes, https://github.com/pingdotgg/t3code)
 
 Open Bot Avatar (https://github.com/DominikScholz/open-bot-avatar)
   Object avatars use the open-bot-avatar package. server/object-avatars.json holds its example and
-  gallery definitions. Copyright (c) 2026 Dominik Scholz, MIT License.
+  gallery definitions. The original 0.2 renderer is used for drawings that only pass its geometry
+  checks. Copyright (c) 2026 Dominik Scholz, MIT License.
 
 uqr (https://github.com/unjs/uqr)
   Generates QR codes in the browser. Copyright (c) Project Nayuki and

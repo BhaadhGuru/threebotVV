@@ -91,7 +91,7 @@ import { sandboxConfig } from "./sandbox.mts";
 type PreviewSession = { runtime?: string; tabId: string; navStatus?: { url?: string; title?: string } };
 /** A new Bot as the app posts it. objectAvatarPatch and decodeAvatarImage check the avatar fields. */
 type NewBot = {
-  name?: string; label?: string; shape?: string; color?: string; avatarDefinition?: unknown; avatarImage?: unknown;
+  name?: string; label?: string; shape?: string; color?: string; material?: unknown; avatarDefinition?: unknown; avatarImage?: unknown;
   section?: string | null; pinned?: unknown; primary?: unknown; model?: unknown; instructions?: string; [key: string]: unknown;
 };
 type McpServer = { type: string; url: string | undefined; headers: Record<string, string> };
@@ -924,6 +924,7 @@ async function createBot(input: NewBot) {
     label: input.label ?? "",
     shape: input.shape ?? "sphere",
     color: input.color ?? "teal",
+    ...(input.material !== undefined ? { material: input.material } : {}),
     ...(input.avatarDefinition ? { avatarDefinition: input.avatarDefinition } : {}),
     ...(picture ? { avatarImage: await storeAvatarImage({ workspaceRoot: dir, slug }, picture) } : {}),
     section: input.section ?? null,
@@ -1012,6 +1013,7 @@ async function adoptProject(input: AdoptRequest) {
       label: input.label ?? "",
       shape: input.shape ?? "sphere",
       color: input.color ?? "teal",
+      ...(input.material !== undefined ? { material: input.material } : {}),
       ...(input.avatarDefinition ? { avatarDefinition: input.avatarDefinition } : {}),
       ...(picture ? { avatarImage: await storeAvatarImage({ workspaceRoot: dir, slug }, picture) } : {}),
       section: input.section ?? null,

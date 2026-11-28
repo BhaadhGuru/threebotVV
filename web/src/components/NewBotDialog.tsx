@@ -149,7 +149,7 @@ export function NewBotDialog() {
             {tooLong && <p role="alert" className="text-[12px] text-danger">These details are too long. Shorten them to {BOT_INSTRUCTIONS_MAX.toLocaleString()} characters or fewer.</p>}
           </div>
         </details>
-        <AvatarPicker shape={avatar.shape} color={avatar.color} disabled={busy} onChange={(shape, color) => setAvatar({ shape, color, avatarImage: null, avatarDefinition: shape === avatar.shape ? avatar.avatarDefinition : null })} />
+        <AvatarPicker shape={avatar.shape} color={avatar.color} disabled={busy} onChange={(shape, color) => setAvatar({ ...avatar, shape, color, avatarImage: null, avatarDefinition: shape === avatar.shape ? avatar.avatarDefinition : null })} />
       </div>
       <div className="dialog-footer flex items-center gap-2 border-t border-line px-3 py-3">
         <Pill onClick={create} disabled={!canCreate}>
@@ -168,7 +168,7 @@ export function RenameBotDialog({ slug }: { slug: string }) {
   const bot = useApp((s) => s.bots[slug]);
   const [name, setName] = useState(bot?.name ?? "");
   const [busy, setBusy] = useState(false);
-  const [avatar, setAvatar] = useState<AvatarDraft>({ shape: bot?.shape ?? DEFAULT_AVATAR.shape, color: bot?.color ?? DEFAULT_AVATAR.color, avatarImage: bot?.avatarImage, avatarDefinition: bot?.avatarDefinition });
+  const [avatar, setAvatar] = useState<AvatarDraft>({ shape: bot?.shape ?? DEFAULT_AVATAR.shape, color: bot?.color ?? DEFAULT_AVATAR.color, material: bot?.material, avatarImage: bot?.avatarImage, avatarDefinition: bot?.avatarDefinition });
   const [picker, setPicker] = useState(false);
   const close = () => openDialog(null);
   if (!bot) return null;

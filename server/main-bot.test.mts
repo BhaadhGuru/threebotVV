@@ -26,6 +26,17 @@ function assertMain(bots: Bot[], slug: string | null) {
   if (slug) assert.equal(bots.find((bot) => bot.slug === slug)!.hidden, false);
 }
 
+test('Bot material is optional and unknown values resolve to flat', async (t) => {
+  const { registry, file } = await fixture(t, { alpha: {}, beta: { material: 'chrome' } });
+  assert.equal((await registry.get('alpha'))?.material, undefined);
+  assert.equal((await registry.get('beta'))?.material, 'flat');
+  assert.equal((await registry.save('alpha', { material: 'fluffy' })).material, 'fluffy');
+  assert.equal(JSON.parse(await readFile(file('alpha'), 'utf8')).material, 'fluffy');
+  assert.equal((await registry.save('alpha', { material: 'glass' })).material, 'glass');
+  assert.equal((await registry.save('alpha', { material: { id: 'fluffy' } })).material, 'flat');
+  assert.equal(JSON.parse(await readFile(file('alpha'), 'utf8')).material, 'flat');
+});
+
 test('legacy duplicates migrate once to a deterministic visible main; selection survives restart and stale self-written flags', async (t) => {
   const { registry, botsRoot, file, instructions } = await fixture(t, { alpha: { primary: true }, beta: { primary: true }, gamma: { primary: true, hidden: true } });
   assertMain(await registry.list(), 'alpha');

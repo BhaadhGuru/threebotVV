@@ -7,6 +7,7 @@ import { ObjectAvatar } from "./ObjectAvatar";
 import { isObjectShape, objectDefinition, safeDefinition } from "../lib/objectAvatars";
 import { useApp } from "../store";
 import { botColor, type AvatarState } from "../lib/character";
+import type { AvatarMaterialName } from "../../../shared/avatar-material.mts";
 
 export { SHAPE_NAMES, COLORS, COLOR_NAMES, botColor } from "../lib/character";
 export type { AppAvatarState, AvatarState } from "../lib/character";
@@ -14,6 +15,7 @@ export type { AppAvatarState, AvatarState } from "../lib/character";
 export function Avatar({
   shape = "sphere",
   color = "teal",
+  material,
   size = 32,
   state = "idle",
   role,
@@ -24,6 +26,7 @@ export function Avatar({
 }: {
   shape?: string;
   color?: string;
+  material?: AvatarMaterialName;
   size?: number;
   state?: AvatarState;
   role?: BotRole | null;
@@ -58,7 +61,7 @@ export function Avatar({
 
   return (
     <span className={clsx("relative inline-block shrink-0", className)} style={{ width: size, height: size }} data-avatar-state={state}>
-      {picture ? <img src={picture} width={size} height={size} alt="" className="size-full rounded-full object-cover" /> : object ? <ObjectAvatar key={object.id} definition={object} color={color} size={size} state={state} still={still} /> : <svg ref={svg} width={size} height={size} className="overflow-visible" aria-hidden="true" />}
+      {picture ? <img src={picture} width={size} height={size} alt="" className="size-full rounded-full object-cover" /> : object ? <ObjectAvatar key={object.id} definition={object} color={color} size={size} state={state} material={material} still={still} /> : <svg ref={svg} width={size} height={size} className="overflow-visible" aria-hidden="true" />}
       {role && (
         <span
           role="img"

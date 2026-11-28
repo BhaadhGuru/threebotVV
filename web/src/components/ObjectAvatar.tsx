@@ -1,45 +1,82 @@
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AvatarDefinition } from "open-bot-avatar";
-import { mountAvatar, type MountedAvatar } from "open-bot-avatar/dom";
+import { mountAvatar, type AvatarOptions, type CanvasMaterial } from "open-bot-avatar/dom";
+import type { AvatarOptions as LegacyOptions } from "open-bot-avatar-legacy/dom";
 import { botColor, fillInk, type AvatarState } from "../lib/character";
-import { objectColors, objectMood } from "../lib/objectAvatars";
+import { isLegacyDefinition, objectColors, objectLook, resolvedObjectColor } from "../lib/objectAvatars";
 import { useApp } from "../store";
+import { avatarMaterial, type AvatarMaterialName } from "../../../shared/avatar-material.mts";
 
-// A live object is one canvas (Open Bot Avatar 0.2's default renderer) that pauses offscreen and runs
-// at 30 fps when small. Only roster and hero sizes animate; list sizes stay one SVG that still
-// changes pose with its mood.
+// Only roster and hero sizes animate. Below this, many material paints in the phone roster
+// can stall scrolling, so use the same flat SVG as other small objects.
 const LIVE_FROM = 56;
 const EYE = "var(--bot-eye-bg, var(--bg-chat))";
+const loadMaterial = {
+  fluffy: () => import("open-bot-avatar/materials/fluffy").then(({ fluffy }) => fluffy),
+  glass: () => import("open-bot-avatar/materials/glass").then(({ glass }) => glass),
+};
 
-export function ObjectAvatar({ definition, color, size, state, still = false }: { definition: AvatarDefinition; color?: string; size: number; state: AvatarState; still?: boolean }) {
+export function ObjectAvatar({ definition, color, size, state, material, still = false }: { definition: AvatarDefinition; color?: string; size: number; state: AvatarState; material?: AvatarMaterialName; still?: boolean }) {
   const host = useRef<HTMLSpanElement>(null);
-  const avatar = useRef<MountedAvatar | null>(null);
+  const avatar = useRef<{ refresh: () => void; destroy: () => void } | null>(null);
+  const legacy = isLegacyDefinition(definition);
+  const requested = !legacy && size >= LIVE_FROM ? avatarMaterial(material) : "flat";
+  const [loaded, setLoaded] = useState<{ name: "fluffy" | "glass"; renderer: CanvasMaterial } | null>(null);
+  useEffect(() => {
+    if (requested === "flat") return;
+    let current = true;
+    void loadMaterial[requested]().then((renderer) => {
+      if (current) setLoaded({ name: requested, renderer });
+    }).catch(() => { /* Keep the flat avatar if the optional chunk could not load. */ });
+    return () => { current = false; };
+  }, [requested]);
+  const finish = loaded?.name === requested ? loaded.renderer : "flat";
   const live = !still && size >= LIVE_FROM;
   // A live canvas reads CSS colors itself every frame, so it follows the theme. A still one is an SVG
   // string that needs hex, resolved against the current theme.
   // Eyes are painted in the page colour, or in one derived from the fill when that would vanish into it.
   const fill = botColor(color), ink = fillInk(fill), eye = ink?.eye ?? EYE;
-  const colors = () => live ? { color: fill, eyeColor: eye } : objectColors(host.current!, fill, eye);
-  const options = () => ({ definition, ...colors(), mood: objectMood(state), still: !live, followPointer: live, label: "" });
+  const colors = () => live ? { color: fill, eyeColor: finish === "flat" ? eye : resolvedObjectColor(host.current!, eye) } : objectColors(host.current!, fill, eye);
+  const options = (): AvatarOptions => ({ definition, ...colors(), ...objectLook(state), material: finish, still: !live, followPointer: live, label: "" });
   const latest = useRef(options);
   latest.current = options;
 
   useLayoutEffect(() => {
-    const mounted = mountAvatar(host.current!, latest.current());
-    avatar.current = mounted;
+    const element = host.current!;
+    let disposed = false;
+    if (legacy) {
+      const originalOptions = (): LegacyOptions => {
+        const current = latest.current();
+        const mood = current.mood === "happy" ? "happy" : typeof current.state === "object" ? "thinking" : "idle";
+        return { definition: current.definition, color: current.color, eyeColor: current.eyeColor, mood, still: current.still, followPointer: current.followPointer, label: current.label };
+      };
+      void import("open-bot-avatar-legacy/dom").then(({ mountAvatar: mountLegacy }) => {
+        if (disposed) return;
+        const mounted = mountLegacy(element, originalOptions());
+        avatar.current = { refresh: () => mounted.update(originalOptions()), destroy: () => mounted.destroy() };
+      }).catch(() => { /* The optional compatibility renderer can be unavailable offline. */ });
+    } else {
+      const mounted = mountAvatar(element, latest.current());
+      avatar.current = { refresh: () => mounted.update(latest.current()), destroy: () => mounted.destroy() };
+    }
     return () => {
-      mounted.destroy();
+      disposed = true;
+      avatar.current?.destroy();
       avatar.current = null;
     };
-  }, []);
+  }, [legacy]);
   const theme = useApp((s) => s.settings?.theme);
   const palette = useApp((s) => s.settings?.palette);
   useLayoutEffect(() => {
-    avatar.current?.update(latest.current());
-    // The theme class changes in App's effect, after this one: resolve stills again once it has.
-    const frame = requestAnimationFrame(() => avatar.current?.update(latest.current()));
-    return () => cancelAnimationFrame(frame);
-  }, [definition, color, state, live, theme, palette]);
+    avatar.current?.refresh();
+    // Resolve theme-dependent colors after App applies the theme, including OS theme changes.
+    let frame = 0;
+    const refresh = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => avatar.current?.refresh()); };
+    refresh();
+    const systemTheme = theme === "system" && (!live || finish !== "flat") ? window.matchMedia?.("(prefers-color-scheme: dark)") : null;
+    systemTheme?.addEventListener("change", refresh);
+    return () => { cancelAnimationFrame(frame); systemTheme?.removeEventListener("change", refresh); };
+  }, [definition, color, state, finish, live, theme, palette]);
 
   // The renderer draws no outline, so a fill that blends into the page gets one as a tight shadow.
   const outline = ink?.edge ? { filter: `drop-shadow(0 0 0.6px ${ink.edge}) drop-shadow(0 0 0.6px ${ink.edge})` } : undefined;

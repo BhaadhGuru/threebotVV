@@ -17,7 +17,7 @@ const bundle = await buildOnce({
 });
 const entry = entryChunk(bundle);
 assert.ok(entry, "test bundle has an entry point");
-const { DRAWING_RULES, drawingDescription, drawingModel, drawingOf, drawingsOf, drawingPending, drawingPrompt, drawingResult, drawingTitle, fastDrawingModel, fixPrompt, importDefinition, isAvatarDrawing, isObjectShape, OBJECT_AVATARS, objectDefinition, objectMood, objectShape, parseDrawing, safeDefinition, sideChatsOf } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
+const { DRAWING_RULES, drawingDescription, drawingModel, drawingOf, drawingsOf, drawingPending, drawingPrompt, drawingResult, drawingTitle, fastDrawingModel, fixPrompt, importDefinition, isAvatarDrawing, isObjectShape, OBJECT_AVATARS, objectDefinition, objectLook, objectShape, parseDrawing, safeDefinition, sideChatsOf } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
 
 const fox = { version: 1, id: "fox", name: "Fox", body: { path: "M20 20 H80 V80 H20 Z" }, eyes: { x: 50, y: 46, spacing: 15, scale: 1 } };
 
@@ -55,12 +55,12 @@ test("imports get their own id and a readable error", () => {
   assert.equal(importDefinition("{}").ok, false);
 });
 
-test("states map to the renderer's three moods", () => {
-  assert.equal(objectMood("idle"), "idle");
-  assert.equal(objectMood("working"), "thinking");
-  assert.equal(objectMood("waiting"), "thinking");
-  assert.equal(objectMood("celebrate"), "happy");
-  assert.equal(objectMood("failed"), "idle");
+test("busy objects keep looking up after the renderer's thinking state becomes dots", () => {
+  assert.deepEqual(objectLook("idle"), { state: "idle", mood: "neutral" });
+  assert.equal(objectLook("working").state.id, "threebot-look-up");
+  assert.equal(objectLook("waiting").state, objectLook("working").state);
+  assert.deepEqual(objectLook("celebrate"), { state: "idle", mood: "happy" });
+  assert.deepEqual(objectLook("failed"), { state: "idle", mood: "neutral" });
 });
 
 const side = (patch = {}) => ({ id: "s", title: "Side", status: "idle", activeRunId: null, latestRunId: "r1", latestRunCompletedAt: "2026-11-06T10:00:01Z", pendingRuntimeRequest: null, archivedAt: null,

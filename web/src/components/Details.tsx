@@ -129,7 +129,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
         <div className="details-content scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-6">
           <div className={clsx("details-profile flex flex-col items-center pt-1 pb-4", (tab !== "details" || showRoutines) && "details-profile-mobile-hidden")}>
             <button disabled={archived || threadId !== bot.mainThreadId} onClick={() => setPicker(true)} title="Change avatar" className="rounded-full transition-transform enabled:hover:scale-105">
-              <Avatar shape={identity.shape} color={identity.color} picture={identity.avatarImage} size={88} role={role} />
+              <Avatar shape={identity.shape} color={identity.color} material={identity.material} picture={identity.avatarImage} size={88} role={role} />
             </button>
             {editing === "name" ? (
               <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} className="mt-3 w-full bg-transparent text-center text-[18px] font-medium outline-none" />
@@ -281,7 +281,7 @@ function AvatarDialog({ bot, onClose }: { bot: Bot; onClose: () => void }) {
   const bots = useApp((s) => s.bots);
   const shared = useMemo(() => sharedObjects(Object.values(bots)), [bots]);
   const draw = useAvatarDrawing(bot);
-  return <AvatarEditorDialog initial={{ shape: bot.shape, color: bot.color, avatarImage: bot.avatarImage, avatarDefinition: bot.avatarDefinition }} onSave={draft => updateBot(bot.slug, draft)} onClose={onClose} shared={shared} draw={draw} />;
+  return <AvatarEditorDialog initial={{ shape: bot.shape, color: bot.color, material: bot.material, avatarImage: bot.avatarImage, avatarDefinition: bot.avatarDefinition }} onSave={draft => updateBot(bot.slug, draft)} onClose={onClose} shared={shared} draw={draw} />;
 }
 
 function Section({ title, children, action }: { title: string; children: React.ReactNode; action?: React.ReactNode }) {
