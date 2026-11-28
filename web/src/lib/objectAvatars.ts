@@ -1,6 +1,5 @@
-import { stateDefinition, validateAvatar, type AvatarDefinition, type AvatarStateDefinition } from "open-bot-avatar";
-import { validateAvatar as validateLegacyAvatar } from "open-bot-avatar-legacy";
-import type { AvatarOptions } from "open-bot-avatar/dom";
+import { validateAvatar, type AvatarDefinition, type AvatarMood, type AvatarState as ObjectState } from "open-bot-avatar";
+import { validateAvatar as validateLegacyAvatar, type AvatarMotion as LegacyMood } from "open-bot-avatar-legacy";
 import gallery from "../../../server/object-avatars.json";
 import type { AvatarState } from "./character";
 import type { Bot } from "./types";
@@ -74,16 +73,22 @@ export function importDefinition(json: string): { ok: true; definition: AvatarDe
   return { ok: true, definition: { ...result.value, id: `own-${hash.toString(36)}` } };
 }
 
-const THINKING: AvatarState[] = ["thinking", "searching", "working", "listening", "loading", "dictating", "writing", "sending", "receiving", "uploading", "spawning", "waiting", "radar", "orbit", "progress"];
+const WORKING: AvatarState[] = ["searching", "working", "listening", "loading", "dictating", "writing", "sending", "receiving", "uploading", "spawning", "radar", "orbit", "progress"];
 const HAPPY: AvatarState[] = ["happy", "excited", "celebrate", "proud", "laughing", "playful", "humming", "bouncing"];
-// Keep the old upward glance. In 0.5 the named thinking state replaces the body with dots.
-const LOOK_UP: AvatarStateDefinition = {
-  id: "threebot-look-up",
-  pose: (context) => ({ ...stateDefinition("thinking").pose(context), marks: [] }),
-};
 
-export function objectLook(state: AvatarState): Pick<AvatarOptions, "state" | "mood"> {
-  return { state: THINKING.includes(state) ? LOOK_UP : "idle", mood: HAPPY.includes(state) ? "happy" : "neutral" };
+/** The 0.2 compatibility renderer only has the original three moods. */
+export function legacyObjectMood(state: AvatarState): LegacyMood {
+  if (state === "thinking" || state === "waiting" || WORKING.includes(state)) return "thinking";
+  return HAPPY.includes(state) ? "happy" : "idle";
+}
+
+export function objectLook(state: AvatarState): { state: ObjectState; mood: AvatarMood } {
+  if (state === "thinking") return { state: "thinking", mood: "neutral" };
+  if (state === "waiting" || state === "notifying") return { state: "waiting", mood: "neutral" };
+  if (state === "failed" || state === "alerting") return { state: "blocked", mood: "neutral" };
+  if (state === "happy" || state === "celebrate") return { state: "done", mood: "happy" };
+  if (state === "waking" || WORKING.includes(state)) return { state: "working", mood: "neutral" };
+  return { state: "idle", mood: HAPPY.includes(state) ? "happy" : "neutral" };
 }
 
 export function resolvedObjectColor(element: HTMLElement, value: string) {

@@ -596,14 +596,14 @@ export function seedAvatars({ threads, items, runs, model }: { threads: FixtureT
 // message to another Bot) and finishes; the rest hold one shell-level activity, and
 // Theta keeps waking up for short runs. Synthetic shells and items only.
 export const ACTIVITY_SAMPLES = [
-  { slug: 'alpha', name: 'Alpha', shape: 't3', color: 'purple', primary: true },
-  { slug: 'beta', name: 'Beta', shape: 'clover', color: 'orange', primary: false },
+  { slug: 'alpha', name: 'Alpha', shape: 'object:cat', color: 'purple', primary: true },
+  { slug: 'beta', name: 'Beta', shape: 'clover', color: 'orange', primary: false, pinned: true },
   { slug: 'gamma', name: 'Gamma', shape: 'sparkle', color: 'purple', primary: false },
-  { slug: 'delta', name: 'Delta', shape: 'hex', color: 'blue', primary: false },
-  { slug: 'epsilon', name: 'Epsilon', shape: 'pebble', color: 'pink', primary: false },
-  { slug: 'zeta', name: 'Zeta', shape: 'object:ghost', color: 'teal', primary: false },
-  { slug: 'eta', name: 'Eta', shape: 'drop', color: 'green', primary: false },
-  { slug: 'theta', name: 'Theta', shape: 'cloud', color: 'teal', primary: false },
+  { slug: 'delta', name: 'Delta', shape: 'object:book', color: 'blue', primary: false, pinned: true },
+  { slug: 'epsilon', name: 'Epsilon', shape: 'object:lightbulb', color: 'pink', primary: false, pinned: true },
+  { slug: 'zeta', name: 'Zeta', shape: 'object:ghost', color: 'teal', primary: false, pinned: true, material: 'fluffy' },
+  { slug: 'eta', name: 'Eta', shape: 'object:cloud', color: 'green', primary: false, pinned: true },
+  { slug: 'theta', name: 'Theta', shape: 'object:rocket', color: 'teal', primary: false, pinned: true, material: 'glass' },
   { slug: 'iota', name: 'Iota', shape: 't3', color: 'purple', primary: false },
   { slug: 'kappa', name: 'Kappa', shape: 'squircle', color: 'blue', primary: false },
   { slug: 'lambda', name: 'Lambda', shape: 'flower', color: 'pink', primary: false },

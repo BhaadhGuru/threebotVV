@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useSyncExternalStore, type ComponentProps } from "react";
-import { Avatar } from "./Avatar";
+import { Avatar, useObjectDefinition } from "./Avatar";
 import { useApp, type ThreadData } from "../store";
 import { deriveActivity, holdStep, holdWake, type Hold, type LocalActivity } from "../lib/avatarActivity";
 import type { AvatarState } from "../lib/character";
+import { isLegacyDefinition } from "../lib/objectAvatars";
 
 // ---------- this browser's own activity per thread (composer, uploads, voice) ----------
 const local = new Map<string, LocalActivity>();
@@ -36,10 +37,12 @@ export function useAvatarActivity(threadId: string | null | undefined, status: s
     return `${activity.state}|${activity.until ?? ""}`;
   });
   const [wanted, untilText] = derived.split("|") as [AvatarState, string];
-  const hold = useRef<Hold | null>(null);
+  const hold = useRef<{ quietWaiting: boolean; value: Hold } | null>(null);
   const now = Date.now();
-  const next = holdStep(hold.current, wanted, now);
-  useLayoutEffect(() => { hold.current = next; });
+  // A renderer change can change which waiting pose is allowed on this surface.
+  const previous = hold.current?.quietWaiting === quietWaiting ? hold.current.value : null;
+  const next = holdStep(previous, wanted, now);
+  useLayoutEffect(() => { hold.current = { quietWaiting, value: next }; });
   const wake = Math.min(untilText ? Number(untilText) : Infinity, holdWake(next, wanted) ?? Infinity);
   useEffect(() => {
     if (!Number.isFinite(wake)) return;
@@ -51,6 +54,8 @@ export function useAvatarActivity(threadId: string | null | undefined, status: s
 
 /** An Avatar that acts out what its thread is doing. Replaces passing a state by hand. */
 export function ActivityAvatar({ threadId, status, quietWaiting, ...props }: Omit<ComponentProps<typeof Avatar>, "state"> & { threadId: string | null | undefined; status: string | null | undefined; quietWaiting?: boolean }) {
-  const state = useAvatarActivity(threadId, status, { quietWaiting });
+  const object = useObjectDefinition(props, quietWaiting === true);
+  const showsWaiting = object && !isLegacyDefinition(object);
+  const state = useAvatarActivity(threadId, status, { quietWaiting: quietWaiting && !showsWaiting });
   return <Avatar {...props} state={state} />;
 }
