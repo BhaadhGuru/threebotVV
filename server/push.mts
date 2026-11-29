@@ -330,7 +330,7 @@ type ShellThread = {
   pendingRuntimeRequest?: unknown;
   archivedAt?: string | null;
   snoozedUntil?: string | null;
-  lineage?: { rootThreadId?: string | null; parentThreadId?: string | null; relationshipToParent?: string | null; sideChat?: boolean } | null;
+  lineage?: { rootThreadId?: string | null; parentThreadId?: string | null; relationshipToParent?: string | null; sideChat?: boolean; workflowStep?: boolean } | null;
   latestRunStartedAt?: string | null;
   latestRunRequestedAt?: string | null;
   latestUserMessageAt?: string | null;
@@ -406,7 +406,7 @@ export function createPushNotifier({
   let started: Promise<void> | null = null;
 
   const sideChat = (thread: ShellThread) => thread.lineage?.sideChat === true;
-  const childThread = (thread: ShellThread) => sideChat(thread) || !!thread.lineage?.parentThreadId || thread.lineage?.relationshipToParent === "subagent";
+  const childThread = (thread: ShellThread) => sideChat(thread) || !!thread.lineage?.parentThreadId || thread.lineage?.relationshipToParent === "subagent" || thread.lineage?.workflowStep === true;
   const taskMode = (task: RoutineTask) => task.threadMode ?? (task.threadId === null ? "new_thread" : "continue");
 
   /** The Bot a thread notifies for. `any`: also a hidden or muted Bot, whose earlier notice still needs clearing. */

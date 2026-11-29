@@ -38,6 +38,16 @@ test('family children survive omitted shell snapshots and concurrent reads share
   assert.equal(useApp.getState().threads.child, undefined);
 });
 
+test('T3 workflow steps stay out of the thread store, like T3 keeps them out of its lists', () => {
+  const step = { ...root, id: 'step', title: 'Step', lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: 'step', workflowStep: true }, workflowRun: { environmentId: 'e', runId: 'run', workflow: 'w', step: 'a' } };
+  shell([root, step]);
+  assert.equal(useApp.getState().threads.root?.id, 'root');
+  assert.equal(useApp.getState().threads.step, undefined, 'a snapshot leaves steps out');
+  streams.get('orchestration.subscribeShell')({ kind: 'thread.updated', location: 'active', thread: { ...step, status: 'running' } });
+  assert.equal(useApp.getState().threads.step, undefined, 'an update does not bring one in');
+  shell([]);
+});
+
 test('a Bot keeps its main thread through a shell snapshot that omits it', () => {
   useApp.setState({ bots: { money: { slug: 'money', mainThreadId: 'root' } }, threads: { root } });
   shell([]);

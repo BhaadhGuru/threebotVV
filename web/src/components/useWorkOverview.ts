@@ -4,6 +4,7 @@ import { isProjectEnrichment } from "../lib/threadFamily";
 import { environmentT3, threadKey, threadTarget } from "../lib/t3";
 import type { Machine, Subagent, ThreadShell } from "../lib/types";
 import { recentWork, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
+import { isWorkflowStep } from "../lib/workflowSteps";
 import { loadThreadFamily, useApp, watchThread } from "../store";
 import { scopedShell } from "../store/threadsSlice";
 import { useLinkedWorkRequests } from "./useLinkedWorkRequests";
@@ -80,7 +81,8 @@ export function useWorkOverview(open: boolean): WorkRow[] {
   const machines = useApp((s) => s.machines) ?? NO_MACHINES;
   const direct = machines.filter((machine) => machine.route === "direct").map((machine) => machine.environmentId).sort().join("\n");
   const remote = useRemoteWorkShells(direct);
-  const threads = useMemo(() => ({ ...local, ...remote }), [local, remote]);
+  // A step opened from search lands in the store through its projection; it is still not a row.
+  const threads = useMemo(() => Object.fromEntries(Object.entries({ ...local, ...remote }).filter(([, thread]) => !isWorkflowStep(thread))), [local, remote]);
   const localEnvironment = machines.find((machine) => machine.local)?.environmentId;
   const environmentKey = useMemo(() => (environmentId: string, threadId: string) => (
     environmentId === localEnvironment ? threadId : threadKey({ environmentId, threadId })

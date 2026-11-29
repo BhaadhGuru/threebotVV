@@ -2,6 +2,7 @@ import { api } from "../lib/api";
 import { queueOutboxMessage, flushOutbox } from "../lib/outbox";
 import { revokeAssetHandles } from "../lib/assetCopies";
 import { isDrawingJob } from "../lib/avatarDrawing";
+import { isWorkflowStep, listedThreads } from "../lib/workflowSteps";
 import { botBadge, notificationContent, notificationTarget, waitingThread } from "../lib/notification";
 import { enablePushNotifications, pushTurnedOff } from "../lib/push";
 import { effectiveAlerts, routineOwner, routinePlace, routineTag } from "../lib/routineAlerts";
@@ -34,7 +35,7 @@ export function subscribeShell() {
       }
       set((s) => ({
         projects: { ...s.projects, ...Object.fromEntries(snap.projects.map((p: ProjectShell) => [p.id, p])) },
-        threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id]) => storeShared.familyThreadIds.has(id) || mainThreadIds(s).has(id))), ...s.archivedThreads, ...Object.fromEntries(snap.threads.map((t: ThreadShell) => [t.id, t])) },
+        threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id]) => storeShared.familyThreadIds.has(id) || mainThreadIds(s).has(id))), ...s.archivedThreads, ...Object.fromEntries(listedThreads(snap.threads as ThreadShell[]).map((t) => [t.id, t])) },
       }));
       schedulePreviews();
       closeAnsweredNotifications();
@@ -47,6 +48,7 @@ export function subscribeShell() {
         return { projects };
       });
     } else if (it.kind === "thread.updated") {
+      if (isWorkflowStep(it.thread)) return;
       if (it.location === "archive") {
         closeThreadNotices(it.thread.id);
         queueMicrotask(closeAnsweredNotifications);
@@ -664,16 +666,17 @@ export async function archiveThread(threadId: string, archived: boolean) {
 export async function loadArchivedThreads() {
   try {
     const snapshot = await t3.call<{ threads: ThreadShell[]; projects: ProjectShell[] }>("orchestration.getArchivedShellSnapshot", {});
-    const archivedThreads = Object.fromEntries(snapshot.threads.filter((t) => !isDrawingJob(t)).map((t) => [t.id, t]));
+    const archivedThreads = Object.fromEntries(listedThreads(snapshot.threads).filter((t) => !isDrawingJob(t)).map((t) => [t.id, t]));
     set((s) => ({ archiveError: null, archivedThreads: { ...Object.fromEntries(Object.entries(s.archivedThreads).filter(([id]) => !!threadTarget(id).environmentId)), ...archivedThreads }, threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id,t]) => !!threadTarget(id).environmentId || !t.archivedAt)), ...archivedThreads }, projects: { ...s.projects, ...Object.fromEntries(snapshot.projects.map((p) => [p.id, p])) } }));
   } catch (error) { set({ archiveError: error instanceof Error ? error.message : "Couldn't load archived conversations" }); }
 }
 export async function loadOlderDone() {
   if (!get().runtimeFeatures.shellOlderSettled) throw new Error("This T3 server does not support older done conversations");
   const page = await t3.call<{ threads: ThreadShell[] }>("orchestration.getOlderSettledThreads", { before: get().olderSettledCursor ?? { settledAt: new Date().toISOString() }, limit: 30 });
-  for (const t of page.threads) storeShared.familyThreadIds.add(t.id);
+  const listed = listedThreads(page.threads);
+  for (const t of listed) storeShared.familyThreadIds.add(t.id);
   const last = page.threads.at(-1);
-  set((s) => ({ threads: { ...s.threads, ...Object.fromEntries(page.threads.map((t) => [t.id, t])) }, olderSettledCursor: last?.settledAt ? { settledAt: last.settledAt, threadId: last.id } : s.olderSettledCursor }));
+  set((s) => ({ threads: { ...s.threads, ...Object.fromEntries(listed.map((t) => [t.id, t])) }, olderSettledCursor: last?.settledAt ? { settledAt: last.settledAt, threadId: last.id } : s.olderSettledCursor }));
   return page.threads.length;
 }
 export function threadArrives(threadId: string, timeoutMs = 10_000) {

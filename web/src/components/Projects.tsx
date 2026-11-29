@@ -17,6 +17,7 @@ import {
   type BoardItem, type BoardLink, type ItemInput, type Kind,
 } from "../lib/projects";
 import type { Bot, RunStatus, ThreadShell } from "../lib/types";
+import { isWorkflowStep } from "../lib/workflowSteps";
 import "./projects.css";
 
 // The Projects page: everything the user is working on, kept by them and their Bots together.
@@ -347,7 +348,7 @@ function RunningNow({ items }: { items: BoardItem[] }) {
   const projects = useApp((s) => s.projects);
   const bots = useApp((s) => s.bots);
   const now = useNow();
-  const active = Object.values(threads).map((thread) => ({ thread, state: threadState(thread) })).filter((row): row is { thread: ThreadShell; state: RunState } => row.state !== null);
+  const active = Object.values(threads).filter((thread) => !isWorkflowStep(thread)).map((thread) => ({ thread, state: threadState(thread) })).filter((row): row is { thread: ThreadShell; state: RunState } => row.state !== null);
   const roots = active.filter((row) => !row.thread.lineage.parentThreadId || !threads[row.thread.lineage.parentThreadId]);
   const helpers = (id: string) => active.filter((row) => row.thread.lineage.rootThreadId === id && row.thread.id !== id).length;
   roots.sort((a, b) => Number(b.state === "waiting") - Number(a.state === "waiting") || (b.thread.latestRunStartedAt ?? "").localeCompare(a.thread.latestRunStartedAt ?? ""));
