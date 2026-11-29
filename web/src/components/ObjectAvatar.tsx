@@ -7,8 +7,8 @@ import { isLegacyDefinition, legacyObjectMood, objectColors, objectLook, resolve
 import { useApp } from "../store";
 import { avatarMaterial, type AvatarMaterialName } from "../../../shared/avatar-material.mts";
 
-// Only roster and hero sizes animate. Below this, many material paints in the phone roster
-// can stall scrolling, so use the same flat SVG as other small objects.
+// Only roster and hero sizes animate. Below this, many live material paints in the phone roster
+// can stall scrolling, so smaller objects keep their material as a still the renderer paints once.
 const LIVE_FROM = 56;
 const EYE = "var(--bot-eye-bg, var(--bg-chat))";
 const loadMaterial = {
@@ -20,7 +20,7 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
   const host = useRef<HTMLSpanElement>(null);
   const avatar = useRef<{ refresh: () => void; destroy: () => void } | null>(null);
   const legacy = isLegacyDefinition(definition);
-  const requested = !legacy && size >= LIVE_FROM ? avatarMaterial(material) : "flat";
+  const requested = legacy ? "flat" : avatarMaterial(material);
   const [loaded, setLoaded] = useState<{ name: "fluffy" | "glass"; renderer: CanvasMaterial } | null>(null);
   useEffect(() => {
     if (requested === "flat") return;
@@ -32,8 +32,8 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
   }, [requested]);
   const finish = loaded?.name === requested ? loaded.renderer : "flat";
   const live = !still && size >= LIVE_FROM;
-  // A live canvas reads CSS colors itself every frame, so it follows the theme. A still one is an SVG
-  // string that needs hex, resolved against the current theme.
+  // A live canvas reads CSS colors itself every frame, so it follows the theme. A still one is painted
+  // once and needs hex, resolved against the current theme.
   // Eyes are painted in the page colour, or in one derived from the fill when that would vanish into it.
   const fill = botColor(color), ink = fillInk(fill), eye = ink?.eye ?? EYE;
   const colors = () => live ? { color: fill, eyeColor: finish === "flat" ? eye : resolvedObjectColor(host.current!, eye) } : objectColors(host.current!, fill, eye);
