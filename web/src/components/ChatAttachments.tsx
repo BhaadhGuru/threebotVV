@@ -152,15 +152,15 @@ export function PendingAttachments({ items, onRemove }: {
 function PendingAttachment({ attachment: a, state, onRemove }: { attachment: Attachment; state: "uploading" | "ready"; onRemove: (id: string) => void }) {
   // A draft restored after a reload or a room switch keeps only metadata: sign the uploaded picture again.
   const restored = a.type === "image" && !a.previewUrl && state === "ready";
-  const [signed, setSigned] = useState<{ id: string; url: string } | null>(null);
+  const [signed, setSigned] = useState<string | null>(null);
   useEffect(() => {
     if (!restored) return;
     let live = true;
     assetUrl({ _tag: "attachment", attachmentId: a.id, disposition: "inline" }, a.environmentId)
-      .then((url) => { if (live && isAssetSource(url)) setSigned({ id: a.id, url }); }).catch(() => {});
+      .then((url) => { if (live && isAssetSource(url)) setSigned(url); }).catch(() => {});
     return () => { live = false; };
   }, [a.id, a.environmentId, restored]);
-  const preview = a.previewUrl ?? (signed?.id === a.id ? signed.url : undefined);
+  const preview = a.previewUrl ?? signed ?? undefined;
   return (
     <div className="chat-pending-attachment group relative">
       {preview ? (

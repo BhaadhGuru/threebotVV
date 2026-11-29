@@ -16,7 +16,7 @@ globalThis.MessageChannel = class extends MessageChannel {
   constructor() { super(); channels.push(this); }
 };
 const window = domWindow(new Window({ url: "http://drafts.test", width: 390, height: 844 }));
-for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "localStorage", "requestAnimationFrame", "cancelAnimationFrame"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "localStorage", "File", "requestAnimationFrame", "cancelAnimationFrame"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -292,6 +292,7 @@ test("a picture that arrives with no type still previews and uploads as an image
   await render(); await choose(file("image.png", "")); await finishUpload();
   assert.ok(attachments()[0].querySelector("img"));
   assert.equal(uploads[0].init.headers["content-type"], "image/png");
+  assert.equal(await uploads[0].init.body.text(), "generic content", "the retyped picture keeps its bytes");
 });
 
 test("pending File bytes are document-local while completed uploads survive reload", async () => {
