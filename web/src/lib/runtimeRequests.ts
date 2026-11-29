@@ -128,6 +128,25 @@ export function secretLink(item: TurnItem): { href: string; host: string } | nul
   return { href: url.href, host: url.host };
 }
 
+/** One input of a secret card. `key` is the field name, or "" for a card without fields. */
+export type SecretInput = { key: string; label: string; placeholder: string; secret: boolean };
+
+/**
+ * A card's inputs, as T3 Code's card shows them: one per field when the agent asked for several
+ * values in one card (T3 Code 0.1.12+), else the card's one masked value.
+ */
+export function secretInputs(item: TurnItem): { multiple: boolean; inputs: SecretInput[] } {
+  if (Array.isArray(item.fields) && item.fields.length > 0) {
+    return { multiple: true, inputs: item.fields.map((field: Record<string, unknown>) => ({
+      key: String(field.name),
+      label: typeof field.label === "string" ? field.label : String(field.name),
+      placeholder: typeof field.placeholder === "string" ? field.placeholder : "",
+      secret: field.secret !== false,
+    })) };
+  }
+  return { multiple: false, inputs: [{ key: "", label: item.label || "Secret", placeholder: item.placeholder || "Paste it here", secret: true }] };
+}
+
 export function secretStatus(item: TurnItem): RequestStatus | "saved" | "declined" {
   if (item.secretStatus === "saved" || item.secretStatus === "declined" || item.secretStatus === "cancelled") return item.secretStatus;
   // Secrets have no RuntimeRequest record; cancellation is on the turn item.

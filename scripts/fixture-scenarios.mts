@@ -18,7 +18,7 @@ export interface FixtureItem {
   id: string; threadId: string; ordinal: number; type: string; status: string; runId: string | null;
   startedAt: string; completedAt: string | null; updatedAt: string; title?: string | null; parentItemId?: string | null;
   text?: string; nodeId?: string | null; secretStatus?: string; questions?: FixtureQuestion[]; options?: FixtureApprovalOption[];
-  questionAnswer?: unknown;
+  questionAnswer?: unknown; fields?: { name: string; label: string; placeholder?: string; secret?: boolean }[];
   [key: string]: unknown;
 }
 export type FixtureRequest = {
@@ -73,8 +73,10 @@ export const APPROVAL_OPTIONS: FixtureApprovalOption[] = [
 export const INTERACTION_IDS = {
   initial: 'fixture-question-initial', multi: 'fixture-question-multi', layout: 'fixture-question-layout',
   approvals: APPROVAL_OPTIONS.map(({ decision }) => `fixture-approval-${decision}`),
-  save: 'fixture-secret-save', decline: 'fixture-secret-decline',
+  save: 'fixture-secret-save', decline: 'fixture-secret-decline', fields: 'fixture-secret-fields',
 };
+// T3 Code 0.1.12: request_secret takes `fields`, several named values in one card.
+export const SECRET_FIELDS = [{ name: 'email', label: 'Email', placeholder: 'Generic email', secret: false }, { name: 'password', label: 'Password' }];
 
 export function validateScenario(scenario: string) {
   if (!['basic', 'interactions', 'executor', 'library', 'landing', 'latest-t3', 'avatars', 'activity', 'adopt', 'release-notes', 'rooms', 'work'].includes(scenario)) throw new Error('Scenario must be basic, interactions, executor, library, landing, latest-t3, avatars, activity, adopt, release-notes, rooms or work.');
@@ -204,8 +206,8 @@ export function seedInteractions({ threads, items, stamp }: { threads: FixtureTh
   }
   for (const status of ['resolved', 'expired', 'cancelled']) addRequest(`fixture-terminal-question-${status}`,
     'user_input_request', { questions: [{ ...initialQuestion, question: `Generic ${status} question` }] }, status, 'thread-beta');
-  const addSecret = (id: string, status = 'pending', threadId = 'thread-alpha') => {
-    const item = append(threadId, 'secret_request', { id,
+  const addSecret = (id: string, status = 'pending', threadId = 'thread-alpha', extra: Partial<FixtureItem> = {}) => {
+    const item = append(threadId, 'secret_request', { id, ...extra,
       label: `Generic secret: ${id.slice('fixture-secret-'.length)}`,
       reason: 'Synthetic only. Use DUMMY_SECRET from scripts/fixture-scenarios.mts. No value is stored or delivered.',
       placeholder: 'Fixed dummy fixture value only', secretStatus: status,
@@ -215,6 +217,7 @@ export function seedInteractions({ threads, items, stamp }: { threads: FixtureTh
   };
   addSecret(INTERACTION_IDS.save);
   addSecret(INTERACTION_IDS.decline);
+  addSecret(INTERACTION_IDS.fields, 'pending', 'thread-alpha', { fields: structuredClone(SECRET_FIELDS) });
   for (const status of ['saved', 'declined', 'cancelled']) addSecret(`fixture-secret-${status}`, status, 'thread-gamma');
   for (let index = 1; index <= 12; index++) message('thread-alpha', 'assistant_message',
     `Generic continuation ${index}. Return to the exchange anchor above to check exact parent scroll restoration.\n\nNo provider or real T3 runs in this scenario.`);
@@ -291,9 +294,15 @@ export function seedInteractions({ threads, items, stamp }: { threads: FixtureTh
       const reject = (error: string) => { count.rejected++; return { error }; };
       if (statusOf(target) !== 'pending') return reject('Fixture interaction already answered or terminal.');
       if (secret) {
+        // As T3 Code: a card with fields takes `values` for exactly those names, one without takes `secret`.
+        const names = target.item.fields?.map(({ name }) => name);
+        const save = payload.answer?.type === 'save';
+        if (save && ('values' in payload.answer) !== (names !== undefined)) return reject('This request asks for different values. Update the app and try again.');
         if (!onlyKeys(payload, ['threadId', 'turnItemId', 'answer']) ||
           !(onlyKeys(payload.answer, ['type']) && payload.answer.type === 'decline' ||
-            onlyKeys(payload.answer, ['type', 'secret']) && payload.answer.type === 'save' && payload.answer.secret === DUMMY_SECRET)) {
+            save && names === undefined && onlyKeys(payload.answer, ['type', 'secret']) && payload.answer.secret === DUMMY_SECRET ||
+            save && names !== undefined && onlyKeys(payload.answer, ['type', 'values']) && onlyKeys(payload.answer.values, names) &&
+              names.every((name) => payload.answer.values[name] === DUMMY_SECRET))) {
           return reject('Fixture secret response rejected. Use only the fixed dummy fixture value or decline.');
         }
       } else {

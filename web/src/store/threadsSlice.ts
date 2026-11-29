@@ -614,9 +614,10 @@ export async function dismissQuestion(threadId: string, requestId: string) {
   await threadClient(threadId).dispatch({ type: "thread.user-input.dismiss", threadId: threadTarget(threadId).threadId, requestId });
 }
 
-export async function answerSecret(threadId: string, turnItemId: string, secret: string | null) {
+/** `secret` answers a card without fields; `values` (field name → value) answers one with fields. */
+export async function answerSecret(threadId: string, turnItemId: string, answer: string | Record<string, string> | null) {
   liveOnly(threadId);
-  await threadClient(threadId).call("secrets.answerRequest", { threadId: threadTarget(threadId).threadId, turnItemId, answer: secret === null ? { type: "decline" } : { type: "save", secret } });
+  await threadClient(threadId).call("secrets.answerRequest", { threadId: threadTarget(threadId).threadId, turnItemId, answer: answer === null ? { type: "decline" } : typeof answer === "string" ? { type: "save", secret: answer } : { type: "save", values: answer } });
 }
 
 export async function assetUrl(resource: Record<string, unknown>, environmentId?: string) {
