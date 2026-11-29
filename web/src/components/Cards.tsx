@@ -1,7 +1,7 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
 import { flushSync } from "react-dom";
 import clsx from "clsx";
-import { Check, Clock, ExternalLink, FileText, KeyRound, Lock, Maximize2, Monitor, Pencil, Send, ShieldAlert, Square, Sparkles, X } from "lucide-react";
+import { Check, Clock, ExternalLink, Eye, EyeOff, FileText, KeyRound, Lock, Maximize2, Monitor, Pencil, Send, ShieldAlert, Square, Sparkles, X } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { SubagentRow } from "./ThreadFamily";
 import { sameTaskBot } from "../lib/threadFamily";
@@ -12,7 +12,7 @@ import { clockTime, dayLabel, fullDay, fullTime } from "../lib/messageTime";
 import { assetKey, assetSource } from "../lib/assetCopies";
 import type { Entry } from "../lib/transcript";
 import type { Bot } from "../lib/types";
-import { approvalDecision, approvalOptions, customQuestionAnswer, questionAnswers, requestQuestions, requestStatus, secretLink, secretStatus, type ApprovalDecision, type QuestionAnswers } from "../lib/runtimeRequests";
+import { approvalDecision, approvalOptions, customQuestionAnswer, questionAnswers, requestQuestions, requestStatus, secretInputs, secretLink, secretStatus, type ApprovalDecision, type SecretInput, type QuestionAnswers } from "../lib/runtimeRequests";
 import { finishQuestionDraft, questionDraft } from "../lib/questionDrafts";
 import "./RequestCards.css";
 import "./AutomatedCard.css";
@@ -320,27 +320,61 @@ export function SecretCard(props: SecretProps) {
 
 function SecretRequestCard({ entry, threadId }: SecretProps) {
   const { item } = entry;
-  const privateInput = useRef<HTMLInputElement>(null);
-  // Keep the ref stable while typing, but clear detached nodes before effects
-  // run when another client resolves the request or the card unmounts.
-  const attachPrivateInput = useCallback((element: HTMLInputElement | null) => {
-    if (privateInput.current && privateInput.current !== element) privateInput.current.value = "";
-    privateInput.current = element;
-  }, []);
-  const [hasValue, setHasValue] = useState(false);
+  const { multiple, inputs } = secretInputs(item);
+  // Inputs stay uncontrolled so typed values never sit in React state. Each ref callback is
+  // stable while typing and clears its detached node before effects run when another client
+  // resolves the request or the card unmounts.
+  const privateInputs = useRef(new Map<string, HTMLInputElement>());
+  const attachers = useRef(new Map<string, (element: HTMLInputElement | null) => void>());
+  const attachPrivateInput = (key: string) => {
+    let attach = attachers.current.get(key);
+    if (!attach) {
+      attach = (element) => {
+        const previous = privateInputs.current.get(key);
+        if (previous && previous !== element) previous.value = "";
+        if (element) privateInputs.current.set(key, element); else privateInputs.current.delete(key);
+      };
+      attachers.current.set(key, attach);
+    }
+    return attach;
+  };
+  const [filled, setFilled] = useState<ReadonlySet<string>>(new Set());
+  const [shown, setShown] = useState<ReadonlySet<string>>(new Set());
   const status = secretStatus(item);
   const pending = status === "pending";
   const response = useRequestResponse(pending);
   // Clear private input as soon as the authoritative card closes, including
   // cancellation by another client while a save is still in flight.
   const clearPrivateInput = () => {
-    if (privateInput.current) privateInput.current.value = "";
-    setHasValue(false);
+    for (const element of privateInputs.current.values()) element.value = "";
+    setFilled(new Set());
+    setShown(new Set());
   };
   useEffect(() => { if (!pending) clearPrivateInput(); }, [pending]);
-  const save = (secret: string | null) => response.send(() => answerSecret(threadId, item.id, secret), clearPrivateInput);
+  const save = (answer: string | Record<string, string> | null) => response.send(() => answerSecret(threadId, item.id, answer), clearPrivateInput);
+  const submit = () => {
+    if (!multiple) { const secret = privateInputs.current.get("")?.value; if (secret) void save(secret); return; }
+    const values = Object.fromEntries(inputs.map((input) => [input.key, privateInputs.current.get(input.key)?.value.trim() ?? ""]));
+    if (Object.values(values).every(Boolean)) void save(values);
+  };
+  const canSave = inputs.every((input) => filled.has(input.key));
+  const toggle = (set: ReadonlySet<string>, key: string, on: boolean) => { const next = new Set(set); if (on) next.add(key); else next.delete(key); return next; };
   const link = pending ? secretLink(item) : null;
   const statusLabel = status === "saved" ? "Saved securely" : status === "declined" ? "Declined" : status === "cancelled" ? "Cancelled" : status === "expired" ? "Expired" : pending ? "Waiting for you" : "Unavailable";
+  const field = (input: SecretInput) => {
+    const visible = !input.secret || shown.has(input.key);
+    return (
+      <div key={input.key} className="flex min-w-0 flex-1 items-center gap-2">
+        {input.secret && <Lock size={14} className="shrink-0 text-muted" />}
+        <input ref={attachPrivateInput(input.key)} type={visible ? "text" : "password"} autoComplete="off" spellCheck={false} disabled={response.disabled}
+          onChange={(e) => { const has = multiple ? e.target.value.trim().length > 0 : e.target.value.length > 0; setFilled((set) => toggle(set, input.key, has)); }}
+          placeholder={input.placeholder} aria-label={input.label} className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-faint" />
+        {input.secret && <button type="button" disabled={response.disabled} onClick={() => setShown((set) => toggle(set, input.key, !visible))} aria-label={`${visible ? "Hide" : "Show"} ${input.label}`} aria-pressed={visible} className="-m-1.5 shrink-0 p-1.5 text-muted hover:text-fg disabled:opacity-40">
+          {visible ? <EyeOff size={14} /> : <Eye size={14} />}
+        </button>}
+      </div>
+    );
+  };
   return (
     <CardShell>
       <CardHeader icon={<KeyRound size={14} />} title={item.label || "Secret"} status={statusLabel} />
@@ -356,10 +390,14 @@ function SecretRequestCard({ entry, threadId }: SecretProps) {
           </div>
         )}
         {pending ? (
-          <form onSubmit={(e) => { e.preventDefault(); const secret = privateInput.current?.value; if (secret) void save(secret); }} className="flex items-center gap-2">
-            <Lock size={14} className="text-muted" />
-            <input ref={attachPrivateInput} type="password" autoComplete="off" disabled={response.disabled} onChange={(e) => setHasValue(e.target.value.length > 0)} placeholder={item.placeholder || "Paste it here"} aria-label={item.label || "Secret"} className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-faint" />
-            <Pill type="submit" disabled={!hasValue || response.disabled}>Save securely</Pill>
+          <form onSubmit={(e) => { e.preventDefault(); submit(); }} className={multiple ? "flex flex-col gap-2" : "flex items-center gap-2"}>
+            {multiple ? inputs.map((input) => (
+              <div key={input.key} className="flex min-w-0 flex-col gap-1">
+                <span aria-hidden="true" className="text-[12.5px] text-muted">{input.label}</span>
+                <div className="flex min-w-0 items-center gap-2 rounded-[10px] bg-card px-2.5 py-1.5">{field(input)}</div>
+              </div>
+            )) : field(inputs[0])}
+            <Pill type="submit" className={multiple ? "self-end" : undefined} disabled={!canSave || response.disabled}>Save securely</Pill>
           </form>
         ) : (
           <div className="flex items-center gap-2 text-[13px] text-muted">

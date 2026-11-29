@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ADOPT_REPO, createFixture, gatewayInvocation, smokeFixture } from './fixture.mts';
 import { FIXTURE_PAIRING_CODE, startFakeT3, type FixtureLink } from './fixture-t3.mts';
-import { APPROVAL_OPTIONS, DUMMY_SECRET, INITIAL_ANSWER, INTERACTION_IDS, fixtureReleases } from './fixture-scenarios.mts';
+import { APPROVAL_OPTIONS, DUMMY_SECRET, INITIAL_ANSWER, INTERACTION_IDS, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
 import { T3Client } from '../server/t3rpc.mts';
 import { EXECUTOR_FIXTURE_IDS, EXECUTOR_FIXTURE_TOKEN } from './fixture-executor.mts';
 
@@ -336,7 +336,8 @@ test('interactions use exact paired messages and runtime cards through the real 
     assert.deepEqual(entries.filter((entry: Json) => entry.kind === 'bot-event').map((entry: Json) => [entry.direction, entry.bots.map((bot: Json) => bot.name)]), [['sent', ['Beta', 'Gamma']], ['received', ['Beta']]]);
     assert.equal(entries.filter((entry: Json) => entry.kind === 'question').length, 3);
     assert.equal(entries.filter((entry: Json) => entry.kind === 'approval').length, 5);
-    assert.equal(entries.filter((entry: Json) => entry.kind === 'secret').length, 2);
+    assert.equal(entries.filter((entry: Json) => entry.kind === 'secret').length, 3);
+    assert.deepEqual(item(alpha, INTERACTION_IDS.fields).fields, SECRET_FIELDS);
     const pair = botExchange([...alpha.turnItems, ...beta.turnItems, ...gamma.turnItems], 'thread-alpha', 'thread-beta');
     assert.deepEqual(pair.map(({ id, senderThreadId, recipientThreadId, text }: Json) => ({ id, senderThreadId, recipientThreadId, text })), [
       { id: 'fixture-alpha-beta', senderThreadId: 'thread-alpha', recipientThreadId: 'thread-beta', text: 'Please review the generic sample.' },
@@ -409,6 +410,15 @@ test('interactions use exact paired messages and runtime cards through the real 
     assert.equal(item(saved, INTERACTION_IDS.save).status, 'completed');
     assert.ok(!JSON.stringify(saved).includes(DUMMY_SECRET), 'authoritative snapshot never contains a secret value');
     await assert.rejects(secret(INTERACTION_IDS.save, { type: 'decline' }), /already answered/);
+    // A card with fields takes one value per field name, like T3 Code; the single-value answer and partial or extra values fail.
+    const values = Object.fromEntries(SECRET_FIELDS.map(({ name }) => [name, DUMMY_SECRET]));
+    await assert.rejects(secret(INTERACTION_IDS.fields, { type: 'save', secret: DUMMY_SECRET }), /asks for different values/);
+    await assert.rejects(secret(INTERACTION_IDS.decline, { type: 'save', values }), /asks for different values/);
+    await assert.rejects(secret(INTERACTION_IDS.fields, { type: 'save', values: { email: DUMMY_SECRET } }), /fixed dummy fixture value/);
+    await assert.rejects(secret(INTERACTION_IDS.fields, { type: 'save', values: { ...values, extra: DUMMY_SECRET } }), /fixed dummy fixture value/);
+    await secret(INTERACTION_IDS.fields, { type: 'save', values });
+    const fieldsSaved = await watched.alpha.wait((projection) => item(projection, INTERACTION_IDS.fields).secretStatus === 'saved');
+    assert.ok(!JSON.stringify(fieldsSaved).includes(DUMMY_SECRET), 'saved fields never appear in the snapshot');
     await arm(INTERACTION_IDS.decline);
     await assert.rejects(secret(INTERACTION_IDS.decline, { type: 'decline' }), /failed once/);
     await secret(INTERACTION_IDS.decline, { type: 'decline' });

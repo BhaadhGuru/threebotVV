@@ -518,6 +518,52 @@ for (const inFlight of [false, true]) test(`external terminal secret snapshot cl
   assert.equal(calls.length, inFlight ? 1 : 0);
 });
 
+const fieldsSecret = () => { const value = fixtures.secret(); value.item.fields = [{ name: "email", label: "Email", placeholder: "you@example.test", secret: false }, { name: "password", label: "Password" }, { name: "otp", label: "Recovery code", secret: true }]; return value; };
+const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+const labelled = (label: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`) ?? undefined;
+
+test("secret with fields shows one input per field, masks secret ones and sends values by name", async () => {
+  const pending = deferred(); await render("secret", fieldsSecret());
+  assert.deepEqual([...document.querySelectorAll("input")].map((el) => [el.getAttribute("aria-label"), el.type, el.placeholder]), [["Email", "text", "you@example.test"], ["Password", "password", ""], ["Recovery code", "password", ""]]);
+  assert.equal(labelled("Show Email"), undefined, "a visible field has no show/hide toggle");
+  const save = button("Save securely"); assert.ok(save.disabled);
+  const password = globalThis.crypto.randomUUID(); const otp = globalThis.crypto.randomUUID();
+  await input(field("Email"), "  someone@example.test "); await input(field("Password"), password);
+  assert.ok(save.disabled, "every field must be filled");
+  await input(field("Recovery code"), "   "); assert.ok(save.disabled, "a blank value doesn't count");
+  await input(field("Recovery code"), otp); assert.ok(!save.disabled);
+  assert.ok(!document.body.innerHTML.includes(password), "typed values stay out of the markup");
+  await submit();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], { tag: "secrets.answerRequest", payload: { threadId: "thread-1", turnItemId: "card-1", answer: { type: "save", values: { email: "someone@example.test", password, otp } } } });
+  await act(async () => pending.resolve());
+  assert.ok([...document.querySelectorAll("input")].every((el) => el.value === "" && el.disabled), "every private input is cleared once acknowledged");
+});
+
+test("secret show/hide toggle reveals only its own field and resets when the card closes", async () => {
+  const value = fieldsSecret(); await render("secret", value);
+  await click(labelled("Show Password"));
+  assert.equal(field("Password").type, "text"); assert.equal(field("Recovery code").type, "password");
+  assert.equal(labelled("Hide Password").getAttribute("aria-pressed"), "true");
+  await click(labelled("Hide Password")); assert.equal(field("Password").type, "password");
+  await click(labelled("Show Password"));
+  const inputs = [...document.querySelectorAll("input")]; const sensitive = globalThis.crypto.randomUUID();
+  for (const el of inputs) await input(el, sensitive);
+  value.item.secretStatus = "cancelled"; value.item.status = "cancelled"; await render("secret", value);
+  assert.equal(document.querySelector("input"), null);
+  assert.ok(inputs.every((el) => el.value === ""), "every detached input is cleared");
+  assert.ok(!document.body.innerHTML.includes(sensitive));
+  assert.equal(calls.length, 0);
+});
+
+test("secret without fields keeps the single masked value, with a toggle, and sends secret", async () => {
+  await render("secret"); assert.equal(document.querySelectorAll("input").length, 1);
+  const el = field("Example credential"); assert.equal(el.type, "password"); assert.equal(el.placeholder, "Paste it here");
+  await click(labelled("Show Example credential")); assert.equal(el.type, "text");
+  const sensitive = globalThis.crypto.randomUUID(); await input(el, sensitive); await submit();
+  assert.deepEqual(calls[0].payload.answer, { type: "save", secret: sensitive });
+});
+
 test("secret decline uses existing payload and cannot send twice", async () => {
   await render("secret"); const decline = button("Decline"); await act(async () => { decline.click(); decline.click(); });
   assert.equal(calls.length, 1); assert.deepEqual(calls[0], { tag: "secrets.answerRequest", payload: { threadId: "thread-1", turnItemId: "card-1", answer: { type: "decline" } } });
