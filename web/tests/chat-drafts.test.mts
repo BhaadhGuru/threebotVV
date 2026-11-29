@@ -16,7 +16,7 @@ globalThis.MessageChannel = class extends MessageChannel {
   constructor() { super(); channels.push(this); }
 };
 const window = domWindow(new Window({ url: "http://drafts.test", width: 390, height: 844 }));
-for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "localStorage", "requestAnimationFrame", "cancelAnimationFrame"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "localStorage", "File", "requestAnimationFrame", "cancelAnimationFrame"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -55,6 +55,7 @@ function boundaries() {
   runtime.useApp.setState({ bots: { [bot.slug]: bot }, threads: {}, projects: {}, providers: [] });
   runtime.t3.stream = () => ({cancel(){},done:Promise.resolve()});
   runtime.t3.call = async (method, payload) => {
+    if (method === "assets.createUrl") return { relativeUrl: `/assets/${payload.resource.attachmentId}` };
     assert.equal(method, "attachments.createUploadUrl");
     return { attachmentId: `uploaded-${payload.name}`, relativeUrl: `/upload/${payload.name}` };
   };
@@ -281,10 +282,17 @@ test("legacy text keys and ready metadata survive a fresh runtime without live b
   assert.equal(localStorage.getItem(`bot.draft.${bot.slug}`), "  Saved main\n"); assert.equal(localStorage.getItem("bot.draft.child"), "Saved child");
   for (let index = 0; index < localStorage.length; index++) assert.ok(!localStorage.getItem(localStorage.key(index)).includes("blob:"));
   await runtime.act(async () => root.unmount()); runtime = await load(); boundaries(); root = runtime.createRoot(host); await render();
-  assert.equal(textarea().value, "  Saved main\n"); assert.equal(attachments().length, 1); assert.match(attachments()[0].textContent, /photo.png/);
-  assert.equal(attachments()[0].querySelector("img"), null, "expired document blob previews are not restored");
+  assert.equal(textarea().value, "  Saved main\n"); assert.equal(attachments().length, 1); assert.equal(attachments()[0].querySelector("img")?.alt, "photo.png");
+  assert.equal(attachments()[0].querySelector("img")?.getAttribute("src"), "/t3/assets/uploaded-photo.png", "a restored picture is signed again, never its expired blob");
   await click(send()); assert.deepEqual(sends[0].command.attachments, [{ type: "image", id: "uploaded-photo.png", name: "photo.png", mimeType: "image/png", sizeBytes: 15 }]);
   await runtime.act(async () => sends[0].resolve({ sequence: 1 }));
+});
+
+test("a picture that arrives with no type still previews and uploads as an image", async () => {
+  await render(); await choose(file("image.png", "")); await finishUpload();
+  assert.ok(attachments()[0].querySelector("img"));
+  assert.equal(uploads[0].init.headers["content-type"], "image/png");
+  assert.equal(await uploads[0].init.body.text(), "generic content", "the retyped picture keeps its bytes");
 });
 
 test("pending File bytes are document-local while completed uploads survive reload", async () => {
