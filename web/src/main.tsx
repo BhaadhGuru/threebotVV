@@ -3,9 +3,11 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App";
 import "./threebot.css";
+import { applyCorners } from "./lib/corners";
 import { ensurePushSubscription, startPushPresence } from "./lib/push";
 import { useApp, watchedView } from "./store";
 
+applyCorners();
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />

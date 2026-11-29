@@ -122,6 +122,11 @@ body,
   height: 100%;
 }
 
+/* Settings → Appearance → Square corners. Bot artwork is SVG paths, so it keeps its shape. */
+[data-corners="square"] *,
+[data-corners="square"] *::before,
+[data-corners="square"] *::after { border-radius: 0 !important; }
+
 /* Installed on a phone, the app draws under the status bar and home indicator. */
 #root {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
