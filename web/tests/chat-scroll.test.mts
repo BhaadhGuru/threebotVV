@@ -101,8 +101,31 @@ test('opening a large child bounds rendered history and earlier messages remain 
   await render(beta); await render(alpha, childId);
   assert.equal(host.querySelectorAll('[data-chat-entry]').length, count, 'return preserves expanded history');
   while (earlier()) await act(async () => earlier().click());
-  assert.equal(host.querySelector('[data-chat-entry="history-0"]')?.textContent, 'Message 0');
+  assert.equal(host.querySelector('[data-chat-entry="history-0"] [data-message-body]')?.textContent, 'Message 0');
   assert.match(host.textContent, /Message 749/);
+});
+
+test('a long chat shows the day of its latest messages before earlier ones are loaded', async () => {
+  const items = Object.fromEntries(Array.from({ length: 30 }, (_, index) => {
+    const value = { ...message(`day-${index}`, index), text: `Message ${index}` };
+    return [value.id, value];
+  }));
+  await act(async () => useApp.setState({ threadData: { ...data, [childId]: { loaded: true, items, runs: {}, requests: {} } } }));
+  await render(alpha, childId);
+  assert.doesNotMatch(host.textContent, /Message 0\b/, 'the day\'s first message is not mounted');
+  const dividers = [...host.querySelectorAll('time')].filter((time) => !time.closest('[data-chat-entry]'));
+  assert.deepEqual(dividers.map((time) => time.dateTime), ['2026-01-01T00:00:00Z']);
+});
+
+test('reactions on your message sit above its time instead of over it', async () => {
+  const sent = { id: 'sent', ordinal: 2, type: 'user_message', messageId: 'sent', text: 'Hello', status: 'completed', startedAt: '2026-01-01T09:30:00Z', updatedAt: '2026-01-01T09:30:00Z' };
+  await act(async () => useApp.setState({ threadData: { ...data, [alpha.mainThreadId]: { loaded: true, items: { sent }, runs: {}, requests: {} } }, threadMeta: { [alpha.mainThreadId]: { reactions: { sent: ['👍'] }, voiceCalls: [] } } }));
+  await render();
+  const entry = host.querySelector('[data-chat-entry="sent"]');
+  const reactions = entry.querySelector('.chat-reactions'), time = entry.querySelector('time[datetime="2026-01-01T09:30:00Z"]');
+  assert.ok(reactions && time);
+  // Chips pull up over whatever is above them, so the time has to come after them.
+  assert.ok(reactions.compareDocumentPosition(time) & window.Node.DOCUMENT_POSITION_FOLLOWING);
 });
 
 test('unchanged messages are not reparsed on shell events or identical Bot polling', async () => {
@@ -203,4 +226,30 @@ test('explicit wheel input cancels pending restoration even during a layout chan
   height = 1000;
   await act(async () => { for (const observer of observers) observer.callback([]); });
   assert.equal(scroller().scrollTop, 500);
+});
+
+test('focusing the chat after changing time zone updates labels and their day groups together', async () => {
+  const previousZone = process.env.TZ;
+  const early = { ...message('early', 1), updatedAt: '2026-01-01T05:00:00Z' };
+  const late = { ...message('late', 2), updatedAt: '2026-01-01T09:00:00Z' };
+  const dayDividers = () => [...host.querySelectorAll('div > time')].map((time) => time.dateTime);
+  const earlyTime = () => host.querySelector('[data-chat-entry="early"] button > time');
+  const expected = () => new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }).format(new Date(early.updatedAt));
+  try {
+    process.env.TZ = 'Europe/Madrid';
+    await act(async () => useApp.setState({
+      threadData: { ...data, [alpha.mainThreadId]: { loaded: true, items: { early, late }, runs: {}, requests: {} } },
+    }));
+    await render();
+    assert.deepEqual(dayDividers(), [early.updatedAt]);
+    assert.equal(earlyTime().textContent, expected());
+
+    process.env.TZ = 'America/Los_Angeles';
+    await act(async () => window.dispatchEvent(new window.Event('focus')));
+    assert.deepEqual(dayDividers(), [early.updatedAt, late.updatedAt]);
+    assert.equal(earlyTime().textContent, expected());
+  } finally {
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  }
 });

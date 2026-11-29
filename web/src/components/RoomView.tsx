@@ -1,8 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowUp, ChevronLeft, ChevronRight, RefreshCw, Square, Users, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { BotLink } from "./BotMention";
-import { ApprovalCard, QuestionCard, SecretCard } from "./Cards";
+import { ApprovalCard, DateSep, MessageTime, QuestionCard, SecretCard } from "./Cards";
+import { startsDay, useLocalCalendar } from "../lib/messageTime";
 import { MentionMenu } from "./MentionMenu";
 import { RichMarkdown } from "./RichMarkdown";
 import { RoomMembers } from "./RoomMembers";
@@ -39,6 +40,7 @@ type TimelineRow =
  * room thread. The view re-reads the room every 2 s while open (see `ensureRoom`).
  */
 export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => void }) {
+  useLocalCalendar();
   const room = useApp((s) => (s.roomView?.id === roomId ? s.roomView : null));
   const offline = useApp((s) => s.offline);
   // A live room index can still show replies painted from a member's saved copy: that is a copy too.
@@ -273,30 +275,31 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             </div>
           )}
 
-          {timeline.map((row) => row.kind === "user" ? (
-            <div key={row.id} className="fade-up mt-3 flex flex-col items-end">
+          {timeline.map((row, index) => <Fragment key={row.id}>{startsDay(row.at, timeline[index - 1]?.at) && <DateSep at={row.at} />}{row.kind === "user" ? (
+            <div className="fade-up mt-3 flex flex-col items-end">
               {!!row.turn.attachments?.length && <ChatAttachmentList attachments={row.turn.attachments} align="end" owner={`room:${roomId}`} />}
               {row.turn.text.trim() !== "" && (
                 <div data-message-body="plain" className="bubble rounded-[18px] px-3.5 py-[7px] text-[14px] leading-[22px] whitespace-pre-wrap" style={{ background: "var(--bubble-user)", color: "var(--bubble-user-fg)" }}>
                   <UserMessageText text={row.turn.text} muted />
                 </div>
               )}
+              <MessageTime at={row.turn.at} align="end" className="mt-0.5 px-1" />
               {row.turn.status === "queued" && <p className="chat-model-switch">Queued · the room is answering first</p>}
               {row.turn.status !== "queued" && row.turn.status !== "running" && row.turn.attachments?.length && row.turn.attachments.every((attachment) => attachment.id.startsWith("pending-")) && (
                 <p className="pt-1 text-[11px] text-faint">No Bot received these files.</p>
               )}
             </div>
           ) : row.kind === "event" ? (
-            <p key={row.id} role="status" className={`room-event ${row.tone === "danger" ? "room-event-danger" : ""}`}>{row.text}</p>
+            <p role="status" className={`room-event ${row.tone === "danger" ? "room-event-danger" : ""}`}>{row.text}</p>
           ) : row.kind === "pass" ? (
-            <p key={row.id} className="fade-up mt-1.5 pl-9 text-[11.5px] text-faint">{row.reply.member.name} passed</p>
+            <p className="fade-up mt-1.5 pl-9 text-[11.5px] text-faint">{row.reply.member.name} passed</p>
           ) : row.kind === "card" ? (
-            <div key={row.id} id={`room-card:${row.id}`} className="fade-up mt-3 flex scroll-mt-24 items-start gap-2">
+            <div id={`room-card:${row.id}`} className="fade-up mt-3 flex scroll-mt-24 items-start gap-2">
               <Avatar shape={row.member.shape} color={row.member.color} picture={row.member.avatarImage} size={26} />
               <div className="min-w-0 w-full max-w-[85%]">
-                <div className="mb-1 flex items-baseline gap-2">
+                <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
                   <span className="text-[12.5px] font-medium" style={{ color: botTextColor(row.member.color) }}>{row.member.name}</span>
-                  <span className="text-[11px] text-faint">{time(row.at)} · needs you</span>
+                  <span className="text-[11px] text-faint"><MessageTime at={row.at} /> · needs you</span>
                 </div>
                 {row.entry.kind === "approval"
                   ? <ApprovalCard entry={row.entry} threadId={row.threadId} />
@@ -306,12 +309,12 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
               </div>
             </div>
           ) : row.kind === "delegated" ? (
-            <div key={row.id} className="fade-up mt-2 flex items-start gap-2">
+            <div className="fade-up mt-2 flex items-start gap-2">
               <Avatar shape={row.row.member.shape} color={row.row.member.color} picture={row.row.member.avatarImage} size={26} />
               <div className="min-w-0 flex-1">
-                <div className="mb-1 flex items-baseline gap-2">
+                <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
                   <span className="text-[12.5px] font-medium" style={{ color: botTextColor(row.row.member.color) }}>{row.row.member.name}</span>
-                  <span className="text-[11px] text-faint">{time(row.at)}{row.row.late ? " · late" : ""}</span>
+                  <span className="text-[11px] text-faint"><MessageTime at={row.at} />{row.row.late ? " · late" : ""}</span>
                 </div>
                 <details className="group max-w-[85%] rounded-[12px] border border-line bg-card px-3 py-2">
                   <summary className="flex min-h-7 cursor-pointer list-none items-center gap-1.5 rounded-[8px] text-[12.5px] text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
@@ -342,20 +345,20 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
               </div>
             </div>
           ) : (
-            <div key={row.id} className="fade-up mt-3 flex items-start gap-2">
+            <div className="fade-up mt-3 flex items-start gap-2">
               <Avatar shape={row.reply.member.shape} color={row.reply.member.color} picture={row.reply.member.avatarImage} size={26} />
               <div className="min-w-0 flex-1">
-                <div className="mb-1 flex items-baseline gap-2">
+                <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
                   <span className="text-[12.5px] font-medium" style={{ color: botTextColor(row.reply.member.color) }}>{row.reply.member.name}</span>
                   {row.reply.member.removed && <span className="text-[11px] text-faint">left the room</span>}
-                  <span className="text-[11px] text-faint">{time(row.reply.at)}{row.reply.late ? " · late" : ""}</span>
+                  <span className="text-[11px] text-faint"><MessageTime at={row.reply.at} />{row.reply.late ? " · late" : ""}</span>
                 </div>
                 <div data-message-body="markdown" className="md bubble fade-up w-fit rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words">
                   <RichMarkdown bots={botNames} components={{ a: BotLink }}>{row.reply.text}</RichMarkdown>
                 </div>
               </div>
             </div>
-          ))}
+          )}</Fragment>)}
 
           {answering.map((member) => (
             <div key={`answering:${member.slug}`} className="fade-up flex items-center gap-2 py-2 pl-1 text-[13px]">
@@ -710,10 +713,4 @@ function taskState(status: string): "working" | "done" | "failed" | "stopped" {
   if (status === "completed") return "done";
   if (status === "failed" || status === "cancelled" || status === "rolled_back") return "failed";
   return "stopped";
-}
-
-function time(iso: string) {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }

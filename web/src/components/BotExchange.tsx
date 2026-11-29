@@ -1,14 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { ArrowLeftRight, X } from "lucide-react";
 import { Avatar } from "./Avatar";
+import { DateSep, MessageTime } from "./Cards";
 import { botTextColor } from "../lib/character";
 import { BotBubble } from "./Chat";
 import { IconButton, Spinner } from "./ui";
 import { openExchange, useApp, watchThread } from "../store";
 import { botExchange } from "../lib/botMessages";
+import { startsDay, useLocalCalendar } from "../lib/messageTime";
 import type { Bot } from "../lib/types";
 
 export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
+  useLocalCalendar();
   const data = useApp((s) => s.threadData);
   const scroller = useRef<HTMLDivElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -31,12 +34,24 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
       <IconButton className="absolute right-3" onClick={() => openExchange(null)} aria-label="Close exchange"><X size={17} /></IconButton>
     </header>
     <div ref={scroller} className="scroll-thin min-h-0 flex-1 overflow-y-auto" aria-label="Bot exchange transcript">
-      <div className="mx-auto flex max-w-[960px] flex-col gap-5 px-5 py-8">
+      <div className="mx-auto flex max-w-[960px] flex-col gap-2 px-5 py-6">
         {!loaded && <div className="flex justify-center py-6 text-muted"><Spinner /></div>}
         {loaded && !entries.length && <p className="py-8 text-center text-[13px] text-muted">No messages between these Bots yet.</p>}
-        {entries.map((entry) => {
+        {entries.map((entry, index) => {
           const sender = entry.senderThreadId === bot.mainThreadId ? bot : other;
-          return <article key={entry.id} className="flex items-end gap-2"><Avatar shape={sender.shape} color={sender.color} picture={sender.avatarImage} size={23} /><div className="min-w-0"><div className="mb-1.5 ml-3 text-[12px]" style={{ color: botTextColor(sender.color) }}>{sender.name}<time className="ml-2 text-[11px] text-faint" dateTime={entry.at}>{new Date(entry.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time></div><BotBubble text={entry.text} /></div></article>;
+          return <Fragment key={entry.id}>
+            {startsDay(entry.at, entries[index - 1]?.at) && <DateSep at={entry.at} />}
+            <article className="mb-2 flex items-end gap-2">
+              <Avatar shape={sender.shape} color={sender.color} picture={sender.avatarImage} size={23} />
+              <div className="min-w-0">
+                <div className="mb-1.5 ml-3 flex flex-wrap items-baseline gap-x-2 text-[12px]" style={{ color: botTextColor(sender.color) }}>
+                  <span>{sender.name}</span>
+                  <MessageTime at={entry.at} />
+                </div>
+                <BotBubble text={entry.text} at={entry.at} />
+              </div>
+            </article>
+          </Fragment>;
         })}
       </div>
     </div>

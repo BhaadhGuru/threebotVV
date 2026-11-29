@@ -7,6 +7,7 @@ import { MOBILE_CHAT_QUERY } from "../lib/chatBehavior";
 import { sentenceAt } from "../lib/reply";
 import { EmojiPicker } from "./EmojiPicker";
 import "./ChatMessageActions.css";
+import { fullTime } from "../lib/messageTime";
 
 type ActionState = "idle" | "copying" | "copied" | "copy-error" | "marking-unread" | "marked-unread" | "unread-error" | "selection-error";
 const QUICK_REACTIONS = ["👍", "👎", "❤️", "😂", "🎉", "😮", "🔥", "👀", "🙏", "😢", "💯"];
@@ -50,7 +51,7 @@ function renderedMessageText(body: HTMLElement) {
 }
 
 /** Message content stays mounted while actions and native text selection open. */
-export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onCite, side, children, className = "" }: { text: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string) => void; onCite?: (text: string) => void; side: "user" | "bot"; children: ReactNode; className?: string }) {
+export function ChatMessageActions({ text, at, threadId, itemId, runId, onReply, onCite, side, children, className = "" }: { text: string; at?: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string) => void; onCite?: (text: string) => void; side: "user" | "bot"; children: ReactNode; className?: string }) {
   const [position, setPosition] = useState<MenuAt | null>(null);
   const [citeAt, setCiteAt] = useState<{ style: CSSProperties; preview?: string } | null>(null);
   const [picking, setPicking] = useState(false);
@@ -142,7 +143,7 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
   }, [selecting]);
   useEffect(() => {
     if (!menuOpen) { setPicking(false); return; }
-    if (!sentenceMenu) copyButton.current?.focus({ preventScroll: true });
+    if (!sentenceMenu) copyButton.current?.focus();
     const close = () => setPosition(null);
     const scrolling = (event: Event) => { if (!(event.target instanceof Node && menu.current?.contains(event.target))) close(); };
     const outside = (event: globalThis.PointerEvent) => {
@@ -156,7 +157,7 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
         const items = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? []);
         const current = items.findIndex((item) => item === document.activeElement);
         const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowUp" ? (current <= 0 ? items.length - 1 : current - 1) : (current + 1) % items.length;
-        items[next]?.focus({ preventScroll: !sentenceMenu });
+        items[next]?.focus();
       } else if (event.key === "Tab") { close(); trigger.current?.focus({ preventScroll: true }); }
     };
     window.addEventListener("pointerdown", outside);
@@ -297,7 +298,9 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
   const viewport = window.visualViewport;
   const offsetX = viewport?.offsetLeft ?? 0, offsetY = viewport?.offsetTop ?? 0;
   const left = position ? Math.max(offsetX + 8, Math.min(position.x, offsetX + (viewport?.width ?? window.innerWidth) - 232)) : 0;
-  const top = position?.sentence ? position.y : position ? Math.max(offsetY + 8, Math.min(position.y, offsetY + (viewport?.height ?? window.innerHeight) - (threadId ? 330 : 150))) : 0;
+  const viewportBottom = offsetY + (viewport?.height ?? window.innerHeight);
+  const top = position?.sentence ? position.y : position ? Math.max(offsetY + 8, Math.min(position.y, viewportBottom - (threadId ? 370 : 180))) : 0;
+  const menuHeight = position?.maxHeight ?? Math.max(0, viewportBottom - top - 8);
   const pending = state === "copying" || state === "marking-unread";
   // Resize dismisses the menu, so its next open uses the current input layout.
   const mobile = typeof window.matchMedia === "function" && window.matchMedia(MOBILE_CHAT_QUERY).matches;
@@ -340,8 +343,9 @@ export function ChatMessageActions({ text, threadId, itemId, runId, onReply, onC
     </div>, document.body)}
     {position && createPortal(<>
     <div className="chat-message-action-backdrop" data-mobile={sheet} onPointerDown={(event) => event.stopPropagation()} onClick={close} />
-    <div ref={menu} role="menu" aria-label="Message actions" data-mobile={sheet} className="chat-message-action-menu" style={sheet ? undefined : { left, top: position.bottom === undefined ? top : undefined, bottom: position.bottom, maxHeight: position.maxHeight, maxWidth: sentenceMenu && viewport ? viewport.width - 16 : undefined, overflowY: sentenceMenu ? "auto" : undefined }}>
+    <div ref={menu} role="menu" aria-label="Message actions" data-mobile={sheet} className="chat-message-action-menu" style={sheet ? undefined : { left, top: position.bottom === undefined ? top : undefined, bottom: position.bottom, maxHeight: menuHeight, maxWidth: sentenceMenu && viewport ? viewport.width - 16 : undefined, overflowY: "auto" }}>
       <button type="button" className="chat-message-sheet-dismiss" aria-label="Close message actions" onClick={close}><span aria-hidden="true" /></button>
+      {at && !picking && !Number.isNaN(Date.parse(at)) && <p>{fullTime(new Date(at))}</p>}
       {picking ? <EmojiPicker onBack={() => setPicking(false)} onPick={react} /> : <>
       {position.sentence && <div role="group" aria-label="Cite" className="chat-message-action-group">
         <button type="button" role="menuitem" onPointerDown={keepSelection} onMouseDown={keepSelection} onClick={cite}><TextQuote size={20} aria-hidden="true" />{window.getSelection()?.toString() === position.quote ? "Cite sentence" : "Cite selection"}</button>

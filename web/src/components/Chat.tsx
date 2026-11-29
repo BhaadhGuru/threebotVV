@@ -6,7 +6,7 @@ import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent } from "./BotMention";
 import { BotExchange } from "./BotExchange";
-import { ApprovalCard, AutomatedCard, DateSep, ErrorLine, EventLine, FileCard, PageCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ToolImage, useBotsByThread } from "./Cards";
+import { ApprovalCard, AutomatedCard, DateSep, ErrorLine, EventLine, FileCard, MessageTime, PageCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ToolImage, useBotsByThread } from "./Cards";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
 import { workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
 import { fileGlyphKind, fileTypeLabel, messageFileLinks, soloFileLinkParagraph, soloMarkdownLink, aboutFilePrompt } from "../lib/fileCards";
@@ -33,6 +33,7 @@ import { threadKey, threadTarget } from "../lib/t3";
 import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
 import { parseThreadLink } from "../lib/botMessages";
+import { useLocalCalendar } from "../lib/messageTime";
 import { buildEntries, isActiveRun, modelSwitches, workingPhrases, type Entry } from "../lib/transcript";
 import { ownConversationRoutines, readRoutineReports, reportKey, type RoutineReport } from "../lib/routineReports";
 import { threadMode } from "../lib/routines";
@@ -151,7 +152,8 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
     const model = provider?.models.find((m) => m.slug === selection.model);
     return model ? getTriggerDisplayModelName(model, provider?.driver) : selection.model;
   }), [runs, providers]);
-  const entries = useMemo(() => buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports }), [items, bot, botsByThread, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports]);
+  const timeZone = useLocalCalendar();
+  const entries = useMemo(() => buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports }), [items, bot, botsByThread, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, timeZone]);
   const activeRun = runs.filter(run => isActiveRun(run) && run.status !== "queued").sort((a, b) => b.ordinal - a.ordinal)[0];
   // A stale paint is history: it cannot say a run is going on right now.
   const working = Boolean(activeRun) && !shell?.pendingRuntimeRequest && data?.stale !== true;
@@ -171,6 +173,8 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
     : data?.stale ? "Saved copy" : statusLine(status);
 
   const { scroller, showJump, onScrollCapture, onUserScrollIntent, visibleEntries, hiddenCount, loadEarlier } = useChatScroll({ threadKey: threadId ?? `bot:${bot.slug}`, loaded: data?.loaded === true, entries });
+  // Only the latest messages are mounted, so the day they open on can have its divider further up.
+  const openDay = visibleEntries[0]?.kind === "date" ? undefined : entries.slice(0, hiddenCount).findLast((e) => e.kind === "date");
   // Older rows of a bounded thread come from T3 page by page; reveal them once they've rendered as hidden entries.
   const [olderLoading, setOlderLoading] = useState(false);
   const [revealOlder, setRevealOlder] = useState(false);
@@ -250,6 +254,7 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
             <BotBubble text={`Hey${settings?.userName ? ` ${settings.userName}` : ""}, good to meet you. What do you want me around for? Anything concrete, or more of a general sidekick?`} />
           )}
           {(hiddenCount > 0 || (data?.hasMoreHistory && !offline && !data.stale)) && <button className="mx-auto my-3 rounded-full bg-card px-4 py-2 text-[13px] text-muted hover:bg-hover disabled:opacity-60" disabled={olderLoading} onClick={showEarlier}>{olderLoading ? "Loading…" : "Load earlier messages"}</button>}
+          {openDay?.kind === "date" && <DateSep at={openDay.at} />}
           {visibleEntries.map((e, i) => (
             <div key={e.id} className="contents" data-chat-entry={e.id}>
               <EntryView entry={e} prev={visibleEntries[i - 1]} bot={bot} threadId={threadId!} onOpenFile={setOpenFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} />
@@ -308,7 +313,7 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
   const tight = prev && prev.kind === entry.kind && (entry.kind === "bot" || entry.kind === "user");
   switch (entry.kind) {
     case "date":
-      return <DateSep label={entry.label} />;
+      return <DateSep at={entry.at} />;
     case "event":
       return <EventLine entry={entry} />;
     case "routine-report":
@@ -324,7 +329,8 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
     case "user":
       return (
         <MessageImages>
-        <ChatMessageActions text={entry.text} threadId={threadId} itemId={entry.id} runId={entry.runId} onReply={onReply} onCite={onCite} side="user" className={clsx("fade-up flex flex-col items-end", tight ? "mt-1" : "mt-3")}>
+        <div className={clsx("fade-up flex flex-col items-end", tight ? "mt-1" : "mt-3")}>
+        <ChatMessageActions text={entry.text} at={entry.at} threadId={threadId} itemId={entry.id} runId={entry.runId} onReply={onReply} onCite={onCite} side="user" className="flex w-full flex-col items-end">
           {entry.replyTo && <ReplyChip quote={entry.replyTo} />}
           {entry.attachments.length > 0 && <AttachmentList attachments={entry.attachments} onAsk={onAsk} />}
           {entry.text && (
@@ -336,15 +342,20 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
             </div>
           )}
         </ChatMessageActions>
+        <MessageTime at={entry.at} align="end" className="mt-0.5 px-1" />
+        </div>
         </MessageImages>
       );
     case "peer":
       return (
-        <div className="chat-peer fade-up mt-1 flex items-end gap-2">
-          {entry.fromBot ? <Avatar shape={entry.fromBot.shape} color={entry.fromBot.color} picture={entry.fromBot.avatarImage} size={22} /> : <span className="size-[22px]" />}
-          <div className="md bubble rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px]">
-            <MessageImages><MessageContent text={entry.text} /></MessageImages>
+        <div className="fade-up mt-1">
+          <div className="chat-peer flex items-end gap-2">
+            {entry.fromBot ? <Avatar shape={entry.fromBot.shape} color={entry.fromBot.color} picture={entry.fromBot.avatarImage} size={22} /> : <span className="size-[22px]" />}
+            <div className="md bubble rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px]">
+              <MessageImages><MessageContent text={entry.text} /></MessageImages>
+            </div>
           </div>
+          <div className="mt-0.5 pl-[34px]"><MessageTime at={entry.at} /></div>
         </div>
       );
     case "bot":
@@ -352,7 +363,8 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
         <MessageImages>
           <div className={tight ? "mt-1" : "mt-3"}>
             {entry.attachments.length > 0 && <AttachmentList attachments={entry.attachments} align="start" onAsk={onAsk} />}
-            {entry.text && <BotBubble text={entry.text} threadId={threadId} itemId={entry.id} runId={entry.runId} onReply={onReply} onCite={onCite} />}
+            {entry.text && <BotBubble text={entry.text} at={entry.at} threadId={threadId} itemId={entry.id} runId={entry.runId} onReply={onReply} onCite={onCite} />}
+            <MessageTime at={entry.at} className="mt-0.5 block px-1" />
           </div>
         </MessageImages>
       );
@@ -377,14 +389,14 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
   }
 }
 
-export function BotBubble({ text, threadId, itemId, runId, onReply, onCite }: { text: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string) => void; onCite?: (text: string) => void }) {
+export function BotBubble({ text, at, threadId, itemId, runId, onReply, onCite }: { text: string; at?: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string) => void; onCite?: (text: string) => void }) {
   // Agents often write several short paragraphs; they read best as stacked bubbles.
   const workspace = useContext(WorkspaceFileContext);
   // A bubble that is only a file link is drawn by the file stack below, with its card, player or thumbnail.
   const parts = splitBubbles(text).filter((part) => !workspace || !soloMarkdownLink(part, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)));
   const stackPaths = useMemo(() => workspace ? new Set(messageFileLinks(text, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)).map((link) => link.path)) : null, [text, workspace]);
   return (
-    <ChatMessageActions text={text} threadId={threadId} itemId={itemId} runId={runId} onReply={onReply} onCite={onCite} side="bot">
+    <ChatMessageActions text={text} at={at} threadId={threadId} itemId={itemId} runId={runId} onReply={onReply} onCite={onCite} side="bot">
       <MessageImages>
         <FileStackContext.Provider value={stackPaths}>
         <div data-message-body="markdown" className="stack-left flex flex-col items-start gap-1">

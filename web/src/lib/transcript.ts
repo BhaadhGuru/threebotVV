@@ -4,19 +4,20 @@ import type { Bot, ModelSelection, Run, RuntimeRequest, ScheduledTask, TurnItem 
 import { botDelivery, shortToolName } from "./botMessages";
 import { findRequest, questionAnswerMessageId, requestStatus } from "./runtimeRequests";
 import { parseReply } from "./reply";
+import { startsDay } from "./messageTime";
 
 // Turns T3 turn items into chat entries: bubbles, cards and
 // a few centered event lines. Raw tool activity stays hidden.
 
 export type Entry =
-  | { kind: "date"; id: string; label: string }
+  | { kind: "date"; id: string; at: string }
   | { kind: "user"; id: string; text: string; attachments: any[]; at: string; replyTo: string | null; runId: string | null }
   | { kind: "peer"; id: string; text: string; at: string; fromBot: Bot | null; fromName: string }
   | { kind: "bot"; id: string; text: string; at: string; streaming: boolean; attachments: any[]; runId: string | null }
   | { kind: "voice-call"; id: string; seconds: number; at: string }
-  | { kind: "event"; id: string; icon?: "routine" | "memory" | "rename" | "send" | "task" | "stop" | "file" | "vault"; text: string; strong?: string; bot?: Bot | null }
+  | { kind: "event"; id: string; at?: string; icon?: "routine" | "memory" | "rename" | "send" | "task" | "stop" | "file" | "vault"; text: string; strong?: string; bot?: Bot | null }
   | { kind: "routine-report"; id: string; at: string; title: string; summary: string; threadId: string | null; state: "finished" | "failed" | "stopped" | "waiting" | "running" | "unavailable"; bot: string }
-  | { kind: "bot-event"; id: string; direction: "sent" | "received"; bots: Bot[]; runId: string | null }
+  | { kind: "bot-event"; id: string; at?: string; direction: "sent" | "received"; bots: Bot[]; runId: string | null }
   | { kind: "approval"; id: string; item: TurnItem; request?: RuntimeRequest }
   | { kind: "question"; id: string; item: TurnItem; request?: RuntimeRequest }
   | { kind: "secret"; id: string; item: TurnItem }
@@ -26,7 +27,7 @@ export type Entry =
   | { kind: "image"; id: string; item: TurnItem; index: number }
   | { kind: "page"; id: string; attachmentId: string; title: string; heights: [number, number][]; height: number }
   | { kind: "error"; id: string; message: string }
-  | { kind: "model-switch"; id: string; text: string }
+  | { kind: "model-switch"; id: string; at: string; text: string }
   | { kind: "automated"; id: string; at: string; fromBot: Bot | null; message: AutomatedMessage };
 
 type Ctx = {
@@ -56,20 +57,6 @@ function parseInput(i: TurnItem): any {
     }
   }
   return v ?? {};
-}
-
-function dayLabel(iso: string) {
-  const d = new Date(iso);
-  const now = new Date();
-  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const sameDay = d.toDateString() === now.toDateString();
-  const y = new Date(now);
-  y.setDate(now.getDate() - 1);
-  if (sameDay) return `Today ${time}`;
-  if (d.toDateString() === y.toDateString()) return `Yesterday ${time}`;
-  const diff = (now.getTime() - d.getTime()) / 86400000;
-  if (diff < 6) return `${d.toLocaleDateString([], { weekday: "long" })} ${time}`;
-  return `${d.toLocaleDateString([], { month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" })} ${time}`;
 }
 
 function relPath(fileName: string, root: string) {
@@ -135,17 +122,9 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
     return id ? [id] : [];
   }));
   const out: Entry[] = [];
-  let lastAt = 0;
   const memoryRuns = new Set<string>();
   const filesSeen = new Set<string>();
   const fillsSeen = new Set<string>();
-
-  const stamp = (iso: string | null | undefined, id: string) => {
-    if (!iso) return;
-    const t = new Date(iso).getTime();
-    if (t - lastAt > 45 * 60 * 1000) out.push({ kind: "date", id: `date-${id}`, label: dayLabel(iso) });
-    lastAt = t;
-  };
 
   for (const i of sorted) {
     switch (i.type) {
@@ -154,18 +133,16 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         if (!i.text && !(i.attachments?.length > 0)) break;
         const at = i.startedAt ?? i.updatedAt;
         const switched = ctx.modelSwitches?.get(i.messageId);
-        if (switched) out.push({ kind: "model-switch", id: `model-${i.id}`, text: switched });
+        if (switched) out.push({ kind: "model-switch", id: `model-${i.id}`, at, text: switched });
         // T3 marks where a fresh session began (`/clear`, or a routine that starts fresh each run).
-        if (i.freshContext === true) out.push({ kind: "model-switch", id: `fresh-${i.id}`, text: "New session" });
+        if (i.freshContext === true) out.push({ kind: "model-switch", id: `fresh-${i.id}`, at, text: "New session" });
         if (i.scheduledTaskId) {
           const task = ctx.tasks.find((t) => t.id === i.scheduledTaskId);
-          stamp(at, i.id);
-          out.push({ kind: "event", id: i.id, icon: "routine", text: "Running routine", strong: task?.title ?? "Routine" });
+          out.push({ kind: "event", id: i.id, at, icon: "routine", text: "Running routine", strong: task?.title ?? "Routine" });
           break;
         }
         const automated = automatedMessage(i);
         if (automated) {
-          stamp(at, i.id);
           out.push({ kind: "automated", id: i.id, at, fromBot: [...ctx.botsByThread.values()].find((bot) => bot.name === automated.from) ?? null, message: automated });
           break;
         }
@@ -174,20 +151,18 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         if (fromAgent) {
           const m = /^From ([^:\n]{1,60}):\s*/.exec(i.text ?? "");
           const fromName = peer?.name ?? m?.[1] ?? "another Bot";
-          stamp(at, i.id);
           if (peer) {
             const prev = out[out.length - 1];
-            if (prev?.kind === "bot-event" && prev.direction === "received" && prev.runId === i.runId) {
+            if (prev?.kind === "bot-event" && prev.direction === "received" && prev.runId === i.runId && !startsDay(at, prev.at)) {
               if (!prev.bots.some((b) => b.slug === peer.slug)) prev.bots.push(peer);
-            } else out.push({ kind: "bot-event", id: `peer-h-${i.id}`, direction: "received", bots: [peer], runId: i.runId });
+            } else out.push({ kind: "bot-event", id: `peer-h-${i.id}`, at, direction: "received", bots: [peer], runId: i.runId });
             break;
           }
           const prev = out[out.length - 1];
-          if (!(prev?.kind === "peer" && prev.fromName === fromName)) out.push({ kind: "event", id: `peer-h-${i.id}`, icon: "send", text: "Message from", strong: fromName, bot: peer });
+          if (!(prev?.kind === "peer" && prev.fromName === fromName && !startsDay(at, prev.at))) out.push({ kind: "event", id: `peer-h-${i.id}`, at, icon: "send", text: "Message from", strong: fromName, bot: peer });
           out.push({ kind: "peer", id: i.id, text: m ? (i.text ?? "").slice(m[0].length) : i.text ?? "", at, fromBot: peer, fromName });
           break;
         }
-        stamp(at, i.id);
         // T3 inlines attachment references as markdown images; the attachments render on their own.
         const { quote, text } = parseReply((i.text ?? "")
           .replace(/!\[[^\]]*\]\(t3-context:\/\/[^)]*\)/g, "")
@@ -199,7 +174,6 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
       case "assistant_message": {
         if (!i.text && !(i.attachments?.length > 0)) break;
         const at = i.startedAt ?? i.updatedAt;
-        stamp(at, i.id);
         // Split on blank-line-separated "message breaks" the agent marks with a lone '---'? Keep one bubble per message.
         out.push({ kind: "bot", id: i.id, text: i.text ?? "", at, streaming: Boolean(i.streaming), attachments: i.attachments ?? [], runId: i.runId });
         break;
@@ -303,17 +277,33 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   // A run that showed a page inline doesn't also need a card for the copy it saved to the Library.
   const pageRuns = new Set(out.flatMap((e) => (e.kind === "page" ? [items.find((i) => i.id === e.id)?.runId] : [])).filter(Boolean));
   const entries = out.filter((e) => !(e.kind === "file" && e.path.endsWith(".html") && pageRuns.has(e.item.runId)));
-  for (const call of ctx.voiceCalls ?? []) {
-    const next = entries.findIndex((e) => "at" in e && e.at > call.at);
-    entries.splice(next < 0 ? entries.length : next, 0, { kind: "voice-call", id: `voice-${call.at}`, seconds: call.seconds, at: call.at });
+  // Keep T3's ordinal order and merge the separately recorded events by instant.
+  const events: Extract<Entry, { kind: "voice-call" | "routine-report" }>[] = [
+    ...(ctx.voiceCalls ?? []).map((call) => ({ kind: "voice-call" as const, id: `voice-${call.at}`, ...call })),
+    ...(ctx.routineReports ?? []).map((report) => ({ kind: "routine-report" as const, ...report, id: `routine-report:${report.id}` })),
+  ];
+  const timed = events.filter((event) => Number.isFinite(Date.parse(event.at)))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const timeline: Entry[] = [];
+  let lastAt: string | undefined;
+  const append = (entry: Entry) => {
+    if ("at" in entry && entry.at && Number.isFinite(Date.parse(entry.at))) {
+      if (startsDay(entry.at, lastAt)) timeline.push({ kind: "date", id: `date-${entry.id}`, at: entry.at });
+      lastAt = entry.at;
+    }
+    timeline.push(entry);
+  };
+  let nextEvent = 0;
+  for (const entry of entries) {
+    const at = "at" in entry && entry.at ? Date.parse(entry.at) : NaN;
+    while (nextEvent < timed.length && Date.parse(timed[nextEvent].at) < at) append(timed[nextEvent++]);
+    append(entry);
   }
-  for (const report of [...(ctx.routineReports ?? [])].sort((a, b) => a.at.localeCompare(b.at))) {
-    const next = entries.findIndex((e) => "at" in e && e.at > report.at);
-    entries.splice(next < 0 ? entries.length : next, 0, { kind: "routine-report", ...report, id: `routine-report:${report.id}` });
-  }
+  for (const event of timed.slice(nextEvent)) append(event);
+  for (const event of events) if (!Number.isFinite(Date.parse(event.at))) append(event);
   // A Bot can keep posting after it asks; an open question stays last so the user can find it.
   const open = (e: Entry) => e.kind === "question" && requestStatus(e.item, e.request) === "pending";
-  return [...entries.filter((e) => !open(e)), ...entries.filter(open)];
+  return [...timeline.filter((e) => !open(e)), ...timeline.filter(open)];
 }
 
 /** A tool's output as text, whatever shape the runtime stored it in (escaped JSON included). */
