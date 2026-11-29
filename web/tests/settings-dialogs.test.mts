@@ -141,6 +141,24 @@ test("General saves theme, accent, timezone and trimmed name through real PUTs",
   assert.equal(requests.filter((r) => r.method === "PUT").length, 4);
 });
 
+test("Square corners is a per-device switch that zeroes every radius", async () => {
+  // happy-dom doesn't cascade this rule, so the Playwright run checks computed radii; here the rule must exist and match.
+  const css = (await readFile(new URL("../src/index.css", import.meta.url), "utf8")).match(/\[data-corners="square"\] \*,[^}]+\}/)?.[0];
+  assert.match(css ?? "", /::before[\s\S]*::after \{ border-radius: 0 !important; \}/);
+  try {
+    useApp.setState({ settingsPane: "appearance" }); await render();
+    const toggle = labeled("Square corners");
+    assert.equal(toggle.getAttribute("aria-checked"), "false"); assert.equal(toggle.matches('[data-corners="square"] *'), false);
+    await click(toggle);
+    assert.equal(document.documentElement.dataset.corners, "square"); assert.equal(localStorage.getItem("bot.corners"), "square");
+    assert.equal(toggle.matches('[data-corners="square"] *'), true);
+    await act(async () => root.unmount()); root = createRoot(host); await render();
+    assert.equal(labeled("Square corners").getAttribute("aria-checked"), "true", "remembered on this device");
+    await click(labeled("Square corners"));
+    assert.equal(document.documentElement.dataset.corners, undefined); assert.equal(localStorage.getItem("bot.corners"), null);
+  } finally { localStorage.removeItem("bot.corners"); delete document.documentElement.dataset.corners; }
+});
+
 test("failed save shows status and retains the permission rule draft", async () => {
   useApp.setState({ settingsPane: "permissions" }); let rejectRequest;
   handleRequest = (url, init) => init.method === "PUT"
