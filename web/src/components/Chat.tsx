@@ -6,7 +6,7 @@ import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent } from "./BotMention";
 import { BotExchange } from "./BotExchange";
-import { ApprovalCard, AutomatedCard, DateSep, ErrorLine, MessageTime, EventLine, FileCard, PageCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ToolImage, useBotsByThread } from "./Cards";
+import { ApprovalCard, AutomatedCard, DateSep, ErrorLine, EventLine, FileCard, MessageTime, PageCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ToolImage, useBotsByThread } from "./Cards";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
 import { workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
 import { fileGlyphKind, fileTypeLabel, messageFileLinks, soloFileLinkParagraph, soloMarkdownLink, aboutFilePrompt } from "../lib/fileCards";
@@ -33,6 +33,7 @@ import { threadKey, threadTarget } from "../lib/t3";
 import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
 import { parseThreadLink } from "../lib/botMessages";
+import { useLocalCalendar } from "../lib/messageTime";
 import { buildEntries, isActiveRun, modelSwitches, workingPhrases, type Entry } from "../lib/transcript";
 import { ownConversationRoutines, readRoutineReports, reportKey, type RoutineReport } from "../lib/routineReports";
 import { threadMode } from "../lib/routines";
@@ -151,7 +152,8 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
     const model = provider?.models.find((m) => m.slug === selection.model);
     return model ? getTriggerDisplayModelName(model, provider?.driver) : selection.model;
   }), [runs, providers]);
-  const entries = useMemo(() => buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports }), [items, bot, botsByThread, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports]);
+  const timeZone = useLocalCalendar();
+  const entries = useMemo(() => buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports }), [items, bot, botsByThread, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, timeZone]);
   const activeRun = runs.filter(run => isActiveRun(run) && run.status !== "queued").sort((a, b) => b.ordinal - a.ordinal)[0];
   // A stale paint is history: it cannot say a run is going on right now.
   const working = Boolean(activeRun) && !shell?.pendingRuntimeRequest && data?.stale !== true;
@@ -340,7 +342,7 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
             </div>
           )}
         </ChatMessageActions>
-        <MessageTime at={entry.at} className="mt-0.5 px-1" />
+        <MessageTime at={entry.at} align="end" className="mt-0.5 px-1" />
         </div>
         </MessageImages>
       );
@@ -353,7 +355,7 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
               <MessageImages><MessageContent text={entry.text} /></MessageImages>
             </div>
           </div>
-          <MessageTime at={entry.at} className="mt-0.5 block pl-[34px]" />
+          <div className="mt-0.5 pl-[34px]"><MessageTime at={entry.at} /></div>
         </div>
       );
     case "bot":

@@ -72,7 +72,7 @@ export function botExchange(items: TurnItem[], left: string, right: string): Bot
     const delivery = botDelivery(item);
     if (delivery && pair(delivery.senderThreadId, delivery.recipientThreadId) && !messages.has(delivery.id)) messages.set(delivery.id, { ...delivery, text: stripSender(delivery.text) });
   }
-  return [...messages.values()].sort((a, b) => a.at.localeCompare(b.at));
+  return [...messages.values()].sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
 }
 
 export function parseThreadLink(href: string): { threadId: string; environmentId: string | null } | null {

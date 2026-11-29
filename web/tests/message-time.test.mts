@@ -41,3 +41,32 @@ test('a routine report on a day with no messages opens that day',()=>{
  const ctx={bot,botsByThread:new Map([['a',bot]]),tasks:[],requests:{},routineReports:[report]};
  assert.deepEqual(buildEntries(items,ctx).map(e=>e.kind==='date'||e.kind==='routine-report'?day(e):e.id),['date:27','yesterday','date:28','routine-report:28']);
 });
+
+test('a dated event before the first bubble opens the day at the event', () => {
+  const message = say('morning', 1, local(10, 28, 9, 0));
+  const call = { at: local(10, 28, 8, 0).toISOString(), seconds: 15 };
+  const ctx = { bot, botsByThread: new Map([['a', bot]]), tasks: [], requests: {}, voiceCalls: [call] };
+  const entries = buildEntries([message], ctx);
+  assert.deepEqual(entries.map((entry) => entry.kind), ['date', 'voice-call', 'bot']);
+  assert.equal(entries[0].at, call.at);
+});
+
+test('a call follows the actual instant across ISO offsets', () => {
+  const message = { ...say('earlier', 1, new Date('2026-11-28T00:00:00Z')), startedAt: '2026-11-28T01:00:00+01:00' };
+  const call = { at: '2026-11-28T00:05:00Z', seconds: 15 };
+  const ctx = { bot, botsByThread: new Map([['a', bot]]), tasks: [], requests: {}, voiceCalls: [call] };
+  assert.deepEqual(buildEntries([message], ctx).filter((entry) => entry.kind !== 'date').map((entry) => entry.kind), ['bot', 'voice-call']);
+});
+
+test('the day divider and earlier events appear before the session markers for a message', () => {
+  const later = { ...say('fresh', 2, local(10, 28, 9, 0)), type: 'user_message', messageId: 'fresh', freshContext: true };
+  const earlier = say('earlier', 1, local(10, 27, 18, 0));
+  const call = { at: local(10, 28, 8, 0).toISOString(), seconds: 15 };
+  const ctx = {
+    bot, botsByThread: new Map([['a', bot]]), tasks: [], requests: {}, voiceCalls: [call],
+    modelSwitches: new Map([['fresh', 'New model']]),
+  };
+  assert.deepEqual(buildEntries([later, earlier], ctx).map((entry) => entry.kind), [
+    'date', 'bot', 'date', 'voice-call', 'model-switch', 'model-switch', 'user',
+  ]);
+});

@@ -8,7 +8,7 @@ import { sameTaskBot } from "../lib/threadFamily";
 import { Pill, Spinner } from "./ui";
 import { answerQuestion, answerSecret, assetUrl, dismissQuestion, openDialog, respondRequest, selectThread, useApp } from "../store";
 import { timeAgo } from "../lib/projects";
-import { clockTime, dayLabel, fullTime } from "../lib/messageTime";
+import { clockTime, dayLabel, fullDay, fullTime } from "../lib/messageTime";
 import { assetKey, assetSource } from "../lib/assetCopies";
 import type { Entry } from "../lib/transcript";
 import type { Bot } from "../lib/types";
@@ -21,17 +21,19 @@ import "./PageCard.css";
 export function DateSep({ at }: { at: string }) {
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) return null;
-  return <div className="py-3 text-center text-[12px] text-muted"><time dateTime={at} title={fullTime(date)}>{dayLabel(date)}</time></div>;
+  return <div className="py-3 text-center text-[12px] text-muted"><time dateTime={at} title={fullDay(date)}>{dayLabel(date)}</time></div>;
 }
 
 /** A bubble's time of day. Hover shows the full date; a tap toggles it, for touch screens. */
-export const MessageTime = memo(function MessageTime({ at, className }: { at: string; className?: string }) {
+export function MessageTime({ at, align = "start", className }: { at: string; align?: "start" | "end"; className?: string }) {
   const [full, setFull] = useState(false);
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) return null;
   const long = fullTime(date);
-  return <time dateTime={at} title={long} onClick={() => setFull(!full)} className={clsx("select-none text-[11px] leading-4 text-faint tabular-nums", className)}>{full ? long : clockTime(date)}</time>;
-});
+  return <button type="button" aria-label={long} aria-pressed={full} title={long} onClick={() => setFull((value) => !value)} className={clsx("max-w-full cursor-pointer select-none rounded-sm text-[11px] leading-4 text-muted pointer-coarse:min-h-6 tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", align === "end" ? "text-end" : "text-start", className)}>
+    <time dateTime={at}>{full ? long : clockTime(date)}</time>
+  </button>;
+}
 
 const EVENT_ICON = {
   routine: <Clock size={13} />,

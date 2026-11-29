@@ -227,3 +227,29 @@ test('explicit wheel input cancels pending restoration even during a layout chan
   await act(async () => { for (const observer of observers) observer.callback([]); });
   assert.equal(scroller().scrollTop, 500);
 });
+
+test('focusing the chat after changing time zone updates labels and their day groups together', async () => {
+  const previousZone = process.env.TZ;
+  const early = { ...message('early', 1), updatedAt: '2026-01-01T05:00:00Z' };
+  const late = { ...message('late', 2), updatedAt: '2026-01-01T09:00:00Z' };
+  const dayDividers = () => [...host.querySelectorAll('div > time')].map((time) => time.dateTime);
+  const earlyTime = () => host.querySelector('[data-chat-entry="early"] button > time');
+  const expected = () => new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }).format(new Date(early.updatedAt));
+  try {
+    process.env.TZ = 'Europe/Madrid';
+    await act(async () => useApp.setState({
+      threadData: { ...data, [alpha.mainThreadId]: { loaded: true, items: { early, late }, runs: {}, requests: {} } },
+    }));
+    await render();
+    assert.deepEqual(dayDividers(), [early.updatedAt]);
+    assert.equal(earlyTime().textContent, expected());
+
+    process.env.TZ = 'America/Los_Angeles';
+    await act(async () => window.dispatchEvent(new window.Event('focus')));
+    assert.deepEqual(dayDividers(), [early.updatedAt, late.updatedAt]);
+    assert.equal(earlyTime().textContent, expected());
+  } finally {
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  }
+});
