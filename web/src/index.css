@@ -373,9 +373,10 @@ button {
   position: absolute; z-index: 6; top: 92px; left: 50%; display: flex; height: 40px; align-items: center; gap: 6px; padding: 0 12px 0 16px; transform: translateX(-50%);
   border-radius: 999px; font-size: 16px; white-space: nowrap; color: #fff; background: color-mix(in srgb, var(--attention) 62%, #000);
 }
+.app-menu { max-width: calc(100vw - 16px); }
 .app-menu-item > span:first-child { flex: none; }
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
-  .app-menu { min-width: 248px; max-width: calc(100vw - 16px); padding: 8px; border-radius: 26px; border-color: var(--border-strong); }
+  .app-menu { min-width: min(248px, calc(100vw - 16px)); padding: 8px; border-radius: 26px; border-color: var(--border-strong); }
   .app-menu-item { height: 48px; gap: 14px; padding-inline: 12px; font-size: 17px; }
   .app-menu-item > span:first-child { width: 22px; }
   .app-menu-item svg { width: 20px; height: 20px; }
