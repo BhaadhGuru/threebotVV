@@ -92,6 +92,7 @@ beforeEach(async () => {
   runtime = await loaded;
   runtime.t3.stream = () => ({ cancel() {}, done: Promise.resolve(), live: () => false });
   runtime.t3.call = async (method, payload) => {
+    if (method === "assets.createUrl") return { relativeUrl: `/assets/${payload.resource.attachmentId}` };
     assert.equal(method, "attachments.createUploadUrl");
     return { attachmentId: `uploaded-${payload.name}`, relativeUrl: `/upload/${payload.name}` };
   };

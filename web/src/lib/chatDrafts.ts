@@ -2,6 +2,7 @@ import { answerQuestion, requestNotificationPermission, sendMessage, toast, uplo
 import { T3RpcError, uuid } from "./t3";
 import { parseReply, withReply } from "./reply";
 import { questionDraft } from "./questionDrafts";
+import { typedFile } from "./pendingAttachments";
 import { customQuestionAnswer, findRequest, requestQuestions, requestStatus } from "./runtimeRequests";
 import type { Bot } from "./types";
 
@@ -113,7 +114,7 @@ class ChatDraft {
 
   addFiles = async (files: FileList | File[]) => {
     this.retryMessageId = null;
-    const selected = Array.from(files).map((file) => ({ file, attachment: {
+    const selected = Array.from(files, typedFile).map((file) => ({ file, attachment: {
       type: file.type.startsWith("image/") ? "image" : "file",
       id: uuid(), name: file.name, mimeType: file.type, sizeBytes: file.size,
       previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,

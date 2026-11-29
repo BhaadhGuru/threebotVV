@@ -5,6 +5,12 @@ import { uuid } from "./t3";
 export type PendingAttachment = { state: "uploading" | "ready"; attachment: Attachment };
 export type ComposerAttachments = ReturnType<typeof usePendingAttachments>;
 
+/** Some clipboards (Windows among them) hand over a picture with no type; its name still says what it is. T3 takes these four. */
+export function typedFile(file: File): File {
+  const extension = file.type ? undefined : /\.(png|jpe?g|gif|webp)$/i.exec(file.name)?.[1].toLowerCase();
+  return extension ? new File([file], file.name, { type: `image/${extension === "jpg" ? "jpeg" : extension}`, lastModified: file.lastModified }) : file;
+}
+
 function release(attachment: Attachment) {
   if (attachment.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(attachment.previewUrl);
 }
@@ -44,7 +50,7 @@ export function usePendingAttachments(initial: Attachment[] = []) {
   const isPending = (id: string) => mounted.current && current.current.some((item) => item.attachment.id === id);
 
   const addFiles = async (files: FileList | File[]) => {
-    const selected = Array.from(files).map((file) => ({ file, attachment: {
+    const selected = Array.from(files, typedFile).map((file) => ({ file, attachment: {
       type: file.type.startsWith("image/") ? "image" as const : "file" as const,
       id: uuid(), name: file.name, mimeType: file.type || "application/octet-stream", sizeBytes: file.size,
       previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,

@@ -144,25 +144,40 @@ export function PendingAttachments({ items, onRemove }: {
   if (items.length === 0) return null;
   return (
     <div className="composer-pending flex flex-wrap gap-2 px-3 pt-3">
-      {items.map(({ attachment: a, state }) => (
-        <div key={a.id} className="chat-pending-attachment group relative">
-          {a.previewUrl ? (
-            <img src={a.previewUrl} alt={a.name} className={clsx("size-14 rounded-xl object-cover", state === "uploading" && "opacity-50")} />
-          ) : (
-            <div className="flex h-14 items-center gap-2 rounded-xl bg-card px-3 text-[12.5px]">
-              <FileText size={14} /> <span className="max-w-[140px] truncate">{a.name}</span>
-            </div>
-          )}
-          {state === "uploading" && (
-            <span className="absolute inset-0 grid place-items-center">
-              <Spinner />
-            </span>
-          )}
-          <button onClick={() => onRemove(a.id)} className="composer-remove-attachment absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-pill text-pill-fg" aria-label={`Remove ${a.name}`} title={`Remove ${a.name}`}>
-            <X size={11} />
-          </button>
+      {items.map(({ attachment: a, state }) => <PendingAttachment key={a.id} attachment={a} state={state} onRemove={onRemove} />)}
+    </div>
+  );
+}
+
+function PendingAttachment({ attachment: a, state, onRemove }: { attachment: Attachment; state: "uploading" | "ready"; onRemove: (id: string) => void }) {
+  // A draft restored after a reload or a room switch keeps only metadata: sign the uploaded picture again.
+  const restored = a.type === "image" && !a.previewUrl && state === "ready";
+  const [signed, setSigned] = useState<{ id: string; url: string } | null>(null);
+  useEffect(() => {
+    if (!restored) return;
+    let live = true;
+    assetUrl({ _tag: "attachment", attachmentId: a.id, disposition: "inline" }, a.environmentId)
+      .then((url) => { if (live && isAssetSource(url)) setSigned({ id: a.id, url }); }).catch(() => {});
+    return () => { live = false; };
+  }, [a.id, a.environmentId, restored]);
+  const preview = a.previewUrl ?? (signed?.id === a.id ? signed.url : undefined);
+  return (
+    <div className="chat-pending-attachment group relative">
+      {preview ? (
+        <img src={preview} alt={a.name} onError={() => setSigned(null)} className={clsx("size-14 rounded-xl object-cover", state === "uploading" && "opacity-50")} />
+      ) : (
+        <div className="flex h-14 items-center gap-2 rounded-xl bg-card px-3 text-[12.5px]">
+          <FileText size={14} /> <span className="max-w-[140px] truncate">{a.name}</span>
         </div>
-      ))}
+      )}
+      {state === "uploading" && (
+        <span className="absolute inset-0 grid place-items-center">
+          <Spinner />
+        </span>
+      )}
+      <button onClick={() => onRemove(a.id)} className="composer-remove-attachment absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-pill text-pill-fg" aria-label={`Remove ${a.name}`} title={`Remove ${a.name}`}>
+        <X size={11} />
+      </button>
     </div>
   );
 }
