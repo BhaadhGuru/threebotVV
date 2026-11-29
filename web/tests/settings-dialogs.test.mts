@@ -43,6 +43,7 @@ const bundle = await buildOnce({
       export { AvatarPlayer } from ${JSON.stringify(`${src}components/avatarPlayer.ts`)};
       export { AvatarDialog } from ${JSON.stringify(`${src}components/Details.tsx`)};
       export { Modal } from ${JSON.stringify(`${src}components/ui.tsx`)};
+      export { keepFullscreen } from ${JSON.stringify(`${src}lib/fullscreen.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};` : undefined,
     transform: (code, id) => isModule(id, `${src}components/Details.tsx`) ? { code: `${code}\nexport { AvatarDialog };`, map: null } : undefined }],
   ssr: { noExternal: true }, build: { ssr: "virtual:settings-tests", write: false },
@@ -52,7 +53,7 @@ assert.ok(entry);
 const testDir = await mkdtemp(join(tmpdir(), "bot-settings-tests-"));
 const testEntry = join(testDir, "components.mjs");
 await writeFile(testEntry, entry.code);
-const { parseVaultCsv, parseCsv, createElement: h, act, useState, createRoot, SettingsDialog, SkillsDialog, t3, AvatarPicker, NewBotDialog, RenameBotDialog, AvatarEditorDialog, AvatarDialog, Modal, useApp, createCharacter, AvatarPlayer, Sidebar } = await import(pathToFileURL(testEntry).href);
+const { parseVaultCsv, parseCsv, createElement: h, act, useState, createRoot, SettingsDialog, SkillsDialog, t3, AvatarPicker, NewBotDialog, RenameBotDialog, AvatarEditorDialog, AvatarDialog, Modal, useApp, createCharacter, AvatarPlayer, Sidebar, keepFullscreen } = await import(pathToFileURL(testEntry).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(testDir, { recursive: true }); });
 let root, host, requests, settings, handleRequest;
 beforeEach(() => {
@@ -157,6 +158,58 @@ test("Square corners is a per-device switch that zeroes every radius", async () 
     await click(labeled("Square corners"));
     assert.equal(document.documentElement.dataset.corners, undefined); assert.equal(localStorage.getItem("bot.corners"), null);
   } finally { localStorage.removeItem("bot.corners"); delete document.documentElement.dataset.corners; }
+});
+
+test("Full screen is a per-device switch that enters on a tap and leaves when switched off", async () => {
+  useApp.setState({ settingsPane: "appearance" }); await render();
+  assert.equal(labeled("Full screen"), null, "hidden without the Fullscreen API");
+
+  const doc = document.documentElement; let current = null; const calls = [];
+  const changed = () => document.dispatchEvent(new window.Event("fullscreenchange"));
+  Object.defineProperty(document, "fullscreenEnabled", { configurable: true, get: () => true });
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => current });
+  doc.requestFullscreen = async (options) => { calls.push(["enter", options]); current = doc; changed(); };
+  document.exitFullscreen = async () => { calls.push(["exit"]); current = null; changed(); };
+  // The tap listener checks in the next task, after the tap's own handlers and default action.
+  const tap = async (el) => { await click(el); await act(() => new Promise((resolve) => setTimeout(resolve))); };
+  const activation = (isActive) => Object.defineProperty(navigator, "userActivation", { configurable: true, get: () => ({ isActive }) });
+  const stop = keepFullscreen();
+  try {
+    await act(async () => root.unmount()); root = createRoot(host); await render();
+    const toggle = labeled("Full screen");
+    assert.equal(toggle.getAttribute("aria-checked"), "false");
+    await tap(toggle);
+    assert.equal(localStorage.getItem("bot.fullscreen"), "1");
+    assert.deepEqual(calls, [["enter", { navigationUI: "hide" }]]);
+
+    current = null; activation(true);
+    let usedInHandler = false; // a handler that uses the activation (input.click() for a file chooser, window.open)
+    const dark = button("Dark"); const use = () => { usedInHandler = true; activation(false); };
+    dark.addEventListener("click", use);
+    await tap(dark);
+    assert.ok(usedInHandler); assert.equal(calls.length, 1, "a tap that used its activation is left alone");
+    dark.removeEventListener("click", use); activation(true);
+    const synthetic = new window.MouseEvent("click", { bubbles: true }); Object.defineProperty(synthetic, "isTrusted", { value: false });
+    await act(async () => { dark.dispatchEvent(synthetic); await new Promise((resolve) => setTimeout(resolve)); });
+    assert.equal(calls.length, 1, "synthetic clicks (input.click()) don't enter");
+    dark.addEventListener("click", (event) => event.stopPropagation(), { once: true });
+    await tap(dark); // dropped after another app; the next tap comes back, even one the app stops propagating
+    assert.equal(calls.length, 2);
+
+    await tap(toggle); // switching off while in full screen leaves
+    assert.equal(localStorage.getItem("bot.fullscreen"), null);
+    assert.deepEqual(calls.slice(2).map(([kind]) => kind), ["exit"]);
+    await tap(toggle); current = null; // on again, then dropped
+    await tap(toggle); // switching off while dropped doesn't enter first
+    assert.equal(calls.length, 4);
+    current = doc; changed(); // an entry that lands after the switch went off leaves again
+    assert.deepEqual(calls.slice(4).map(([kind]) => kind), ["exit"]);
+    await tap(button("Dark"));
+    assert.equal(calls.length, 5, "no entry while off");
+  } finally {
+    stop(); localStorage.removeItem("bot.fullscreen");
+    for (const [target, key] of [[doc, "requestFullscreen"], [document, "exitFullscreen"], [document, "fullscreenEnabled"], [document, "fullscreenElement"], [navigator, "userActivation"]] as const) Reflect.deleteProperty(target, key);
+  }
 });
 
 test("failed save shows status and retains the permission rule draft", async () => {
