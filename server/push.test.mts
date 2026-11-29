@@ -583,7 +583,7 @@ test("an opted-in own-thread routine notifies finished, failed and waiting with 
   notifier.stop();
 });
 
-test("a new-thread routine needs T3's scheduledTaskId evidence and never fires for a subagent", async () => {
+test("a new-thread routine needs T3's scheduledTaskId evidence and never fires for a subagent or workflow step", async () => {
   let next: PushPreview | null = { role: "assistant", text: "Fresh report", at: "2026-11-10T09:59:30.000Z", routine: { taskId: "task-new", runId: "run-7" } };
   const { notifier, finish } = await routineNotifier({
     tasks: routineTasks,
@@ -598,6 +598,8 @@ test("a new-thread routine needs T3's scheduledTaskId evidence and never fires f
   // A subagent carries no routine message; the preview's old evidence must not label it either.
   next = { role: "assistant", text: "Subagent reply", at: "2026-11-10T09:59:30.000Z", routine: { taskId: "task-new", runId: "run-8" } };
   assert.equal(await finish("child", "completed", { lineage: { rootThreadId: "own", parentThreadId: "own", relationshipToParent: "subagent" } }), undefined);
+  // A T3 workflow step names no parent, but it lives inside its run, never as the routine's result.
+  assert.equal(await finish("step", "completed", { lineage: { rootThreadId: "step", parentThreadId: null, relationshipToParent: null, workflowStep: true } }), undefined);
   notifier.stop();
 });
 

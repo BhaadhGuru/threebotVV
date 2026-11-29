@@ -4,6 +4,7 @@ import { isProjectEnrichment } from "../lib/threadFamily";
 import { environmentT3, threadKey, threadTarget } from "../lib/t3";
 import type { Machine, Subagent, ThreadShell } from "../lib/types";
 import { recentWork, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
+import { isWorkflowStep, listedThreads } from "../lib/workflowSteps";
 import { loadThreadFamily, useApp, watchThread } from "../store";
 import { scopedShell } from "../store/threadsSlice";
 import { useLinkedWorkRequests } from "./useLinkedWorkRequests";
@@ -31,7 +32,7 @@ function useRemoteWorkShells(environmentIds: string) {
         void client.call<{ threads: ThreadShell[] }>("orchestration.getArchivedShellSnapshot", {}).then(({ threads }) => {
           if (disposed || generation !== archiveGeneration) return;
           setShells((prev) => ({
-            ...Object.fromEntries(threads.filter((thread) => !prev[key(thread.id)] || prev[key(thread.id)].archivedAt).map((thread) => [key(thread.id), scope(thread)])),
+            ...Object.fromEntries(listedThreads(threads).filter((thread) => !prev[key(thread.id)] || prev[key(thread.id)].archivedAt).map((thread) => [key(thread.id), scope(thread)])),
             ...Object.fromEntries(Object.entries(prev).filter(([, thread]) => thread.environmentId !== environmentId || !thread.archivedAt)),
           }));
         }).catch(() => {});
@@ -41,10 +42,11 @@ function useRemoteWorkShells(environmentIds: string) {
           if (isProjectEnrichment(event)) return;
           setShells((prev) => ({
             ...Object.fromEntries(Object.entries(prev).filter(([, thread]) => thread.environmentId !== environmentId || thread.archivedAt)),
-            ...Object.fromEntries([...(event.snapshot.archivedThreads ?? []), ...event.snapshot.threads].map((thread) => [key(thread.id), scope(thread)])),
+            ...Object.fromEntries(listedThreads([...(event.snapshot.archivedThreads ?? []), ...event.snapshot.threads]).map((thread) => [key(thread.id), scope(thread)])),
           }));
           readArchive();
         } else if (event.kind === "thread.updated") {
+          if (isWorkflowStep(event.thread)) return;
           setShells((prev) => ({ ...prev, [key(event.thread.id)]: scope(event.thread) }));
         } else if (event.kind === "thread.removed") {
           setShells((prev) => {

@@ -117,7 +117,7 @@ export type ThreadShell = {
   pendingRuntimeRequest: { id: string; kind: string; blocking: boolean } | null;
   latestVisibleMessage: { id: string; role: string; text: string; updatedAt: string } | null;
   latestUserMessageAt: string | null;
-  lineage: { parentThreadId: string | null; relationshipToParent: string | null; rootThreadId: string; sideChat?: boolean };
+  lineage: { parentThreadId: string | null; relationshipToParent: string | null; rootThreadId: string; sideChat?: boolean; workflowStep?: boolean };
   delegatedFrom?: { environmentId: string; threadId: string };
   /** Set when the thread works in its own git worktree instead of the project's folder. */
   worktreePath?: string | null;
