@@ -181,15 +181,21 @@ test("Full screen is a per-device switch that enters on a tap and leaves when sw
 
     current = null; await click(button("Dark")); // dropped after another app; the next tap comes back
     assert.equal(calls.length, 2);
-    current = null; await click(toggle); // the switch's own tap enters first, then it leaves
+    current = null; Object.defineProperty(navigator, "userActivation", { configurable: true, get: () => ({ isActive: false }) });
+    await click(button("Dark")); // that tap already used its activation (a file picker, a popup), so it's left alone
+    assert.equal(calls.length, 2);
+    Reflect.deleteProperty(navigator, "userActivation");
+    await click(toggle); // switching off while dropped doesn't enter first
     assert.equal(localStorage.getItem("bot.fullscreen"), null);
-    assert.deepEqual(calls.slice(2).map(([kind]) => kind), ["enter", "exit"]);
+    assert.equal(calls.length, 2);
+    current = doc; changed(); // an entry that lands after the switch went off leaves again
+    assert.deepEqual(calls.slice(2).map(([kind]) => kind), ["exit"]);
     assert.equal(current, null);
     await click(button("Dark"));
-    assert.equal(calls.length, 4, "no entry while off");
+    assert.equal(calls.length, 3, "no entry while off");
   } finally {
     stop(); localStorage.removeItem("bot.fullscreen");
-    for (const [target, key] of [[doc, "requestFullscreen"], [document, "exitFullscreen"], [document, "fullscreenEnabled"], [document, "fullscreenElement"]] as const) Reflect.deleteProperty(target, key);
+    for (const [target, key] of [[doc, "requestFullscreen"], [document, "exitFullscreen"], [document, "fullscreenEnabled"], [document, "fullscreenElement"], [navigator, "userActivation"]] as const) Reflect.deleteProperty(target, key);
   }
 });
 

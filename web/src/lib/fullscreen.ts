@@ -8,9 +8,11 @@ export function fullscreenWanted(): boolean {
   try { return localStorage.getItem(KEY) === "1"; } catch { return false; }
 }
 
+let entering = false;
 function enter() {
-  if (document.fullscreenElement || !fullscreenSupported()) return;
-  document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch(() => {});
+  if (entering || document.fullscreenElement || !fullscreenSupported()) return;
+  entering = true;
+  document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch(() => {}).finally(() => { entering = false; });
 }
 
 /** Call from a click so the browser allows entering. */
@@ -22,10 +24,12 @@ export function setFullscreen(on: boolean) {
 
 /** Enters on the first tap after launch, and again after the browser drops it (another app, Back, Esc). */
 export function keepFullscreen() {
-  const onTap = () => { if (fullscreenWanted()) enter(); };
-  // The tap that switches it off also enters first, so leave once it lands.
+  // Entering uses up the tap's user activation. Listen after the app's own handlers, and skip a tap
+  // that already used it (a file picker, a sign-in popup, a copy), so that action still works.
+  const onTap = () => { if (fullscreenWanted() && navigator.userActivation?.isActive !== false) enter(); };
+  // If entering lands after the switch went off, leave again.
   const onChange = () => { if (document.fullscreenElement === document.documentElement && !fullscreenWanted()) document.exitFullscreen().catch(() => {}); };
-  document.addEventListener("click", onTap, true);
+  window.addEventListener("click", onTap);
   document.addEventListener("fullscreenchange", onChange);
-  return () => { document.removeEventListener("click", onTap, true); document.removeEventListener("fullscreenchange", onChange); };
+  return () => { window.removeEventListener("click", onTap); document.removeEventListener("fullscreenchange", onChange); };
 }
