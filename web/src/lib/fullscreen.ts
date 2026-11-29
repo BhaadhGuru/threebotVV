@@ -24,12 +24,17 @@ export function setFullscreen(on: boolean) {
 
 /** Enters on the first tap after launch, and again after the browser drops it (another app, Back, Esc). */
 export function keepFullscreen() {
-  // Entering uses up the tap's user activation. Listen after the app's own handlers, and skip a tap
-  // that already used it (a file picker, a sign-in popup, a copy), so that action still works.
-  const onTap = () => { if (fullscreenWanted() && navigator.userActivation?.isActive !== false) enter(); };
+  // Entering uses up the tap's user activation. Check in the next task, after the tap's own handlers and
+  // default action (a file chooser, a new tab, a popup, a copy), and skip a tap that already used it.
+  // Capture sees taps the app stops from propagating; synthetic clicks (input.click()) are the app's own.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onTap = (event: MouseEvent) => {
+    if (event.isTrusted === false || timer !== undefined || !fullscreenWanted()) return;
+    timer = setTimeout(() => { timer = undefined; if (fullscreenWanted() && navigator.userActivation?.isActive !== false) enter(); });
+  };
   // If entering lands after the switch went off, leave again.
   const onChange = () => { if (document.fullscreenElement === document.documentElement && !fullscreenWanted()) document.exitFullscreen().catch(() => {}); };
-  window.addEventListener("click", onTap);
+  window.addEventListener("click", onTap, true);
   document.addEventListener("fullscreenchange", onChange);
-  return () => { window.removeEventListener("click", onTap); document.removeEventListener("fullscreenchange", onChange); };
+  return () => { clearTimeout(timer); window.removeEventListener("click", onTap, true); document.removeEventListener("fullscreenchange", onChange); };
 }

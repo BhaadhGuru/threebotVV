@@ -170,29 +170,42 @@ test("Full screen is a per-device switch that enters on a tap and leaves when sw
   Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => current });
   doc.requestFullscreen = async (options) => { calls.push(["enter", options]); current = doc; changed(); };
   document.exitFullscreen = async () => { calls.push(["exit"]); current = null; changed(); };
+  // The tap listener checks in the next task, after the tap's own handlers and default action.
+  const tap = async (el) => { await click(el); await act(() => new Promise((resolve) => setTimeout(resolve))); };
+  const activation = (isActive) => Object.defineProperty(navigator, "userActivation", { configurable: true, get: () => ({ isActive }) });
   const stop = keepFullscreen();
   try {
     await act(async () => root.unmount()); root = createRoot(host); await render();
     const toggle = labeled("Full screen");
     assert.equal(toggle.getAttribute("aria-checked"), "false");
-    await click(toggle);
+    await tap(toggle);
     assert.equal(localStorage.getItem("bot.fullscreen"), "1");
     assert.deepEqual(calls, [["enter", { navigationUI: "hide" }]]);
 
-    current = null; await click(button("Dark")); // dropped after another app; the next tap comes back
+    current = null; activation(true);
+    let usedInHandler = false; // a handler that uses the activation (input.click() for a file chooser, window.open)
+    const dark = button("Dark"); const use = () => { usedInHandler = true; activation(false); };
+    dark.addEventListener("click", use);
+    await tap(dark);
+    assert.ok(usedInHandler); assert.equal(calls.length, 1, "a tap that used its activation is left alone");
+    dark.removeEventListener("click", use); activation(true);
+    const synthetic = new window.MouseEvent("click", { bubbles: true }); Object.defineProperty(synthetic, "isTrusted", { value: false });
+    await act(async () => { dark.dispatchEvent(synthetic); await new Promise((resolve) => setTimeout(resolve)); });
+    assert.equal(calls.length, 1, "synthetic clicks (input.click()) don't enter");
+    dark.addEventListener("click", (event) => event.stopPropagation(), { once: true });
+    await tap(dark); // dropped after another app; the next tap comes back, even one the app stops propagating
     assert.equal(calls.length, 2);
-    current = null; Object.defineProperty(navigator, "userActivation", { configurable: true, get: () => ({ isActive: false }) });
-    await click(button("Dark")); // that tap already used its activation (a file picker, a popup), so it's left alone
-    assert.equal(calls.length, 2);
-    Reflect.deleteProperty(navigator, "userActivation");
-    await click(toggle); // switching off while dropped doesn't enter first
+
+    await tap(toggle); // switching off while in full screen leaves
     assert.equal(localStorage.getItem("bot.fullscreen"), null);
-    assert.equal(calls.length, 2);
-    current = doc; changed(); // an entry that lands after the switch went off leaves again
     assert.deepEqual(calls.slice(2).map(([kind]) => kind), ["exit"]);
-    assert.equal(current, null);
-    await click(button("Dark"));
-    assert.equal(calls.length, 3, "no entry while off");
+    await tap(toggle); current = null; // on again, then dropped
+    await tap(toggle); // switching off while dropped doesn't enter first
+    assert.equal(calls.length, 4);
+    current = doc; changed(); // an entry that lands after the switch went off leaves again
+    assert.deepEqual(calls.slice(4).map(([kind]) => kind), ["exit"]);
+    await tap(button("Dark"));
+    assert.equal(calls.length, 5, "no entry while off");
   } finally {
     stop(); localStorage.removeItem("bot.fullscreen");
     for (const [target, key] of [[doc, "requestFullscreen"], [document, "exitFullscreen"], [document, "fullscreenEnabled"], [document, "fullscreenElement"], [navigator, "userActivation"]] as const) Reflect.deleteProperty(target, key);
