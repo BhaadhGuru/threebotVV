@@ -544,7 +544,7 @@ test("secret show/hide toggle reveals only its own field and resets when the car
   const value = fieldsSecret(); await render("secret", value);
   await click(labelled("Show Password"));
   assert.equal(field("Password").type, "text"); assert.equal(field("Recovery code").type, "password");
-  assert.equal(labelled("Hide Password").getAttribute("aria-pressed"), "true");
+  assert.ok(labelled("Hide Password"), "the label says what a click does");
   await click(labelled("Hide Password")); assert.equal(field("Password").type, "password");
   await click(labelled("Show Password"));
   const inputs = [...document.querySelectorAll("input")]; const sensitive = globalThis.crypto.randomUUID();

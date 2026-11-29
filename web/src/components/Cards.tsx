@@ -369,7 +369,7 @@ function SecretRequestCard({ entry, threadId }: SecretProps) {
         <input ref={attachPrivateInput(input.key)} type={visible ? "text" : "password"} autoComplete="off" spellCheck={false} disabled={response.disabled}
           onChange={(e) => { const has = multiple ? e.target.value.trim().length > 0 : e.target.value.length > 0; setFilled((set) => toggle(set, input.key, has)); }}
           placeholder={input.placeholder} aria-label={input.label} className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-faint" />
-        {input.secret && <button type="button" disabled={response.disabled} onClick={() => setShown((set) => toggle(set, input.key, !visible))} aria-label={`${visible ? "Hide" : "Show"} ${input.label}`} aria-pressed={visible} className="-m-1.5 shrink-0 p-1.5 text-muted hover:text-fg disabled:opacity-40">
+        {input.secret && <button type="button" disabled={response.disabled} onClick={() => setShown((set) => toggle(set, input.key, !visible))} aria-label={`${visible ? "Hide" : "Show"} ${input.label}`} className="-m-1.5 shrink-0 p-1.5 text-muted hover:text-fg disabled:opacity-40">
           {visible ? <EyeOff size={14} /> : <Eye size={14} />}
         </button>}
       </div>
