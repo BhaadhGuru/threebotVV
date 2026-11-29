@@ -152,11 +152,17 @@ export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () 
   const [submenu, setSubmenu] = useState<{ label: string; items: MenuItem[] } | null>(null);
   const [placement, setPlacement] = useState({ left: x, top: y });
   const shown = submenu?.items ?? items;
-  // The rendered height depends on the device's row size and the open submenu.
   useLayoutEffect(() => {
-    // offset sizes, not the bounding box: the pop-in animation starts scaled down.
     const box = ref.current;
-    if (box) setPlacement({ left: Math.max(8, Math.min(x, window.innerWidth - box.offsetWidth - 8)), top: Math.max(8, Math.min(y, window.innerHeight - box.offsetHeight - 8)) });
+    if (!box) return;
+    // Measure the layout box before the pop-in transform.
+    const place = () => setPlacement({
+      left: Math.max(8, Math.min(x, window.innerWidth - box.offsetWidth - 8)),
+      top: Math.max(8, Math.min(y, window.innerHeight - box.offsetHeight - 8)),
+    });
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
   }, [x, y, shown]);
   useEffect(() => {
     const close = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && onClose();
