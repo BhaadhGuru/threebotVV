@@ -1,5 +1,4 @@
-import type { RoomSummary } from "./rooms";
-import type { Bot } from "./types";
+type Sectioned = { section?: string | null };
 
 /**
  * All section names the user can pick from: saved sections in their configured
@@ -8,8 +7,8 @@ import type { Bot } from "./types";
  */
 export function availableSections(
   saved: readonly string[] | null | undefined,
-  bots?: Record<string, Pick<Bot, "section">>,
-  rooms?: Record<string, Pick<RoomSummary, "section">>,
+  bots?: Record<string, Sectioned>,
+  rooms?: Record<string, Sectioned>,
 ): string[] {
   const names: string[] = [];
   const add = (value: string | null | undefined) => {
