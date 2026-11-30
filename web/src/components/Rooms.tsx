@@ -7,6 +7,7 @@ import { createRoom, loadRooms, openDialog, removeRoom, saveRoom, saveSettings, 
 import { DEFAULT_ROOM_SETTINGS, fetchRoom, type RoomSettings, type RoomSummary, type RoomView } from "../lib/rooms";
 import { ModelPicker } from "./ModelPicker";
 import { copyText } from "../lib/t3";
+import { availableSections } from "../lib/sections";
 
 const COLLAPSED_KEY = "threebot.rooms.collapsed";
 
@@ -27,7 +28,8 @@ function useRoomMenu() {
 
   const openRoomMenu = (point: MenuPoint, room: RoomSummary) => {
     point.preventDefault();
-    const sections = settings?.sections ?? [];
+    const { bots, rooms } = useApp.getState();
+    const sections = availableSections(settings?.sections, bots, rooms);
     const fail = (error: unknown) => toast(error instanceof Error ? error.message : "Couldn't update the room");
     const move = (section: string | null) => { void saveRoom(room.id, { section }).catch(fail); };
     setMenu({ x: point.clientX, y: point.clientY, items: [
@@ -293,6 +295,7 @@ function RoomForm({ initial, onClose }: { initial: RoomView | null; onClose: () 
   const [sectionChoice, setSectionChoice] = useState(initial?.section ?? "");
   const [newSection, setNewSection] = useState("");
   const appSettings = useApp((s) => s.settings);
+  const rooms = useApp((s) => s.rooms);
   // A member whose Bot was deleted (or can't join) leaves the room when it is saved.
   const [members, setMembers] = useState<string[]>(initial?.members.map((member) => member.slug).filter((slug) => bots[slug] && !bots[slug].adopted) ?? []);
   const [settings, setSettings] = useState<RoomSettings>({ ...DEFAULT_ROOM_SETTINGS, ...(initial?.settings ?? {}), lead: initial?.settings?.lead ?? initial?.members[0]?.slug ?? "" });
@@ -371,12 +374,12 @@ function RoomForm({ initial, onClose }: { initial: RoomView | null; onClose: () 
 
   // The name the "when you mention nobody" summary uses; it follows the members you tick.
   const leadName = candidates.find((candidate) => candidate.slug === settings.lead)?.name ?? "the lead";
-  // Sections come from the app settings (a Bot can create one from the sidebar) plus this room's.
+  // Sections come from the app settings plus any section already used by Bots or Rooms.
   const sectionOptions = useMemo(() => {
-    const names = [...(appSettings?.sections ?? [])];
+    const names = availableSections(appSettings?.sections, bots, rooms);
     if (initial?.section && !names.includes(initial.section)) names.push(initial.section);
     return names;
-  }, [appSettings?.sections, initial?.section]);
+  }, [appSettings?.sections, bots, rooms, initial?.section]);
   // Pinning a model needs a starting point: the first provider T3 reports, or inherit when none is ready.
   const firstModel = (): RoomSettings["model"] => {
     const provider = providers[0];

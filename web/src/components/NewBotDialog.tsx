@@ -10,6 +10,7 @@ import type { Bot } from "../lib/types";
 import { useAvatarDrawing } from "./useAvatarDrawing";
 import { composeBotInstructions, BOT_INSTRUCTIONS_MAX } from "../lib/botInstructions";
 import { BOT_TEMPLATES, parseBotBundle, type BotTemplate } from "../lib/botTemplates";
+import { availableSections } from "../lib/sections";
 
 export { AvatarPicker } from "./AvatarEditor";
 
@@ -17,7 +18,9 @@ const SECTION_PREFIX = "section:";
 
 export function NewBotDialog() {
   const bots = useApp((s) => s.bots);
-  const sections = useApp((s) => s.settings?.sections);
+  const rooms = useApp((s) => s.rooms);
+  const savedSections = useApp((s) => s.settings?.sections);
+  const sections = useMemo(() => availableSections(savedSections, bots, rooms), [savedSections, bots, rooms]);
   const first = Object.keys(bots).length === 0;
   const [name, setName] = useState(first ? "Threebot" : "");
   const [sectionChoice, setSectionChoice] = useState("");
