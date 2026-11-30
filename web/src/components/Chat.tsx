@@ -50,6 +50,7 @@ import { PlanMessage, PlanItemMessage } from "./PlanMessage";
 import { GoalCard } from "./GoalCard";
 import { TaskChanges } from "./TaskChanges";
 import { ChildApprovals, ForceStop } from "./RunControls";
+import { BotThreadsCard } from "./BotThreads";
 import { MentionMenu } from "./MentionMenu";
 import { UserMessageText } from "./UserMessageText";
 import { activeMentionQuery, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
@@ -269,6 +270,7 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
               <span className="shimmer-text">{phrase}</span>
             </div>
           )}
+          {threadId === bot.mainThreadId && !embedded && <BotThreadsCard bot={bot} />}
         </div>
         </WorkspaceFileContext>
       </div>
