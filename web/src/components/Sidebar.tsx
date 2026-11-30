@@ -12,6 +12,7 @@ import { copyText } from "../lib/t3";
 import { api, signOutTarget } from "../lib/api";
 import { RoomsCompact, RoomsSection } from "./Rooms";
 import { botRole, comparePinnedBots, isPinnedBot } from "../lib/botRoles";
+import { availableSections } from "../lib/sections";
 import type { Bot, ThreadShell } from "../lib/types";
 
 function preview(bot: Bot, status: BotStatus) {
@@ -133,7 +134,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
 
   const openMenu = (e: MenuPoint, bot: Bot) => {
     e.preventDefault();
-    const sections = settings?.sections ?? [];
+    const sections = availableSections(settings?.sections, bots, useApp.getState().rooms);
     const thread = mainThread(bot);
     const report = (operation: Promise<unknown>) => operation.catch((error: unknown) => toast(error instanceof Error ? error.message : "Couldn't update the Bot"));
     const organizationItems: MenuItem[] = bot.primary ? [] : [

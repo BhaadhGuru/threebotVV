@@ -2,6 +2,7 @@ import { isCustomColor } from "../../../shared/avatar-color.mts";
 import { api } from "../lib/api";
 import { DRAWING_OPTIONS, drawingModel, drawingPrompt, drawingResult, drawingTitle, fixPrompt, type DrawingOption } from "../lib/avatarDrawing";
 import { rememberColor } from "../lib/recentColors";
+import { availableSections } from "../lib/sections";
 import { loadRoutineAlerts, loadRoutineRuns, saveRoutineAlerts, type RoutineRecord, type RoutineRunRef } from "../lib/routineAlerts";
 import { t3, threadClient, threadTarget, uuid, type StreamHandle } from "../lib/t3";
 import type { Bot, ModelSelection, ProjectShell, Run, Settings, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
@@ -419,10 +420,14 @@ export function saveSettings(patch: Partial<Settings>) {
 export function ensureBotSection(name: string) {
   return queueSettingsSave(async () => {
     const section = name.trim();
-    const sections = get().settings?.sections ?? [];
-    const existing = sections.find((entry) => entry.toLowerCase() === section.toLowerCase());
-    if (existing) return existing;
-    await persistSettings({ sections: [...sections, section] });
+    const saved = get().settings?.sections ?? [];
+    const known = availableSections(saved, get().bots, get().rooms);
+    const existing = known.find((entry) => entry.toLowerCase() === section.toLowerCase());
+    if (existing) {
+      if (!saved.includes(existing)) await persistSettings({ sections: [...saved, existing] });
+      return existing;
+    }
+    await persistSettings({ sections: [...saved, section] });
     return section;
   });
 }
