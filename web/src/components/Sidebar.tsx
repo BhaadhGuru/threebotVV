@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ButtonHTMLAttri
 import clsx from "clsx";
 import { Archive, ArrowLeftRight, Bot as BotIcon, BriefcaseBusiness, FolderKanban, CircleCheck, ArrowUp, ArrowDown, RotateCcw, Check, ChevronDown, ChevronRight, ChevronUp, CloudDownload, Copy, Ellipsis, EyeOff, Eye, Folder, FolderInput, FolderPlus, Gauge, Grid2x2Plus, LayoutGrid, ListChecks, LogOut, MailOpen, PanelLeftClose, PanelLeftOpen, Paperclip, Pencil, Pin, PinOff, Plus, Search, Send, Settings as SettingsIcon, Smartphone, Star, Trash2, Users, WandSparkles, Map as MapIcon } from "lucide-react";
 import { useWorkRows } from "./useWorkOverview";
+import { ProfileSwitcher } from "./ProfileSwitcher";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { Menu, Modal, Pill, RoundButton, type MenuItem } from "./ui";
 import { useUsagePeak } from "./UsagePanel";
@@ -218,6 +219,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
       <RoundButton ref={sidebarToggleRef} className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" onClick={() => setSidebarCompact(false)} title="Expand sidebar (⌘B)" aria-label="Expand sidebar" aria-keyshortcuts="Meta+B"><PanelLeftOpen size={16} /></RoundButton>
     </div>
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-4">
+      <div className="flex justify-center"><ProfileSwitcher /></div>
       <WorkRow compact current={page === "work"} />
       {[pinned, ...groups.map((g) => g.bots)].filter((group) => group.length).map((group, index) => <div key={index} className="flex flex-col items-center gap-2 border-b border-line py-3 last:border-0">{group.map((bot) => {
         const status = botStatus(bot);
@@ -234,6 +236,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
   return (
     <aside aria-description="Toggle compact sidebar" aria-keyshortcuts="Meta+B" className={clsx("bot-sidebar flex h-full shrink-0 flex-col bg-sidebar", wide ? "mobile-home w-full" : "")} style={wide ? undefined : { width }}>
       <div className="sidebar-header flex h-[52px] shrink-0 items-center justify-end gap-2 px-3">
+        <ProfileSwitcher />
         <RoundButton onClick={() => openDialog("search")} title="Search (⌘K)" aria-label="Search">
           <Search size={wide ? 19 : 15} />
         </RoundButton>

@@ -58,7 +58,7 @@ To use it on your phone, open **Settings → Remote access**:
 
 **Settings → Usage stats** can share anonymous usage stats (versions, Bot and routine counts in ranges, and token counts per model). They are off unless you turn them on, and Settings shows the exact data before it's sent. [PRIVACY.md](PRIVACY.md) lists every field.
 
-Threebot listens on `127.0.0.1` by default, with no sign-in. [docs/self-hosting.md](docs/self-hosting.md) covers the other ways to expose it.
+Threebot listens on `127.0.0.1` by default, with no sign-in. [The self-hosting guide](docs/self-hosting.md) covers remote access and [separate user profiles](docs/self-hosting.md#user-profiles).
 
 ### From source
 

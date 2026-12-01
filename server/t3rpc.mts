@@ -17,22 +17,26 @@ export class T3Client {
   declare baseUrl: string;
   declare token: string;
   declare clientLabel: string;
+  declare beforeRequest?: () => Promise<unknown>;
   declare nextId: number;
   declare pending: Map<string, Pending>;
   declare ws: WebSocket;
   declare pingTimer: ReturnType<typeof setInterval>;
 
-  constructor({ baseUrl, token, clientLabel = "bot" }: { baseUrl: string; token: string; clientLabel?: string }) {
+  constructor({ baseUrl, token, clientLabel = "bot", beforeRequest }: { baseUrl: string; token: string; clientLabel?: string; beforeRequest?: () => Promise<unknown> }) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.token = token;
     this.clientLabel = clientLabel;
+    this.beforeRequest = beforeRequest;
     this.nextId = 1;
     this.pending = new Map(); // requestId -> { resolve, reject, onChunk }
   }
 
   async http(path: string, init: RequestInit = {}): Promise<RpcValue> {
+    if (this.beforeRequest) await this.beforeRequest();
     const res = await fetch(this.baseUrl + path, {
       ...init,
+      ...(this.beforeRequest ? { redirect: "error" } : {}),
       headers: { authorization: `Bearer ${this.token}`, ...(init.headers ?? {}) },
     });
     const text = await res.text();
@@ -46,6 +50,7 @@ export class T3Client {
     // Browsers cannot set Authorization on a WebSocket, so T3 mints a short-lived ticket.
     // (With the `ws` package you could instead send `Authorization: Bearer ...` on the upgrade.)
     const { ticket } = await this.http("/api/auth/websocket-ticket/rpc", { method: "POST" });
+    if (this.beforeRequest) await this.beforeRequest();
     const url = new URL(this.baseUrl.replace(/^http/, "ws") + "/ws");
     url.searchParams.set("orchestrationProtocol", "2"); // required, else HTTP 426
     url.searchParams.set("wsTicket", ticket);

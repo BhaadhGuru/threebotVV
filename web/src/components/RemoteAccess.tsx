@@ -55,6 +55,19 @@ export function RemoteAccessPane() {
   };
 
   if (!state) return <>{error ? <p role="alert" className="text-[13px] text-danger">{error}</p> : <div role="status" className="grid h-24 place-items-center"><Spinner /></div>}</>;
+  const passwordRow = (
+    <Row title="Password" desc={state.password.fromEnv ? "Set by BOT_PASSWORD in .env." : state.password.set ? "Set. Changing it signs out every other device." : state.localOnly ? "Require a password to open this profile." : "Anyone with a public link sees the sign-in page first, so set a password before turning one on."}>
+      {!state.password.fromEnv && <form className="flex max-w-full flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); const value = password; setPassword(""); void act("password", () => api.setPassword(value)); }}>
+        <input type="password" autoComplete="new-password" aria-label={state.password.set ? "New password" : "Password"} placeholder={state.password.set ? "New password" : "Password"} minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} className="settings-input w-40" />
+        <Pill type="submit" variant="soft" disabled={busy !== null || password.length < 8}>{busy === "password" ? "Saving…" : "Save"}</Pill>
+      </form>}
+    </Row>
+  );
+  if (state.localOnly) return <>
+    <p className="mb-5 text-[13px] leading-5 text-muted">This profile is available on this device. Remote access is configured in the Personal profile.</p>
+    {error && <p role="alert" className="mb-4 text-[13px] text-danger">{error}</p>}
+    <Group title="Local sign-in">{passwordRow}</Group>
+  </>;
   const ts = state.tailscale, tunnel = state.tunnel;
 
   let tsDesc: React.ReactNode, tsAction: React.ReactNode = null;
@@ -88,12 +101,7 @@ export function RemoteAccessPane() {
       {state.cloudflareAccess?.url && <ScanLink url={state.cloudflareAccess.url} />}
     </Group>
     <Group title="Public link · Cloudflare">
-      <Row title="Password" desc={state.password.fromEnv ? "Set by BOT_PASSWORD in .env." : state.password.set ? "Set. Changing it signs out every other device." : "Anyone with a public link sees the sign-in page first, so set a password before turning one on."}>
-        {!state.password.fromEnv && <form className="flex max-w-full flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); const value = password; setPassword(""); void act("password", () => api.setPassword(value)); }}>
-          <input type="password" autoComplete="new-password" aria-label={state.password.set ? "New password" : "Password"} placeholder={state.password.set ? "New password" : "Password"} minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} className="settings-input w-40" />
-          <Pill type="submit" variant="soft" disabled={busy !== null || password.length < 8}>{busy === "password" ? "Saving…" : "Save"}</Pill>
-        </form>}
-      </Row>
+      {passwordRow}
       <Row title="Cloudflare link" desc={(tunnel.url ? undefined : tunnel.error ?? "A trycloudflare.com link with no account needed. It changes each time Threebot restarts.")}>
         {tunnel.enabled
           ? <Pill variant="soft" disabled={busy !== null} onClick={() => void act("tunnel", () => api.tunnel(false))}>{busy === "tunnel" ? "Turning off…" : "Turn off"}</Pill>

@@ -100,14 +100,16 @@ export type FixtureLink = {
 };
 export const FIXTURE_PAIRING_CODE = 'FIXTURE-PAIR-ONLY';
 
-export async function startFakeT3(root: string, port = 0, { scenario = 'basic', executor, environmentId = 'fixture-only', links }: {
+export async function startFakeT3(root: string, port = 0, { scenario = 'basic', executor, environmentId = 'fixture-only', links, observeRequest, projectRoots }: {
   scenario?: string; executor?: { app: string; connection: string }; environmentId?: string; links?: FixtureLink[];
+  observeRequest?: (request: { path: string; credentialed: boolean }) => void;
+  projectRoots?: Record<string, string>;
 } = {}) {
   validateScenario(scenario);
   const samples = samplesFor(scenario);
   const landing = scenario === 'landing' ? landingData() : null;
   const projects = samples.map((bot): FixtureProject => ({ id: `project-${bot.slug}`, title: bot.name,
-    workspaceRoot: landing ? `/Users/sam/Threebot/${bot.slug}` : path.join(root, 'bots', bot.slug), defaultModelSelection: MODEL, createdAt: STAMP, updatedAt: STAMP }));
+    workspaceRoot: projectRoots?.[bot.slug] ?? (landing ? `/Users/sam/Threebot/${bot.slug}` : path.join(root, 'bots', bot.slug)), defaultModelSelection: MODEL, createdAt: STAMP, updatedAt: STAMP }));
   const makeThread = (slug: string, child = false): FixtureThread => ({ id: `thread-${slug}${child ? '-child' : ''}`,
     projectId: `project-${slug}`, title: child ? (landing?.child.title ?? 'Sample child review') : samples.find((bot) => bot.slug === slug)!.name,
     status: 'idle', activeRunId: null, latestRunId: null, modelSelection: MODEL, runtimeMode: 'auto',
@@ -307,6 +309,10 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url!, 'http://127.0.0.1');
+      observeRequest?.({ path: url.pathname, credentialed: Boolean(req.headers.authorization) });
+      if (url.pathname === '/api/auth/session' && req.method === 'GET') {
+        return json(res, 200, { authenticated: req.headers.authorization === 'Bearer fixture-only' || req.headers.authorization === 'Bearer fixture-renewed' });
+      }
       if (url.pathname === '/api/auth/websocket-ticket/rpc' && req.method === 'POST') return json(res, 200, { ticket: 'fixture-only' });
       if (url.pathname === '/api/projects' && req.method === 'GET') return json(res, 200, { projects });
       if (scenario === 'release-notes' && url.pathname === '/fixture/releases' && req.method === 'GET') return json(res, 200, fixtureReleases(String(url.searchParams.get('current'))).list);
@@ -565,6 +571,10 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
         fail(ws, id, interactions ? 'Unavailable in local fixture. No real T3 or model is connected.' : `Unavailable in local fixture: ${tag}${payload.type ? ` (${payload.type})` : ''}. No real T3 or model is connected.`);
       } catch { ws.close(1003, 'Invalid fixture RPC'); }
     });
+  });
+  if (observeRequest) server.prependListener('upgrade', req => {
+    const url = new URL(req.url!, 'http://127.0.0.1');
+    observeRequest({ path: url.pathname, credentialed: Boolean(req.headers.authorization) || url.searchParams.has('wsTicket') });
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   return {

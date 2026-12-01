@@ -81,6 +81,8 @@ export function MobileDialog() {
           </div>
           : <div role="status" className="grid h-24 place-items-center"><Spinner size={18} /></div>}
       </div>
-      : <LinkView link={mobileLink(state)} />}
+      : state.localOnly
+        ? <div className="min-h-0 overflow-y-auto p-4"><p className="text-[13px] leading-5 text-muted">This profile is only available on this device. Switch to the Personal profile to set up mobile access.</p></div>
+        : <LinkView link={mobileLink(state)} />}
   </Modal>;
 }
