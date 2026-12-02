@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { activate, compareVersions, currentVersion, findRelease, homeDir, installRelease, installedRuntime, prune, rollback, run, runtimePaths, updateLogger } from "./release.mts";
 import { installService, restartService, serviceInstalled, serviceSpec, serviceSupported, uninstallService } from "./service.mts";
 import { randomBytes } from "node:crypto";
-import { addProfile, profileDirectory, readProfiles } from "./profiles.mts";
+import { addProfile, defaultT3SecretsDir, profileDirectory, readProfiles } from "./profiles.mts";
 import { createAccessStore, createTailscale, findCloudflared, hashPassword, installCloudflared, MIN_PASSWORD, pickServePort, serveOwner, tailnetUrl } from "./remote-access.mts";
 import { antigravityBridgeStatus, installAntigravityBridge, uninstallAntigravityBridge } from "./harness-bridge.mts";
 
@@ -232,6 +232,7 @@ async function profilesCommand(args: string[], flags: Flags) {
   const token = (await fs.readFile(flags["t3-token-file"], "utf8")).trim();
   const profile = await addProfile({
     home, primaryPort: port, primaryT3Url: settings().T3_URL || "http://127.0.0.1:3773",
+    primaryT3SecretsDir: defaultT3SecretsDir({ ...process.env, ...settings() }),
     id, name: flags.name, port: Number(flags.port), t3Url: flags["t3-url"], token,
     t3SecretsDir: typeof flags["t3-secrets-dir"] === "string" ? flags["t3-secrets-dir"] : undefined,
   });
