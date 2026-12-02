@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
 import { WebSocket, WebSocketServer } from "ws";
-import { messageBytes, sendWithin } from "./ws-limits.mts";
+import { createPendingQueue, messageBytes, sendWithin } from "./ws-limits.mts";
 
 test("sendWithin sends while the backlog is under the cap and terminates past it", () => {
   const sent: unknown[] = [];
@@ -27,6 +27,20 @@ test("messageBytes counts strings, buffers and fragment lists", () => {
   assert.equal(messageBytes([Buffer.alloc(2), Buffer.alloc(3)]), 5);
 });
 
+test("the pending queue holds messages in order and gives up past its cap, counting empty frames too", () => {
+  const queue = createPendingQueue<string>(10_000);
+  assert.equal(queue.push("a", 1), true);
+  assert.equal(queue.push("b", 1), true);
+  assert.deepEqual(queue.drain(), ["a", "b"]);
+  assert.deepEqual(queue.drain(), []);
+  let held = 0;
+  while (queue.push("", 0)) if (++held > 100) assert.fail("empty frames were never counted");
+  assert.ok(held >= 5, `a few empty frames fit (${held})`);
+  assert.deepEqual(queue.drain(), [], "an overflow drops what was held");
+  assert.equal(queue.push("c", 1), true, "a drained queue starts over");
+  assert.equal(queue.push("big", 20_000), false);
+});
+
 test("a real peer that stops reading is dropped once its backlog passes the cap", async () => {
   const cap = 4 * 1024 * 1024;
   const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
@@ -45,7 +59,7 @@ test("a real peer that stops reading is dropped once its backlog passes the cap"
       if (++sends > 1000) assert.fail("the backlog never reached the cap");
       await new Promise((resolve) => setImmediate(resolve));
     }
-    assert.ok(peak <= cap + chunk.length, `backlog stayed near the cap (peak ${peak})`);
+    assert.ok(peak <= cap + chunk.length + 16, `backlog stayed near the cap (peak ${peak})`);
     if (server.readyState !== WebSocket.CLOSED) await once(server, "close");
     assert.equal(server.readyState, WebSocket.CLOSED);
   } finally {

@@ -1,6 +1,6 @@
 // Bot gateway: serves the web app, guards it with a password, proxies T3 Code,
 // and reads/writes the small JSON files that describe Bots. No database.
-import { MAX_CLIENT_BUFFERED_BYTES, MAX_UPSTREAM_BUFFERED_BYTES, MAX_WS_PAYLOAD, messageBytes, sendWithin } from "./ws-limits.mts";
+import { createPendingQueue, MAX_CLIENT_BUFFERED_BYTES, MAX_UPSTREAM_BUFFERED_BYTES, MAX_WS_PAYLOAD, messageBytes, sendWithin } from "./ws-limits.mts";
 import { createCloudTranscription, LIVE_CONNECT_MS, MAX_AUDIO_BYTES, MAX_LIVE_FRAME_BYTES, relayLiveDictation } from "./cloud-transcription.mts";
 import http, { type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
@@ -1674,14 +1674,12 @@ function proxyPreviewStream(req: IncomingMessage, socket: Duplex, head: Buffer, 
   wss.handleUpgrade(req, socket, head, (client) => {
     const target = new URL(environment.baseUrl.replace(/^http/, "ws") + "/api/preview-stream/ws");
     for (const [k, v] of url.searchParams) target.searchParams.set(k, v);
-    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` }, maxPayload: MAX_WS_PAYLOAD });
-    const queue: { data: RawData; binary: boolean }[] = [];
-    let queuedBytes = 0;
-    upstream.on("open", () => { queuedBytes = 0; for (const m of queue.splice(0)) sendWithin(upstream, m.data, MAX_UPSTREAM_BUFFERED_BYTES, { binary: m.binary }); });
+    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
+    const queue = createPendingQueue<{ data: RawData; binary: boolean }>(MAX_UPSTREAM_BUFFERED_BYTES);
+    upstream.on("open", () => { for (const m of queue.drain()) sendWithin(upstream, m.data, MAX_UPSTREAM_BUFFERED_BYTES, { binary: m.binary }); });
     client.on("message", (data, isBinary) => {
       if (upstream.readyState === WebSocket.OPEN) sendWithin(upstream, data, MAX_UPSTREAM_BUFFERED_BYTES, { binary: isBinary });
-      else if ((queuedBytes += messageBytes(data)) > MAX_UPSTREAM_BUFFERED_BYTES) client.terminate();
-      else queue.push({ data, binary: isBinary });
+      else if (upstream.readyState === WebSocket.CONNECTING && !queue.push({ data, binary: isBinary }, messageBytes(data))) client.terminate();
     });
     upstream.on("message", (data, isBinary) => sendWithin(client, data, MAX_CLIENT_BUFFERED_BYTES, { binary: isBinary }));
     const close = (code: number, reason?: unknown) => {
@@ -1747,15 +1745,13 @@ server.on("upgrade", async (req, socket, head) => {
     target.searchParams.set("orchestrationProtocol", "2");
     target.searchParams.set("clientSurface", "web");
     target.searchParams.set("clientAppVersion", "bot-0.1.0");
-    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` }, maxPayload: MAX_WS_PAYLOAD });
-    const queue: (RawData | string)[] = [];
-    let queuedBytes = 0;
-    upstream.on("open", () => { queuedBytes = 0; for (const m of queue.splice(0)) sendWithin(upstream, m, MAX_UPSTREAM_BUFFERED_BYTES); });
+    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
+    const queue = createPendingQueue<RawData | string>(MAX_UPSTREAM_BUFFERED_BYTES);
+    upstream.on("open", () => { for (const m of queue.drain()) sendWithin(upstream, m, MAX_UPSTREAM_BUFFERED_BYTES); });
     client.on("message", (data, isBinary) => {
       const msg = isBinary ? data : data.toString();
       if (upstream.readyState === WebSocket.OPEN) sendWithin(upstream, msg, MAX_UPSTREAM_BUFFERED_BYTES);
-      else if ((queuedBytes += messageBytes(msg)) > MAX_UPSTREAM_BUFFERED_BYTES) client.terminate();
-      else queue.push(msg);
+      else if (upstream.readyState === WebSocket.CONNECTING && !queue.push(msg, messageBytes(msg))) client.terminate();
     });
     upstream.on("message", (data, isBinary) => sendWithin(client, isBinary ? data : data.toString(), MAX_CLIENT_BUFFERED_BYTES));
     const closeBoth = () => { try { client.close(); } catch {} try { upstream.close(); } catch {} };
