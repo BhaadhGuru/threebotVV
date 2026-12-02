@@ -235,7 +235,7 @@ async function profilesCommand(args: string[], flags: Flags) {
     id, name: flags.name, port: Number(flags.port), t3Url: flags["t3-url"], token,
     t3SecretsDir: typeof flags["t3-secrets-dir"] === "string" ? flags["t3-secrets-dir"] : undefined,
   });
-  say(`Added ${profile.name}. Restart Threebot to make it available in the profile switcher.`);
+  say(`Added ${profile.name}. Turn on Settings → Beta → User profiles, or restart Threebot if it's already on, to open it from the profile switcher.`);
 }
 
 async function status(flags: Flags) {

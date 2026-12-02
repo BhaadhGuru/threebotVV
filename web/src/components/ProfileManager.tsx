@@ -116,7 +116,6 @@ export function ProfileManager({ pane, setPane, directory, setDirectory, startup
                 <div className="min-w-0">
                   <div className="truncate font-medium" title={profile.name}>{profile.name}</div>
                   {profile.id === directory.current && <div className="text-xs text-muted">Current profile</div>}
-                  {profile.mode === "shared" && <div className="text-xs text-muted">Shared T3 Code</div>}
                 </div>
               </div>
               <T3Connection connection={connection} loading={checking} archived={profile.archived} />
@@ -132,7 +131,7 @@ export function ProfileManager({ pane, setPane, directory, setDirectory, startup
                       <a className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 hover:bg-hover" href={profileDestination(profile)} target="_blank" rel="noopener"><ArrowUpRight size={13} /> New tab</a>}
                     {pane === "manage" && <button type="button" className="rounded-lg p-2 hover:bg-hover" aria-label={`Edit ${profile.name}`} onClick={() => openPane({ edit: profile })}><Pencil size={14} /></button>}
                     {pane === "manage" && profile.id !== "personal" && <button type="button" className="rounded-lg p-2 hover:bg-hover" aria-label={`Archive ${profile.name}`} onClick={() => openPane({ archive: profile })}><Archive size={14} /></button>}
-                    {pane === "manage" && profile.id !== "personal" && profile.mode !== "shared" && connection?.status === "token-required" &&
+                    {pane === "manage" && profile.id !== "personal" && connection?.status === "token-required" &&
                       <Pill variant="soft" onClick={() => openPane({ token: profile })}>Renew token</Pill>}
                   </>}
               </div>
@@ -145,14 +144,11 @@ export function ProfileManager({ pane, setPane, directory, setDirectory, startup
         </div>
       </> : pane === "add" || "edit" in pane ? <ProfileForm key={pane === "add" ? "new" : pane.edit.id}
         profile={pane === "add" ? undefined : pane.edit} busy={busy} onCancel={manage}
-        onRenew={pane !== "add" && pane.edit.id !== "personal" && pane.edit.mode !== "shared" ? () => openPane({ token: pane.edit }) : undefined}
+        onRenew={pane !== "add" && pane.edit.id !== "personal" ? () => openPane({ token: pane.edit }) : undefined}
         onSave={form => void update(() => pane === "add"
           ? api.addProfile({
-            name: form.name, color: form.color, avatar: form.avatar, mode: form.mode,
-            ...(form.mode === "independent" ? {
-              t3Url: form.t3Url, token: form.token,
-              ...(form.t3SecretsDir.trim() ? { t3SecretsDir: form.t3SecretsDir.trim() } : {}),
-            } : {}),
+            name: form.name, color: form.color, avatar: form.avatar, t3Url: form.t3Url, token: form.token,
+            ...(form.t3SecretsDir.trim() ? { t3SecretsDir: form.t3SecretsDir.trim() } : {}),
           })
           : api.editProfile(pane.edit.id, { name: form.name, color: form.color, avatar: form.avatar }))}
       /> : "token" in pane ? <RenewTokenForm key={pane.token.id} profile={pane.token} busy={busy} onCancel={manage}
@@ -168,11 +164,11 @@ export function ProfileManager({ pane, setPane, directory, setDirectory, startup
   </Modal>;
 }
 
-type ProfileFormData = { name: string; color: ProfileColor; avatar: ProfileAvatar; mode: "shared" | "independent"; t3Url: string; token: string; t3SecretsDir: string };
+type ProfileFormData = { name: string; color: ProfileColor; avatar: ProfileAvatar; t3Url: string; token: string; t3SecretsDir: string };
 function ProfileForm({ profile, busy, onSave, onCancel, onRenew }: {
   profile?: UserProfile; busy: boolean; onSave: (form: ProfileFormData) => void; onCancel: () => void; onRenew?: () => void;
 }) {
-  const [form, setForm] = useState<ProfileFormData>({ name: profile?.name ?? "", color: profile?.color ?? "slate", avatar: profile?.avatar ?? "initials", mode: "shared", t3Url: "", token: "", t3SecretsDir: "" });
+  const [form, setForm] = useState<ProfileFormData>({ name: profile?.name ?? "", color: profile?.color ?? "slate", avatar: profile?.avatar ?? "initials", t3Url: "", token: "", t3SecretsDir: "" });
   const set = <K extends keyof ProfileFormData>(key: K, value: ProfileFormData[K]) => setForm(current => ({ ...current, [key]: value }));
   return <form className="space-y-4" onSubmit={event => { event.preventDefault(); onSave(form); }}>
     <div className="flex items-center gap-3"><ProfileIcon profile={{ id: "", url: "", name: form.name || "New", color: form.color, avatar: form.avatar }} />
@@ -180,7 +176,7 @@ function ProfileForm({ profile, busy, onSave, onCancel, onRenew }: {
         <input className="settings-input w-full" maxLength={40} required value={form.name} onChange={event => set("name", event.target.value)} disabled={busy} />
       </label>
     </div>
-    {!profile && form.mode === "shared" && <p className="text-[13px] leading-5 text-muted">Uses the existing T3 Code connection. This profile has its own Bots, rooms and settings.</p>}
+    {!profile && <p className="text-[13px] leading-5 text-muted">Each profile has its own Bots, rooms, settings and Vault, and connects to its own T3 Code environment.</p>}
     <fieldset disabled={busy}>
       <legend className="mb-2 text-[13px]">Profile color</legend>
       <div className="flex flex-wrap gap-2">
@@ -207,37 +203,25 @@ function ProfileForm({ profile, busy, onSave, onCancel, onRenew }: {
         })}
       </div>
     </fieldset>
-    {!profile && <details className="rounded-lg border border-line p-3">
-      <summary className="cursor-pointer text-[13px]">Advanced T3 Code connection</summary>
-      <div className="mt-3 space-y-3">
-        <label className="grid gap-1 text-[13px]">T3 Code connection
-          <select className="settings-input w-full" value={form.mode} disabled={busy}
-            onChange={event => set("mode", event.target.value === "independent" ? "independent" : "shared")}>
-            <option value="shared">Use the existing T3 Code connection</option>
-            <option value="independent">Connect a separate T3 Code environment</option>
-          </select>
-        </label>
-        {form.mode === "independent" && <>
-          <label className="grid gap-1 text-[13px]">T3 Code URL
-            <input className="settings-input w-full" type="url" placeholder="http://127.0.0.1:4773" required value={form.t3Url} disabled={busy} onChange={event => set("t3Url", event.target.value)} />
-          </label>
-          <label className="grid gap-1 text-[13px]">T3 Code access token
-            <input className="settings-input w-full" type="password" autoComplete="off" required value={form.token} disabled={busy} onChange={event => set("token", event.target.value)} />
-          </label>
-          <label className="grid gap-1 text-[13px]">T3 secrets directory (optional)
-            <input className="settings-input w-full" type="text" placeholder="/path/to/.t3-extra/userdata/secrets/files" value={form.t3SecretsDir} disabled={busy} onChange={event => set("t3SecretsDir", event.target.value)} />
-            <span className="text-[12px] text-muted">Only needed if Bots save logins with secret cards from this T3 environment.</span>
-          </label>
-          <details className="text-[12.5px] text-muted">
-            <summary className="cursor-pointer">Set up a separate T3 environment</summary>
-            <p className="mt-2">Choose an unused port and a new data directory. Start T3 Code in one terminal:</p>
-            <pre className="mt-1 overflow-auto rounded-lg bg-card p-2">{'t3 serve --base-dir "$HOME/.t3-extra" --host 127.0.0.1 --port 4773 --no-browser'}</pre>
-            <p className="mt-2">In a second terminal, issue the token using the same directory:</p>
-            <pre className="mt-1 overflow-auto rounded-lg bg-card p-2">{'t3 auth session issue --base-dir "$HOME/.t3-extra" --ttl 365d --token-only'}</pre>
-          </details>
-        </>}
-      </div>
-    </details>}
+    {!profile && <div className="space-y-3 rounded-lg border border-line p-3">
+      <label className="grid gap-1 text-[13px]">T3 Code URL
+        <input className="settings-input w-full" type="url" placeholder="http://127.0.0.1:4773" required value={form.t3Url} disabled={busy} onChange={event => set("t3Url", event.target.value)} />
+      </label>
+      <label className="grid gap-1 text-[13px]">T3 Code access token
+        <input className="settings-input w-full" type="password" autoComplete="off" required value={form.token} disabled={busy} onChange={event => set("token", event.target.value)} />
+      </label>
+      <label className="grid gap-1 text-[13px]">T3 secrets directory (optional)
+        <input className="settings-input w-full" type="text" placeholder="/path/to/.t3-extra/userdata/secrets/files" value={form.t3SecretsDir} disabled={busy} onChange={event => set("t3SecretsDir", event.target.value)} />
+        <span className="text-[12px] text-muted">Only needed if Bots save logins with secret cards from this T3 environment.</span>
+      </label>
+      <details className="text-[12.5px] text-muted">
+        <summary className="cursor-pointer">Set up a separate T3 environment</summary>
+        <p className="mt-2">Choose an unused port and a new data directory. Start T3 Code in one terminal:</p>
+        <pre className="mt-1 overflow-auto rounded-lg bg-card p-2">{'t3 serve --base-dir "$HOME/.t3-extra" --host 127.0.0.1 --port 4773 --no-browser'}</pre>
+        <p className="mt-2">In a second terminal, issue the token using the same directory:</p>
+        <pre className="mt-1 overflow-auto rounded-lg bg-card p-2">{'t3 auth session issue --base-dir "$HOME/.t3-extra" --ttl 365d --token-only'}</pre>
+      </details>
+    </div>}
     <div className="flex flex-wrap justify-end gap-2">
       {onRenew && <Pill variant="ghost" className="mr-auto" onClick={onRenew} disabled={busy}>Renew T3 Code token</Pill>}
       <Pill variant="soft" onClick={onCancel} disabled={busy}>Cancel</Pill>

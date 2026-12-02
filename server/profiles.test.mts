@@ -56,32 +56,17 @@ async function waitFor(check: () => Promise<boolean>, message: string) {
   throw new Error(message);
 }
 
-async function t3BrowserRequest(origin: string, tag: string, payload: object = {}) {
-  const { host, port } = new URL(origin);
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/t3/ws`, { headers: { host } });
-  try {
-    return await new Promise<any>((resolve, reject) => {
-      ws.once("error", reject);
-      ws.once("open", () => ws.send(JSON.stringify({ _tag: "Request", id: "1", tag, payload, headers: [] })));
-      ws.on("message", data => {
-        const parsed = JSON.parse(data.toString());
-        for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
-          if (message.requestId === "1") resolve(message);
-        }
-      });
-    });
-  } finally { ws.close(); }
-}
-
 test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 connections, and login", async t => {
   const root = await mkdtemp(path.join(tmpdir(), "threebot-profiles-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const t3Personal = await startFakeT3(root, 0, { environmentId: "test-personal",
-    projectRoots: { beta: path.join(root, "profiles", "research", "bots", "beta") },
-  });
-  let t3Work = await startFakeT3(root, 0, { environmentId: "test-work" });
+  // Personal's token is its own, so any request carrying it to another environment is a leak.
+  const PERSONAL_TOKEN = "fixture-personal";
+  const seenByOthers: string[] = [];
+  const watch = (request: { authorization?: string }) => { if (request.authorization) seenByOthers.push(request.authorization); };
+  const t3Personal = await startFakeT3(root, 0, { environmentId: "test-personal", tokens: [PERSONAL_TOKEN] });
+  let t3Work = await startFakeT3(root, 0, { environmentId: "test-work", observeRequest: watch });
   let personalOnline = true;
-  const t3Lab = await startFakeT3(root, 0, { environmentId: "test-lab" });
+  const t3Lab = await startFakeT3(root, 0, { environmentId: "test-lab", observeRequest: watch });
   const [personal, work] = await Promise.all([reservePort(), reservePort()]);
   await Promise.all([personal.close(), work.close()]);
   const personalUrl = `http://127.0.0.1:${personal.port}`;
@@ -91,7 +76,7 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
   const env = {
     PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT,
     HOME: root, USERPROFILE: root, THREEBOT_HOME: root, PORT: String(personal.port),
-    T3_URL: `http://127.0.0.1:${t3Personal.port}`, T3_TOKEN: "fixture-only",
+    T3_URL: `http://127.0.0.1:${t3Personal.port}`, T3_TOKEN: PERSONAL_TOKEN,
     THREEBOT_TELEMETRY_URL: "http://127.0.0.1:9/v1/ping",
   };
   let gateway: ChildProcess | undefined;
@@ -104,11 +89,12 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     const [code] = await once(child, "close");
     return { code, output };
   }
-  async function start() {
+  async function start({ profiles = true } = {}) {
     gateway = spawn(process.execPath, [cli, "serve"], { env, stdio: ["ignore", "pipe", "pipe"] });
     gateway.stdout?.on("data", chunk => { logs += String(chunk); });
     gateway.stderr?.on("data", chunk => { logs += String(chunk); });
-    await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "Work failed to start");
+    if (profiles) await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "Work failed to start");
+    else await waitFor(async () => (await http(personalUrl + "/api/health")).status === 200, "Personal failed to start");
   }
 
   try {
@@ -125,7 +111,20 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     const entries = JSON.parse(listed.output);
     assert.deepEqual(entries.map((p: { name: string }) => p.name), ["Personal", "Work"]);
 
-    await start();
+    // Settings → Beta → User profiles starts off: the default profile ignores profiles.json entirely.
+    await start({ profiles: false });
+    assert.equal((await http(personalUrl + "/api/settings")).body.beta.profiles, false);
+    assert.equal((await http(personalUrl + "/api/profiles")).body, null);
+    assert.equal((await http(personalUrl + "/api/profiles", "POST", { name: "Lab" }, { origin: personalUrl })).status, 404);
+    assert.equal((await http(personalUrl + "/api/profiles/personal", "PATCH", { name: "Home" }, { origin: personalUrl })).status, 404);
+    assert.equal((await http(personalUrl + "/api/profile-connections")).status, 404);
+    await delay(1000);
+    assert.equal(await http(workUrl + "/api/health").catch(() => null), null, "Work started with the beta switch off");
+    assert.equal(existsSync(path.join(root, "personal-profile.json")), false);
+    assert.equal(existsSync(path.join(root, "profiles", "work", "bots")), false);
+
+    assert.equal((await http(personalUrl + "/api/settings", "PUT", { beta: { profiles: true } })).status, 200);
+    await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "Work didn't start when the beta switch went on");
     assert.deepEqual((await http(personalUrl + "/api/profiles")).body, { current: "personal", entries });
     assert.deepEqual((await http(workUrl + "/api/profiles")).body, { current: "work", entries });
     assert.equal((await http(personalUrl + "/api/profiles", "GET", undefined, { "x-forwarded-for": "192.0.2.2" })).body, null);
@@ -135,36 +134,9 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal((await http(workUrl + "/api/settings", "PUT", { userName: "Unexpected" }, { origin: personalUrl })).status, 403);
     assert.equal((await http(personalUrl + "/t3/.well-known/t3/environment")).body.environmentId, "test-personal");
     assert.equal((await http(workUrl + "/t3/.well-known/t3/environment")).body.environmentId, "test-work");
-    const shared = await http(personalUrl + "/api/profiles", "POST", { name: "Research" }, { origin: personalUrl });
-    assert.equal(shared.status, 201);
-    const research = shared.body.entries.find((entry: { id: string }) => entry.id === "research");
-    assert.equal(research.mode, "shared");
-    await waitFor(async () => (await http(research.url + "/api/health")).status === 200, "Shared profile did not start");
-    assert.equal((await http(research.url + "/t3/.well-known/t3/environment")).body.environmentId, "test-personal");
-    await assert.rejects(readFile(path.join(root, "profiles", "research", "t3-token"), "utf8"), { code: "ENOENT" });
-    assert.equal((await http(personalUrl + "/api/profiles/research", "PATCH", { t3Token: "fixture-renewed" })).status, 400);
-    assert.equal((await http(research.url + "/api/settings", "PUT", { userName: "Research owner" })).status, 200);
-    assert.notEqual((await http(personalUrl + "/api/settings")).body.userName, "Research owner");
-    const rawProjects = (await (await fetch(env.T3_URL + "/api/projects")).json()).projects;
-    assert.ok(rawProjects.some((project: { id: string }) => project.id === "project-beta"));
-    for (const [url, ownsBeta] of [[personalUrl, false], [research.url, true]] as const) {
-      const projects = (await http(url + "/t3/api/projects")).body.projects;
-      assert.equal(projects.some((p: { id: string }) => p.id === "project-beta"), ownsBeta);
-      assert.equal(projects.some((p: { id: string }) => p.id === "project-alpha"), !ownsBeta);
-      const frame = await t3BrowserRequest(url, "orchestration.subscribeShell");
-      const snapshot = frame.values[0].snapshot;
-      assert.equal(snapshot.projects.some((p: { id: string }) => p.id === "project-beta"), ownsBeta);
-      assert.equal(snapshot.threads.some((t: { id: string }) => t.id === "thread-beta"), ownsBeta);
-      assert.equal(snapshot.threads.some((t: { id: string }) => t.id === "thread-alpha"), !ownsBeta);
-      const other = await t3BrowserRequest(url, "orchestration.getThreadProjection", { threadId: ownsBeta ? "thread-alpha" : "thread-beta" });
-      assert.equal(other.exit._tag, "Failure");
-      assert.match(other.exit.cause[0].error.message, /outside the current profile/);
-    }
-    const sharedStatus = (await http(personalUrl + "/api/profile-connections")).body.connections.research;
-    assert.deepEqual([sharedStatus.status, sharedStatus.gateway, sharedStatus.url], ["connected", "available", env.T3_URL]);
-    assert.equal((await http(personalUrl + "/api/profiles/research", "PATCH", { archived: true })).status, 200);
-    assert.equal((await http(personalUrl + "/t3/api/projects")).body.projects.some((p: { id: string }) => p.id === "project-beta"), false);
-
+    // There is no shared mode: a profile without its own T3 Code environment is refused.
+    assert.equal((await http(personalUrl + "/api/profiles", "POST", { name: "Research" }, { origin: personalUrl })).status, 400);
+    assert.equal(readProfiles(root, personal.port).length, 1);
 
     const labSecretsDir = path.join(root, "lab-secrets");
     const labSettings = { name: "Lab", color: "purple", avatar: "code", t3Url: `http://127.0.0.1:${t3Lab.port}`, token: "fixture-only", t3SecretsDir: labSecretsDir };
@@ -173,6 +145,13 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal((await http(workUrl + "/api/profiles", "POST", labSettings)).status, 403);
     assert.equal((await http(personalUrl + "/api/profiles", "POST", { ...labSettings, t3SecretsDir: "relative/secrets" })).status, 400);
     assert.equal((await http(personalUrl + "/api/profiles", "POST", { ...labSettings, t3Url: env.T3_URL })).status, 400);
+    // Personal's T3 Code leaves secret-card values in ~/.t3/userdata/secrets/files (HOME is root here).
+    const personalSecrets = path.join(root, ".t3", "userdata", "secrets", "files");
+    for (const t3SecretsDir of [personalSecrets, path.join(personalSecrets, "nested"), path.join(root, ".t3")]) {
+      const refused = await http(personalUrl + "/api/profiles", "POST", { ...labSettings, t3SecretsDir }, { origin: personalUrl });
+      assert.equal(refused.status, 400);
+      assert.match(refused.body.error, /own T3 Code environment/);
+    }
     const lab = await http(personalUrl + "/api/profiles", "POST", labSettings, { origin: personalUrl });
     assert.equal(lab.status, 201);
     const labEntry = lab.body.entries.find((p: { id: string }) => p.id === lab.body.created);
@@ -191,9 +170,10 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal(details.body.connections.lab.status, "connected");
     assert.equal(details.body.connections.lab.gateway, "available");
     assert.ok(!JSON.stringify(details.body).includes("fixture-only"));
+    assert.ok(!JSON.stringify(details.body).includes(PERSONAL_TOKEN));
     assert.deepEqual(Object.keys((await http(labEntry.url + "/api/profile-connections")).body.connections), ["lab"]);
     assert.equal((await http(personalUrl + "/api/profile-connections", "GET", undefined, { "x-forwarded-for": "192.0.2.2" })).status, 403);
-    const mismatched = await profileConnections({ home: root, profiles: [{ ...readProfiles(root, personal.port).find(p => p.id === "lab" && p.mode !== "shared")!, mode: "independent", t3Url: labSettings.t3Url, environmentId: "different" }],
+    const mismatched = await profileConnections({ home: root, profiles: [{ ...readProfiles(root, personal.port).find(p => p.id === "lab")!, t3Url: labSettings.t3Url, environmentId: "different" }],
       current: "personal", t3Url: env.T3_URL, token: env.T3_TOKEN });
     assert.equal(mismatched.lab?.status, "different-environment");
     const unused = await reservePort();
@@ -268,6 +248,13 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal((await http(workUrl + "/api/bots", "GET", undefined, { cookie: password.cookie })).status, 200);
     assert.equal((await http(personalUrl + "/api/bots")).status, 200);
 
+    // Switching the beta off stops every other profile and keeps their data for later.
+    assert.equal((await http(personalUrl + "/api/settings", "PUT", { beta: { profiles: false } })).status, 200);
+    await waitFor(async () => !(await http(workUrl + "/api/health").catch(() => null)), "Work kept running with the beta switch off");
+    assert.equal((await http(personalUrl + "/api/profiles")).body, null);
+    assert.equal((await http(personalUrl + "/api/settings", "PUT", { beta: { profiles: true } })).status, 200);
+    await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "Work didn't come back with the beta switch on");
+
     await stop(gateway);
     await waitFor(async () => !(await http(workUrl + "/api/health").catch(() => null)), "Work survived the main gateway shutdown");
     await start();
@@ -312,6 +299,8 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     await t3Work.close();
     t3Work = await startFakeT3(root, workPort, { environmentId: "test-work" });
     assert.equal((await http(workUrl + "/t3/api/auth/session", "GET", undefined, workHeaders)).body.authenticated, true);
+    assert.ok(seenByOthers.length > 0, "the other environments saw no credentialed requests");
+    assert.ok(!seenByOthers.some(value => value.includes(PERSONAL_TOKEN)), "Personal's T3 token reached another profile's T3 Code");
 
   } catch (error) {
     t.diagnostic(logs);

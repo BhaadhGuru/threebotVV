@@ -87,8 +87,7 @@ import type { HttpError } from "./routes/router.mts";
 import { createDatabase } from "./db.mts";
 import { createT3Adapter } from "./t3-adapter.mts";
 import { sandboxConfig } from "./sandbox.mts";
-import { addLocalProfile, createProfileT3Guard, editProfile, isLocalProfileRequest, profileBotsRoot, profileConnections, profileDirectory, readProfiles, renewProfileToken, startProfileGateways } from "./profiles.mts";
-import { createProfileRpcView, profileProjectView } from "./profile-project-view.mts";
+import { addLocalProfile, createProfileT3Guard, editProfile, isLocalProfileRequest, profileConnections, profileDirectory, readProfiles, renewProfileToken, startProfileGateways } from "./profiles.mts";
 
 /** A browser tab as T3's preview.list reports it; only the fields used here. */
 type PreviewSession = { runtime?: string; tabId: string; navStatus?: { url?: string; title?: string } };
@@ -119,7 +118,6 @@ const cfg: {
 };
 const profileId = process.env.THREEBOT_PROFILE_ID ?? "personal";
 const secondaryProfile = profileId !== "personal";
-const sharedProfile = secondaryProfile && process.env.THREEBOT_PROFILE_MODE === "shared";
 let onProfileDisconnect: () => void = () => process.exit(0);
 if (secondaryProfile) {
   if (!process.connected) process.exit(0);
@@ -130,14 +128,8 @@ const profileRootPort = secondaryProfile ? Number(process.env.THREEBOT_PROFILE_R
 function readProfileList() {
   return readProfiles(profileRoot, profileRootPort);
 }
-function currentProjectView() {
-  if (secondaryProfile && !sharedProfile) return null;
-  if (sharedProfile) return profileProjectView({ ownRoot: cfg.botsRoot, sharedRoots: [] });
-  const roots = readProfileList().filter(profile => profile.mode === "shared").map(profile => profileBotsRoot(profileRoot, profile.id));
-  return roots.length ? profileProjectView({ sharedRoots: roots }) : null;
-}
 let managedProfiles: ReturnType<typeof startProfileGateways> | undefined;
-const checkProfileT3 = secondaryProfile && !sharedProfile
+const checkProfileT3 = secondaryProfile
   ? createProfileT3Guard(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
   : undefined;
 const executorConfig = executorConfiguration();
@@ -652,6 +644,25 @@ catch (error) { console.error("settings: couldn't read settings at startup; skip
 if (startupSettings) await syncChatPermissions(startupSettings.chatPermissions);
 /** The Projects board is a beta feature; off hides its routes, its Bot tools and its AGENTS.md section. */
 const projectsOn = async () => (await settingsOrDefaults()).beta.projects;
+/**
+ * User profiles are a beta feature too. While Settings → Beta → User profiles is off, the default
+ * profile never reads profiles.json, starts no other gateway and answers no profile route. The other
+ * profiles' gateways only run while it's on, so they don't check it.
+ */
+const profilesOn = async () => secondaryProfile || (await settingsOrDefaults()).beta.profiles;
+async function syncProfileGateways() {
+  if (secondaryProfile) return;
+  if (!(await settingsOrDefaults()).beta.profiles) {
+    managedProfiles?.stop();
+    managedProfiles = undefined;
+    return;
+  }
+  let profiles: ReturnType<typeof readProfileList> = [];
+  try { profiles = readProfileList(); }
+  catch (error) { console.error("Could not read Threebot profiles:", error); }
+  if (managedProfiles) managedProfiles.sync(profiles);
+  else managedProfiles = startProfileGateways({ home: dataRoot, profiles, primaryPort: cfg.port, primaryT3Url: cfg.t3Url, primaryT3SecretsDir: cfg.t3SecretsDir, staticDir: cfg.staticDir });
+}
 function botDir(slug: string) {
   if (!SLUG_RE.test(slug)) throw Object.assign(new Error("bad slug"), { status: 400 });
   return path.join(cfg.botsRoot, slug);
@@ -1023,8 +1034,7 @@ async function adoptableProjects() {
   const [projects, bots] = await Promise.all([t3Projects(), listBots()]);
   const taken = (project: T3ProjectRow) => bots.some((bot) => bot.projectId === project.id || samePath(bot.workspaceRoot, project.workspaceRoot!))
     || within(cfg.botsRoot, project.workspaceRoot!);
-  const visible = currentProjectView();
-  return Promise.all(projects.filter(project => (!visible || visible(project)) && !taken(project)).map(async (project) => ({
+  return Promise.all(projects.filter((project) => !taken(project)).map(async (project) => ({
     id: project.id, title: project.title ?? path.basename(project.workspaceRoot!), workspaceRoot: project.workspaceRoot!,
     environmentId: LOCAL_ENVIRONMENT, archived: Boolean(project.archivedAt), exists: existsSync(project.workspaceRoot!),
     git: await gitRepo(project.workspaceRoot!).then((repo) => Boolean(repo), () => false),
@@ -1038,8 +1048,7 @@ type AdoptRequest = NewBot & { projectId?: unknown; threadId?: unknown };
 async function adoptProject(input: AdoptRequest) {
   const projectId = typeof input.projectId === "string" ? input.projectId : "";
   const threadId = typeof input.threadId === "string" && input.threadId ? input.threadId : null;
-  const visible = currentProjectView();
-  const project = (await t3Projects()).find(candidate => candidate.id === projectId && (!visible || visible(candidate)));
+  const project = (await t3Projects()).find((candidate) => candidate.id === projectId);
   if (!project) throw Object.assign(new Error("That T3 project isn't on this machine."), { status: 404 });
   const dir = project.workspaceRoot!;
   const bots = await listBots();
@@ -1526,20 +1535,21 @@ const server = http.createServer(async (req, res) => {
     }
     if (p.startsWith("/t3/")) {
       const route = environmentPath(p);
-      if (!route.environmentId && route.path === "/api/projects" && req.method === "GET") {
-        const visible = currentProjectView();
-        if (visible) return send(res, 200, { projects: (await t3Projects()).filter(visible) }, { "cache-control": "no-store" });
-      }
       return await proxyT3(req, res, route.path + url.search, await resolveEnvironment(route.environmentId));
     }
 
     if (await machineRoutes().handle(req, res, url)) return;
+    const profileRoute = /^\/api\/profiles(?:\/([a-z][a-z0-9-]{0,31}))?$/.exec(p);
+    // Settings → Beta → User profiles: while it's off, the default profile has no profiles at all.
+    if ((profileRoute || p === "/api/profile-connections") && !(await profilesOn())) {
+      if (p === "/api/profiles" && req.method === "GET") return send(res, 200, null, { "cache-control": "no-store" });
+      return send(res, 404, { error: "not found" });
+    }
     if (p === "/api/profile-connections" && req.method === "GET") {
       if (!isLocalProfileRequest(req, profileId, cfg.port)) return send(res, 403, { error: "Check connections on the host device" });
       const connections = await profileConnections({ home: profileRoot, profiles: readProfileList(), current: profileId, t3Url: cfg.t3Url, token });
       return send(res, 200, { connections }, { "cache-control": "no-store" });
     }
-    const profileRoute = /^\/api\/profiles(?:\/([a-z][a-z0-9-]{0,31}))?$/.exec(p);
     if (profileRoute) {
       const id = profileRoute[1];
       const local = isLocalProfileRequest(req, profileId, cfg.port);
@@ -1549,10 +1559,9 @@ const server = http.createServer(async (req, res) => {
       try {
         if (!id && req.method === "POST") {
           requireJson(req);
-          const { name, color, avatar, t3Url, token, t3SecretsDir, mode } = await readBody(req, 8192);
-          const created = await addLocalProfile({ home: profileRoot, primaryPort: cfg.port, primaryT3Url: cfg.t3Url, name, color, avatar, t3Url, token, t3SecretsDir, mode });
+          const { name, color, avatar, t3Url, token, t3SecretsDir } = await readBody(req, 8192);
+          const created = await addLocalProfile({ home: profileRoot, primaryPort: cfg.port, primaryT3Url: cfg.t3Url, primaryT3SecretsDir: cfg.t3SecretsDir, name, color, avatar, t3Url, token, t3SecretsDir });
           managedProfiles?.sync(readProfileList());
-          if (created.mode === "shared") dropUpgraded();
           return send(res, 201, { ...directory(), created: created.id }, { "cache-control": "no-store" });
         }
         if (id && req.method === "PATCH") {
@@ -1697,6 +1706,7 @@ const server = http.createServer(async (req, res) => {
         if (next.chatPermissions !== current.chatPermissions) await syncChatPermissions(next.chatPermissions);
         if (!next.beta.projects) projectRoutes.closeStreams();
         if (next.beta.settleBotThreads && !current.beta.settleBotThreads) settleBots();
+        if (next.beta.profiles !== current.beta.profiles) await syncProfileGateways();
         if ("rules" in patch || "userName" in patch || "timezone" in patch || "codingWork" in patch || "desktop" in patch || next.beta.projects !== current.beta.projects) await refreshAllAgentsMd();
         return send(res, 200, next);
       });
@@ -1852,9 +1862,6 @@ server.on("upgrade", async (req, socket, head) => {
     socket.end(`HTTP/1.1 ${(error as HttpError).status ?? 502} Environment unavailable\r\nConnection: close\r\n\r\n`); return;
   }
   if (isPreview) return proxyPreviewStream(req, socket, head, url, environment);
-  const visible = route.environmentId ? null : currentProjectView();
-  const profileView = visible ? createProfileRpcView(visible, await t3Projects(2000).catch(() => [])) : null;
-  if (socket.destroyed) return;
   wss.handleUpgrade(req, socket, head, (client) => {
     const target = new URL(environment.baseUrl.replace(/^http/, "ws") + "/ws");
     target.searchParams.set("orchestrationProtocol", "2");
@@ -1864,19 +1871,11 @@ server.on("upgrade", async (req, socket, head) => {
     const queue = createPendingQueue<RawData | string>(MAX_UPSTREAM_BUFFERED_BYTES);
     upstream.on("open", () => { for (const m of queue.drain()) sendWithin(upstream, m, MAX_UPSTREAM_BUFFERED_BYTES); });
     client.on("message", (data, isBinary) => {
-      const view = profileView?.request(data.toString());
-      if (view) for (const reply of view.replies) sendWithin(client, JSON.stringify(reply), MAX_CLIENT_BUFFERED_BYTES);
-      const msg = view ? view.forward : isBinary ? data : data.toString();
-      if (msg === null) return;
+      const msg = isBinary ? data : data.toString();
       if (upstream.readyState === WebSocket.OPEN) sendWithin(upstream, msg, MAX_UPSTREAM_BUFFERED_BYTES);
       else if (upstream.readyState === WebSocket.CONNECTING && !queue.push(msg, messageBytes(msg))) client.terminate();
     });
-    upstream.on("message", (data, isBinary) => {
-      if (!profileView) { sendWithin(client, isBinary ? data : data.toString(), MAX_CLIENT_BUFFERED_BYTES); return; }
-      const view = profileView.response(data.toString());
-      for (const interrupt of view.interrupts) sendWithin(upstream, JSON.stringify(interrupt), MAX_UPSTREAM_BUFFERED_BYTES);
-      if (view.forward !== null) sendWithin(client, view.forward, MAX_CLIENT_BUFFERED_BYTES);
-    });
+    upstream.on("message", (data, isBinary) => sendWithin(client, isBinary ? data : data.toString(), MAX_CLIENT_BUFFERED_BYTES));
     const closeBoth = () => { try { client.close(); } catch {} try { upstream.close(); } catch {} };
     upstream.on("close", closeBoth);
     upstream.on("error", (e) => { console.error("upstream ws error", e.message); closeBoth(); });
@@ -2069,12 +2068,7 @@ if (selfUpdating) startUpdateChecks(() => checkUpdates().then(autoUpdate.conside
 telemetry.start();
 server.listen(cfg.port, cfg.host, () => {
   console.log(`bot gateway on http://${cfg.host}:${cfg.port} → T3 ${cfg.t3Url}, bots in ${cfg.botsRoot}`);
-  if (!secondaryProfile) {
-    let profiles: ReturnType<typeof readProfileList> = [];
-    try { profiles = readProfileList(); }
-    catch (error) { console.error("Could not read Threebot profiles:", error); }
-    managedProfiles = startProfileGateways({ home: dataRoot, profiles, primaryPort: cfg.port, primaryT3Url: cfg.t3Url, primaryT3Token: token, primaryT3SecretsDir: cfg.t3SecretsDir, staticDir: cfg.staticDir });
-  }
+  syncProfileGateways().catch((error) => console.error("Could not start Threebot profiles:", error));
   // Windows restarts the gateway by PID: it has no service manager to ask. A read-only home only
   // costs that restart, so a failed write stays quiet.
   if (process.platform === "win32") {

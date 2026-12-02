@@ -72,7 +72,7 @@ export type AuditEntry = {
 
 export type ProfileColor = "slate" | "blue" | "green" | "purple" | "rose" | "amber";
 export type ProfileAvatar = "initials" | "person" | "work" | "book" | "code" | "star";
-export type UserProfile = { id: string; name: string; url: string; color?: ProfileColor; avatar?: ProfileAvatar; archived?: boolean; mode?: "shared" | "independent" };
+export type UserProfile = { id: string; name: string; url: string; color?: ProfileColor; avatar?: ProfileAvatar; archived?: boolean };
 export type ProfileDirectory = { current: string; entries: UserProfile[] };
 export type ProfileConnection = {
   url: string; label?: string | null; version?: string | null;
@@ -85,7 +85,7 @@ export const api = {
   profiles: (signal?: AbortSignal) => req<ProfileDirectory | null>("/api/profiles", { signal, cache: "no-store" }),
   profileConnections: (signal?: AbortSignal) =>
     req<{ connections: Record<string, ProfileConnection> }>("/api/profile-connections", { signal, cache: "no-store" }),
-  addProfile: (input: { name: string; color: ProfileColor; avatar: ProfileAvatar; mode?: "shared" | "independent"; t3Url?: string; token?: string; t3SecretsDir?: string }) =>
+  addProfile: (input: { name: string; color: ProfileColor; avatar: ProfileAvatar; t3Url: string; token: string; t3SecretsDir?: string }) =>
     req<ProfileDirectory & { created: string }>("/api/profiles", { method: "POST", body: JSON.stringify(input) }),
   editProfile: (id: string, patch: { name?: string; color?: ProfileColor; avatar?: ProfileAvatar; archived?: boolean; t3Token?: string }) =>
     req<ProfileDirectory>(`/api/profiles/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),

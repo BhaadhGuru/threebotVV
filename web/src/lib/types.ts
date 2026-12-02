@@ -70,7 +70,7 @@ export type Settings = {
   /** Settings → Avatar drawing model. Null picks a fast model automatically (see lib/avatarDrawing). */
   avatarDrawingModel?: ModelSelection | null;
   /** Settings → Beta: experimental features, saved on the server because they change what Bots get. */
-  beta: { projects: boolean; settleBotThreads?: boolean };
+  beta: { projects: boolean; settleBotThreads?: boolean; profiles?: boolean };
   codingWork?: CodingWork | null;
   /** Settings → Computer → Remote desktop: shown in the Computer view instead of T3's browser. */
   desktop?: { url: string; howTo: string } | null;

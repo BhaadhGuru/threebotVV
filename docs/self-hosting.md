@@ -104,25 +104,25 @@ If you serve the app from another address, list it in `ALLOWED_ORIGINS`. The gat
 
 ## User profiles
 
-On the computer running Threebot, open the profile menu, choose **Add profile**, and enter a name.
-The new profile reuses the default T3 Code connection and keeps its own Bots, rooms, settings,
-Vault, and browser storage. In Threebot, projects and chats in the new profile's Bots folder appear
-in that profile. Existing T3 projects can still be adopted in the default profile. T3 Code itself
-can show all projects in the shared environment. Shared profiles are for organization by one
-operator and share the T3 provider accounts and connection permissions.
+User profiles are a beta feature. Turn them on in **Settings → Beta → User profiles** on the
+computer running Threebot. Until then nothing changes: there is no profile switcher, no other
+gateway runs, and Threebot doesn't read or write `profiles.json`. Turning it off again stops the
+other profiles and keeps their data.
+
+Each profile has its own Bots, rooms, settings, Vault, sign-in and browser storage, its own Threebot
+gateway and its own T3 Code environment. It never gets the default profile's T3 Code token, Vault
+or sessions, and it only opens on this computer: remote access links always open the default
+profile. To add one, open the profile menu, choose **Add profile**, and enter a name and the T3 Code
+environment's URL and access token. You can also give its secrets directory for Bot login secret
+cards.
 
 **Manage profiles** lets you edit the appearance, open profiles side by side, archive them, and
 restore their data later. **Show on startup** displays the picker in new tabs. The manager also
-shows whether T3 Code and each Threebot gateway are available. Remote access links open the
-default profile.
+shows whether each T3 Code environment and Threebot gateway is available. If a profile's token
+expires, use **Renew T3 Code token**. Threebot checks the environment's identity before accepting
+the token or forwarding requests.
 
-### Independent T3 Code environments
-
-Open **Advanced T3 Code connection** in the new profile form to connect a separate environment.
-Enter its URL and access token. You can also supply its secrets directory for Bot login secret
-cards. Existing independent profiles keep their separate connection and continue to work during
-an outage of the default T3 Code environment. If their token expires, use **Renew T3 Code token**.
-Threebot checks the original environment identity before accepting the token or forwarding requests.
+### Setting up a T3 Code environment for a profile
 
 First run a second T3 Code environment. Give it a different data directory and port, and keep the
 process running while using the additional profile:
@@ -131,8 +131,9 @@ process running while using the additional profile:
 t3 serve --base-dir "$HOME/.t3-research" --host 127.0.0.1 --port 4773 --no-browser
 ```
 
-In another terminal, issue a token for the Add profile form. To register a custom profile from the command line, use the following example. The token file can be
-removed after registration because Threebot saves its own copy inside the new profile:
+In another terminal, issue a token for the Add profile form. To register the profile from the
+command line instead, use the following example. The token file can be removed after registration
+because Threebot saves its own copy inside the new profile:
 
 ```sh
 token_file=$(mktemp)
@@ -145,7 +146,7 @@ threebot service restart
 
 For a source checkout or a gateway running in a terminal, run the `profile add` command via
 `node server/cli.mjs` and restart that gateway instead. Use the same `THREEBOT_HOME`, `PORT`, and
-`T3_URL` for profile setup and the gateway. `threebot profile list` shows each profile's address.
+`T3_URL` for profile setup and the gateway. The profile starts once **User profiles** is on in Settings → Beta. `threebot profile list` shows each profile's address.
 Once the new profile is running, switch back using the same menu. Set up model providers for its
 environment in T3 Code. A profile separates app data for one computer user. For separate users
 with independent filesystem permissions, use separate operating-system accounts.

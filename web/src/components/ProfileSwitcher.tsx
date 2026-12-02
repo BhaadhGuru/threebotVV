@@ -1,22 +1,28 @@
 import { useEffect, useState } from "react";
 import { Check, Plus, Settings2, UserRound } from "lucide-react";
 import { api, type ProfileDirectory } from "../lib/api";
+import { useApp } from "../store";
 import { Menu, RoundButton } from "./ui";
 import { ProfileIcon, ProfileManager, profileDestination, type ProfilePane } from "./ProfileManager";
 
 const STARTUP_KEY = "threebot.profile-picker-on-startup";
+function readStartup() {
+  try { return window.localStorage.getItem(STARTUP_KEY) === "true"; } catch { return false; }
+}
 
 export function ProfileSwitcher() {
   const [directory, setDirectory] = useState<ProfileDirectory | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [pane, setPane] = useState<ProfilePane | null>(null);
   const [launch] = useState(() => new URL(window.location.href));
-  const [startup, setStartup] = useState(() => window.localStorage.getItem(STARTUP_KEY) === "true");
+  const [startup, setStartup] = useState(() => readStartup());
+  // Settings → Beta → User profiles: the default profile answers null while it's off, so ask again when it changes.
+  const enabled = useApp(s => s.settings?.beta?.profiles === true);
 
   useEffect(() => {
     const request = new AbortController();
     void api.profiles(request.signal).then(result => {
-      if (!result || !Array.isArray(result.entries)) return;
+      if (!result || !Array.isArray(result.entries)) { setDirectory(null); setPane(null); return; }
       setDirectory(result);
       if (result.current !== "personal") return;
       const url = new URL(location.href);
@@ -32,7 +38,7 @@ export function ProfileSwitcher() {
     }).catch(() => {});
     return () => request.abort();
     // The startup option takes effect when a new browser tab opens the default profile.
-  }, []);
+  }, [enabled]);
 
   const current = directory?.entries.find(profile => profile.id === directory.current);
   if (!directory || !current) return null;

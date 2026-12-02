@@ -52,7 +52,8 @@ const bundle = await buildOnce({
       export { ProfileManager } from ${JSON.stringify(`${src}components/ProfileManager.tsx`)};
       export { RemoteAccessPane } from ${JSON.stringify(`${src}components/RemoteAccess.tsx`)};
       export { MobileDialog } from ${JSON.stringify(`${src}components/MobileDialog.tsx`)};
-      export { api } from ${JSON.stringify(`${src}lib/api.ts`)};` : undefined,
+      export { api } from ${JSON.stringify(`${src}lib/api.ts`)};
+      export { useApp } from ${JSON.stringify(`${src}store/context.ts`)};` : undefined,
   }],
   ssr: { noExternal: true },
   build: { ssr: "virtual:profiles-tests", write: false },
@@ -61,7 +62,7 @@ const bundle = await buildOnce({
 const testDir = await mkdtemp(join(tmpdir(), "bot-profiles-web-"));
 const testEntry = join(testDir, "components.mjs");
 await writeFile(testEntry, entryChunk(bundle).code);
-const { createElement: h, act, useState, createRoot, ProfileSwitcher, ProfileManager, RemoteAccessPane, MobileDialog } =
+const { createElement: h, act, useState, createRoot, ProfileSwitcher, ProfileManager, RemoteAccessPane, MobileDialog, useApp } =
   await import(pathToFileURL(testEntry).href);
 
 after(async () => {
@@ -143,6 +144,27 @@ test("ProfileSwitcher renders nothing when /api/profiles returns null", async ()
   await render(h(ProfileSwitcher));
   assert.equal(host.textContent, "");
   assert.equal(document.querySelector('[aria-haspopup="menu"]'), null);
+});
+
+test("ProfileSwitcher appears when Settings → Beta → User profiles is switched on, and goes when it's off", async () => {
+  let enabled = false;
+  handler = async (url) => {
+    if (url === "/api/profiles") return Response.json(enabled ? baseDirectory : null);
+    throw new Error(`Unexpected ${url}`);
+  };
+  const setBeta = (profiles: boolean) => act(async () => { useApp.setState({ settings: { beta: { projects: false, profiles } } }); });
+  await setBeta(false);
+  await render(h(ProfileSwitcher));
+  assert.equal(document.querySelector('[aria-haspopup="menu"]'), null);
+  enabled = true;
+  await setBeta(true);
+  await flush();
+  assert.ok(document.querySelector('[aria-haspopup="menu"]'), "switcher shows once the beta is on");
+  enabled = false;
+  await setBeta(false);
+  await flush();
+  assert.equal(document.querySelector('[aria-haspopup="menu"]'), null, "switcher goes when the beta is off");
+  await act(async () => { useApp.setState({ settings: null }); });
 });
 
 test("ProfileSwitcher menu filters archived profiles, marks Current, and opens ProfileManager inline", async () => {
@@ -282,18 +304,15 @@ test("ProfileManager renders connection states, Open T3 Code links, and Renew to
   assert.ok(findButton("Renew token"));
 });
 
-test("ProfileManager creates a shared profile from its name alone", async () => {
-  handler = async (url, init) => {
+test("ProfileManager Add profile always asks for the profile's own T3 Code environment", async () => {
+  handler = async (url) => {
     if (url === "/api/profile-connections") return Response.json({ connections: {} });
-    if (url === "/api/profiles" && init.method === "POST") return Response.json({ ...baseDirectory, created: "research" }, { status: 201 });
     throw new Error(`Unexpected ${url}`);
   };
   await render(h(ProfileManager, { pane: "add", setPane: () => {}, directory: baseDirectory, setDirectory: () => {}, startup: false, setStartup: () => {} }));
-  assert.equal(inputByLabel("T3 Code URL"), undefined);
-  assert.equal(inputByLabel("T3 Code access token"), undefined);
-  await setInput(inputByLabel("Profile name"), "Research");
-  await click(findButton("Add profile"));
-  assert.deepEqual(calls.find(call => call.method === "POST")?.body, { name: "Research", color: "slate", avatar: "initials", mode: "shared" });
+  assert.equal(inputByLabel("T3 Code URL")?.required, true);
+  assert.equal(inputByLabel("T3 Code access token")?.required, true);
+  assert.equal(document.querySelector("select"), null, "no option to reuse the default T3 Code connection");
 });
 
 test("ProfileManager Add profile submits optional t3SecretsDir and surfaces server errors", async () => {
@@ -324,13 +343,6 @@ test("ProfileManager Add profile submits optional t3SecretsDir and surfaces serv
   await setInput(inputByLabel("Profile name"), "Research");
   await click(document.querySelector('input[name="profile-color"][aria-label="purple"]'));
   await click(document.querySelector('input[name="profile-avatar"][aria-label="Code"]'));
-  await click([...document.querySelectorAll("summary")].find(el => el.textContent?.includes("Advanced T3 Code connection")));
-  const mode = document.querySelector("select");
-  assert.ok(mode);
-  await act(async () => {
-    mode.value = "independent";
-    mode.dispatchEvent(new window.Event("change", { bubbles: true }));
-  });
   await setInput(inputByLabel("T3 Code URL"), "http://127.0.0.1:4773");
   await setInput(inputByLabel("T3 Code access token"), "tok-123");
   await setInput(inputByLabel("T3 secrets directory (optional)"), "/home/test/.t3-extra/userdata/secrets/files");
@@ -347,7 +359,6 @@ test("ProfileManager Add profile submits optional t3SecretsDir and surfaces serv
     name: "Research",
     color: "purple",
     avatar: "code",
-    mode: "independent",
     t3Url: "http://127.0.0.1:4773",
     token: "tok-123",
     t3SecretsDir: "/home/test/.t3-extra/userdata/secrets/files",
