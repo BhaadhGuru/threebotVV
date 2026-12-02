@@ -111,8 +111,13 @@ export function createMainBotRegistry({
         reportedUnreadable.delete(slug);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-          reportedUnreadable.delete(slug);
-          return;
+          try { await fs.access(directory(slug)); }
+          catch (directoryError) {
+            if ((directoryError as NodeJS.ErrnoException).code === "ENOENT") {
+              reportedUnreadable.delete(slug);
+              return;
+            }
+          }
         }
         unreadable.add(slug);
         if (!reportedUnreadable.has(slug)) {

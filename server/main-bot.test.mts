@@ -67,6 +67,10 @@ test('malformed Bot records are skipped without replacing an unreadable selected
   assertMain(bots, null);
   assert.equal(await readFile(selectionFile, 'utf8'), savedSelection);
 
+  await rm(file('broken'));
+  assert.deepEqual((await registry.list()).map((bot) => bot.slug), ['healthy']);
+  assert.equal(await readFile(selectionFile, 'utf8'), savedSelection);
+
   await writeFile(file('broken'), JSON.stringify({ name: 'Recovered', createdAt: '2026-02-01T00:00:00Z' }));
   const recovered = await registry.list();
   assert.deepEqual(recovered.map((bot) => bot.slug), ['healthy', 'broken']);
@@ -92,6 +96,10 @@ test('unreadable Bot metadata logs once until that record is readable again', as
   try {
     await writeFile(file('broken'), '{');
     await registry.list();
+    await registry.list();
+    assert.equal(messages.length, 1);
+
+    await rm(file('broken'));
     await registry.list();
     assert.equal(messages.length, 1);
 
