@@ -65,7 +65,7 @@ export function sanitizeInstructions(value: string): string {
     .replaceAll("</memory>", "&lt;/memory&gt;");
 }
 
-async function readIfExists(file: string): Promise<string> {
+export async function readTextIfExists(file: string): Promise<string> {
   try {
     return await fs.readFile(file, "utf8");
   } catch (error) {
@@ -102,18 +102,18 @@ const targetFile = (target: InstructionsTarget) => path.join(target.botDir, targ
 
 /** An adopted Bot's instructions, sanitized, for the managed block. Empty when there are none. */
 export async function readAdoptedInstructions(botDir: string): Promise<string> {
-  return sanitizeInstructions(await readIfExists(path.join(botDir, ADOPTED_INSTRUCTIONS))).trim();
+  return sanitizeInstructions(await readTextIfExists(path.join(botDir, ADOPTED_INSTRUCTIONS))).trim();
 }
 
 /** The largest file the instructions end up in, so the tab can warn before a harness cuts it. */
 async function renderedBytes(target: InstructionsTarget, existing: string): Promise<number> {
   if (target.kind === "agents") return Buffer.byteLength(existing, "utf8");
-  const sizes = await Promise.all(target.renderedFiles.map(async (file) => Buffer.byteLength(await readIfExists(file), "utf8")));
+  const sizes = await Promise.all(target.renderedFiles.map(async (file) => Buffer.byteLength(await readTextIfExists(file), "utf8")));
   return Math.max(0, ...sizes);
 }
 
 async function current(target: InstructionsTarget) {
-  const existing = await readIfExists(targetFile(target));
+  const existing = await readTextIfExists(targetFile(target));
   if (target.kind === "agents") return { existing, ...customText(existing) };
   return { existing, managed: true, text: normalize(existing) };
 }

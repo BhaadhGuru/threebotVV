@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MANAGED_END, MANAGED_START, replaceCustom, splitManaged } from "./bot-template.mts";
-import { INSTRUCTION_LIMITS, readAdoptedInstructions, readInstructions, saveInstructions, sanitizeInstructions } from "./instructions.mts";
+import { INSTRUCTION_LIMITS, readAdoptedInstructions, readInstructions, readTextIfExists, saveInstructions, sanitizeInstructions } from "./instructions.mts";
 import { renderAgentsMd, mergeManaged } from "./bot-template.mts";
 
 const managed = `${MANAGED_START}\n# You are Alpha\n\nManaged text.\n${MANAGED_END}`;
@@ -67,6 +67,16 @@ test("a save with a stale revision returns the current text instead of overwriti
   assert.equal(result.code, "conflict");
   assert.match(result.text, /A newer edit/u);
   assert.equal(await readFile(join(dir, "AGENTS.md"), "utf8"), `${managed}\n\nA newer edit.\n`);
+});
+
+test("a failed managed-file read is not treated as empty content", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "instructions-unreadable-"));
+  t.after(() => rm(dir, { recursive: true }));
+  const file = join(dir, "AGENTS.md");
+  assert.equal(await readTextIfExists(file), "");
+  await mkdir(file);
+  await assert.rejects(() => readTextIfExists(file), { code: "EISDIR" });
+  assert.deepEqual(await readdir(file), []);
 });
 
 test("the owner's text cannot close the managed block or the memory element", () => {

@@ -14,7 +14,7 @@ import { WebSocketServer, WebSocket, type RawData } from "ws";
 import { renderAgentsMd, mergeManaged, type TemplateSettings } from "./bot-template.mts";
 import { memorySignature, readMemoryFiles, readSnapshot, saveMemoryFile, writeTextAtomic, type MemorySnapshot } from "./memory.mts";
 import { memoryTidyPrompt, setMemoryTidy, type MemoryTidyFrequency } from "./memory-tidy.mts";
-import { ADOPTED_INSTRUCTIONS, instructionTextError, readAdoptedInstructions, readInstructions, sanitizeInstructions, saveInstructions, type InstructionsTarget } from "./instructions.mts";
+import { ADOPTED_INSTRUCTIONS, instructionTextError, readAdoptedInstructions, readInstructions, readTextIfExists, sanitizeInstructions, saveInstructions, type InstructionsTarget } from "./instructions.mts";
 import { withFileLock } from "./file-lock.mts";
 import { tokenForBot, tokenMatches } from "./bot-token.mts";
 import { createSiteIcons, normalizeDomain } from "./site-icons.mts";
@@ -71,7 +71,7 @@ import { createRoomEngine } from "./room-turn.mts";
 import { createRoomRoutes } from "./rooms-routes.mts";
 import { PROJECT_TOOLS, createProjectTools } from "./projects-mcp.mts";
 import { createProjectRoutes } from "./projects-routes.mts";
-import { BETA_DEFAULTS, betaSettings, patchBeta, settleBetaDefaults } from "./beta.mts";
+import { BETA_DEFAULTS, betaSettings, patchBeta, settleBetaDefaults, type SavedSettings } from "./beta.mts";
 import { applyChatPermissions } from "./chat-permissions.mts";
 import { aggregateTurnUsage, createTelemetry, MIN_T3_FOR_TOKENS, versionAtLeast, type PayloadInput } from "./telemetry.mts";
 import { accountsFromBuckets, createUsageLedger, nextScanWatermark, turnsFromProjection, usageDays, usageEntryFilter, type UsageEntry } from "./bot-usage.mts";
@@ -573,15 +573,31 @@ const DEFAULT_SETTINGS = {
 };
 const settingsPath = path.join(appDir, "settings.json");
 // Settings → Beta: decide the Projects board's default once, before anything reads the settings.
-// An unreadable settings.json is left alone rather than replaced.
+async function readSavedSettings(): Promise<SavedSettings | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await fs.readFile(settingsPath, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+    return parsed as SavedSettings;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error("settings file could not be read; refusing to use defaults", { cause: error });
+  }
+}
 {
-  const saved = await readJson(settingsPath, undefined);
-  const settled = saved !== undefined || !existsSync(settingsPath) ? await settleBetaDefaults(saved, { projectsFile }) : null;
+  // An unreadable settings.json is left alone rather than replaced.
+  let saved: SavedSettings | undefined;
+  let readable = true;
+  try { saved = await readSavedSettings(); }
+  catch (error) {
+    readable = false;
+    console.error("settings: leaving unreadable settings.json untouched", error);
+  }
+  const settled = readable ? await settleBetaDefaults(saved, { projectsFile }) : null;
   if (settled) await writeJson(settingsPath, settled);
 }
 const siteIcons = createSiteIcons({ dir: path.join(appDir, "site-icons") });
 async function getSettings() {
-  const saved = (await readJson(settingsPath, {})) ?? {};
+  const saved = await readSavedSettings() ?? {};
   return { ...DEFAULT_SETTINGS, ...saved, beta: betaSettings(saved.beta) };
 }
 /** Keep the "chats can give permissions" block in each provider's global instructions in step with the switch (only when explicitly opted in via THREEBOT_ALLOW_GLOBAL_CONFIG=1). */
@@ -593,9 +609,12 @@ async function syncChatPermissions(enabled: boolean) {
   }
 }
 // On every start (including right after an install or update), so the block matches the saved switch.
-await syncChatPermissions((await getSettings()).chatPermissions);
+let startupSettings: Awaited<ReturnType<typeof getSettings>> | undefined;
+try { startupSettings = await getSettings(); }
+catch (error) { console.error("settings: couldn't read settings at startup; skipping chat-permission sync", error); }
+if (startupSettings) await syncChatPermissions(startupSettings.chatPermissions);
 /** The Projects board is a beta feature; off hides its routes, its Bot tools and its AGENTS.md section. */
-const projectsOn = async () => (await getSettings()).beta.projects;
+const projectsOn = async () => getSettings().then((settings) => settings.beta.projects, () => false);
 function botDir(slug: string) {
   if (!SLUG_RE.test(slug)) throw Object.assign(new Error("bad slug"), { status: 400 });
   return path.join(cfg.botsRoot, slug);
@@ -616,7 +635,8 @@ const mainBots = createMainBotRegistry({
     }
   },
   onBotChanged: async (bot) => {
-    await writeAgentsMd(bot, await getSettings()).catch((error) => console.error("refreshing Bot instructions failed", error));
+    try { await writeAgentsMd(bot, await getSettings()); }
+    catch (error) { console.error("refreshing Bot instructions failed", error); }
   },
 });
 const getBot = (slug: string) => mainBots.get(slug);
@@ -792,7 +812,7 @@ async function writeAgentsMdInner(bot: Bot, settings: TemplateSettings, snapshot
   const block = renderAgentsMd({ bot, settings, botsRoot: cfg.botsRoot, executor, memory, instructions });
   if (adoption) return writeAdoptedInstructions(adoption, block);
   const file = path.join(dir, "AGENTS.md");
-  const existing = await fs.readFile(file, "utf8").catch(() => "");
+  const existing = await readTextIfExists(file);
   const content = mergeManaged(existing, block);
   await writeTextAtomic(file, content);
   if (Buffer.byteLength(content, "utf8") > 24_000) console.warn(`[memory] ${bot.slug}'s AGENTS.md is over 24 KB; some harnesses may cut it`);
@@ -811,7 +831,7 @@ async function writeAdoptedInstructions(adoption: AdoptedBot, block: string) {
     if (!entry || entry.mode === "skipped") continue;
     const file = path.join(adoption.path, name);
     const text = name === CODEX_FILE && entry.mode === "created" ? withProjectAgents(block, await projectAgentsMd(adoption.path)) : block;
-    const content = mergeManaged(await fs.readFile(file, "utf8").catch(() => ""), text);
+    const content = mergeManaged(await readTextIfExists(file), text);
     await writeTextAtomic(file, content);
     if (Buffer.byteLength(content, "utf8") > 32_000) console.warn(`[memory] ${adoption.slug}'s ${name} is over 32 KB; Codex cuts project instructions there`);
   }
@@ -1576,18 +1596,20 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/settings" && req.method === "GET") return send(res, 200, await getSettings());
     if (p === "/api/settings" && req.method === "PUT") {
       const patch = await readBody(req);
-      const current = await getSettings();
-      const next = { ...current, ...patch };
-      if ("beta" in patch) next.beta = patchBeta(current.beta, patch.beta);
-      if ("codingWork" in patch) next.codingWork = codingWorkPatch(patch.codingWork);
-      if ("desktop" in patch) next.desktop = desktopPatch(patch.desktop);
-      if ("chatPermissions" in patch && typeof patch.chatPermissions !== "boolean") return send(res, 400, { error: "chatPermissions must be true or false" });
-      await writeJson(settingsPath, next);
-      if (next.chatPermissions !== current.chatPermissions) await syncChatPermissions(next.chatPermissions);
-      if (!next.beta.projects) projectRoutes.closeStreams();
-      if (next.beta.settleBotThreads && !current.beta.settleBotThreads) settleBots();
-      if ("rules" in patch || "userName" in patch || "timezone" in patch || "codingWork" in patch || "desktop" in patch || next.beta.projects !== current.beta.projects) await refreshAllAgentsMd();
-      return send(res, 200, next);
+      return await withFileLock(settingsPath, async () => {
+        const current = await getSettings();
+        const next = { ...current, ...patch };
+        if ("beta" in patch) next.beta = patchBeta(current.beta, patch.beta);
+        if ("codingWork" in patch) next.codingWork = codingWorkPatch(patch.codingWork);
+        if ("desktop" in patch) next.desktop = desktopPatch(patch.desktop);
+        if ("chatPermissions" in patch && typeof patch.chatPermissions !== "boolean") return send(res, 400, { error: "chatPermissions must be true or false" });
+        await writeJson(settingsPath, next);
+        if (next.chatPermissions !== current.chatPermissions) await syncChatPermissions(next.chatPermissions);
+        if (!next.beta.projects) projectRoutes.closeStreams();
+        if (next.beta.settleBotThreads && !current.beta.settleBotThreads) settleBots();
+        if ("rules" in patch || "userName" in patch || "timezone" in patch || "codingWork" in patch || "desktop" in patch || next.beta.projects !== current.beta.projects) await refreshAllAgentsMd();
+        return send(res, 200, next);
+      });
     }
     if (p === "/api/vault" || p.startsWith("/api/vault/")) return await vaultRoutes(req, res, p, url);
     if (p === "/api/push" && req.method === "GET") {
