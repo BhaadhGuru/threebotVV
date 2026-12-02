@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { activate, compareVersions, currentVersion, findRelease, homeDir, installRelease, installedRuntime, prune, rollback, run, runtimePaths, updateLogger } from "./release.mts";
 import { installService, restartService, serviceInstalled, serviceSpec, serviceSupported, uninstallService } from "./service.mts";
 import { randomBytes } from "node:crypto";
+import { addProfile, defaultT3SecretsDir, profileDirectory, readProfiles } from "./profiles.mts";
 import { createAccessStore, createTailscale, findCloudflared, hashPassword, installCloudflared, MIN_PASSWORD, pickServePort, serveOwner, tailnetUrl } from "./remote-access.mts";
 import { antigravityBridgeStatus, installAntigravityBridge, uninstallAntigravityBridge } from "./harness-bridge.mts";
 
@@ -23,6 +24,10 @@ Usage: threebot <command> [options]
                        --no-service     Write the settings only; start it yourself with \`threebot serve\`
                        --tailscale      Also reach it from your devices over Tailscale
   serve              Run the gateway in this terminal.
+  profile list       List local profiles and their app URLs.
+  profile add <id> --name <name> --port <n> --t3-url <url> --t3-token-file <file>
+                     Add a profile using a separate T3 Code environment.
+                       --t3-secrets-dir <dir>  T3's file delivery directory, if used.
   status [--json]    Show the version, the service, T3 Code and remote access.
   update [version]   Install the newest release (or <version>) and restart the service.
                        --check          Only say whether there is a newer release
@@ -52,7 +57,7 @@ function parseArgs(argv: string[]) {
     else if (a.startsWith("--")) {
       const [k, v] = a.slice(2).split("=", 2);
       if (v !== undefined) flags[k] = v;
-      else if (["port", "t3-url"].includes(k)) flags[k] = argv[++i];
+      else if (["port", "t3-url", "name", "t3-token-file", "t3-secrets-dir"].includes(k)) flags[k] = argv[++i];
       else flags[k] = true;
     } else rest.push(a);
   }
@@ -209,6 +214,35 @@ PORT=${port}
 async function serve() {
   process.env.THREEBOT_HOME ??= home;
   await import("./gateway.mts");
+}
+
+/** The default profile's T3 token, the way the gateway finds it, so `profile add` never sends it elsewhere. */
+function primaryToken() {
+  const file = settings().T3_TOKEN_FILE || tokenFile;
+  return settings().T3_TOKEN || (existsSync(file) ? readFileSync(file, "utf8").trim() : undefined);
+}
+
+async function profilesCommand(args: string[], flags: Flags) {
+  const [action, id] = args;
+  const port = portOf();
+  if (action === "list") {
+    const { entries } = profileDirectory(readProfiles(home, port), port, "personal", home);
+    if (flags.json) return say(JSON.stringify(entries, null, 2));
+    for (const p of entries) say(`${p.name} (${p.id}): ${p.url}${p.archived ? " · archived" : ""}`);
+    return;
+  }
+  if (action !== "add" || !id || typeof flags.name !== "string" || typeof flags.port !== "string"
+      || typeof flags["t3-url"] !== "string" || typeof flags["t3-token-file"] !== "string") {
+    fail("Usage: threebot profile add <id> --name <name> --port <n> --t3-url <url> --t3-token-file <file>");
+  }
+  const token = (await fs.readFile(flags["t3-token-file"], "utf8")).trim();
+  const profile = await addProfile({
+    home, primaryPort: port, primaryT3Url: settings().T3_URL || "http://127.0.0.1:3773",
+    primaryT3SecretsDir: defaultT3SecretsDir(), primaryToken: primaryToken(),
+    id, name: flags.name, port: Number(flags.port), t3Url: flags["t3-url"], token,
+    t3SecretsDir: typeof flags["t3-secrets-dir"] === "string" ? flags["t3-secrets-dir"] : undefined,
+  });
+  say(`Added ${profile.name}. Turn on Settings → Beta → User profiles, or restart Threebot if it's already on, to open it from the profile switcher.`);
 }
 
 async function status(flags: Flags) {
@@ -393,6 +427,7 @@ try {
   else if (!command || flags.help || command === "help") say(HELP);
   else if (command === "up") await up(flags);
   else if (command === "serve") await serve();
+  else if (command === "profile") await profilesCommand(args, flags);
   else if (command === "status") await status(flags);
   else if (command === "update") await update(flags, args);
   else if (command === "rollback") await rollbackCommand();

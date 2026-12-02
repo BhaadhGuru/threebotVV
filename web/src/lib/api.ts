@@ -44,6 +44,7 @@ export type AccessState = {
   tunnel: { enabled: boolean; url: string | null; error: string | null; available: boolean };
   cloudflareAccess: { emails: string[]; url: string | null } | null;
   landingOnly: boolean;
+  localOnly?: boolean;
 };
 
 /** Settings → Usage stats. `choice` is null until the user has answered the one-time question. */
@@ -69,9 +70,25 @@ export type AuditEntry = {
   details: Record<string, unknown> | null;
 };
 
+export type ProfileColor = "slate" | "blue" | "green" | "purple" | "rose" | "amber";
+export type ProfileAvatar = "initials" | "person" | "work" | "book" | "code" | "star";
+export type UserProfile = { id: string; name: string; url: string; color?: ProfileColor; avatar?: ProfileAvatar; archived?: boolean };
+export type ProfileDirectory = { current: string; entries: UserProfile[] };
+export type ProfileConnection = {
+  url: string; label?: string | null; version?: string | null;
+  status: "connected" | "offline" | "different-environment" | "token-required" | "unchecked" | "archived";
+  gateway?: "available" | "unavailable" | "archived";
+};
 export type BotMapEdge = { from: string; to: string; count: number };
 
 export const api = {
+  profiles: (signal?: AbortSignal) => req<ProfileDirectory | null>("/api/profiles", { signal, cache: "no-store" }),
+  profileConnections: (signal?: AbortSignal) =>
+    req<{ connections: Record<string, ProfileConnection> }>("/api/profile-connections", { signal, cache: "no-store" }),
+  addProfile: (input: { name: string; color: ProfileColor; avatar: ProfileAvatar; t3Url: string; token: string; t3SecretsDir?: string }) =>
+    req<ProfileDirectory & { created: string }>("/api/profiles", { method: "POST", body: JSON.stringify(input) }),
+  editProfile: (id: string, patch: { name?: string; color?: ProfileColor; avatar?: ProfileAvatar; archived?: boolean; t3Token?: string }) =>
+    req<ProfileDirectory>(`/api/profiles/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
   botMap: (signal?: AbortSignal) => req<{ edges: BotMapEdge[]; unread: string[] }>("/api/bot-map", { signal }),
   machines: (fresh = false) => req<{ machines: Machine[]; linksSupported: boolean }>(`/api/machines${fresh ? "?fresh=1" : ""}`),
   pairMachine: (environmentId: string, code: string, url?: string) => req<{ environmentId: string; baseUrl: string }>(`/api/machines/${encodeURIComponent(environmentId)}/pair`, { method: "POST", body: JSON.stringify({ code, ...(url ? { url } : {}) }) }),

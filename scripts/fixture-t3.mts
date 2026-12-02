@@ -100,8 +100,11 @@ export type FixtureLink = {
 };
 export const FIXTURE_PAIRING_CODE = 'FIXTURE-PAIR-ONLY';
 
-export async function startFakeT3(root: string, port = 0, { scenario = 'basic', executor, environmentId = 'fixture-only', links }: {
+export async function startFakeT3(root: string, port = 0, { scenario = 'basic', executor, environmentId = 'fixture-only', links, observeRequest, tokens = ['fixture-only', 'fixture-renewed'] }: {
   scenario?: string; executor?: { app: string; connection: string }; environmentId?: string; links?: FixtureLink[];
+  observeRequest?: (request: { path: string; credentialed: boolean; authorization?: string }) => void;
+  /** Bearer tokens /api/auth/session accepts. */
+  tokens?: string[];
 } = {}) {
   validateScenario(scenario);
   const samples = samplesFor(scenario);
@@ -307,6 +310,10 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url!, 'http://127.0.0.1');
+      observeRequest?.({ path: url.pathname, credentialed: Boolean(req.headers.authorization), authorization: req.headers.authorization });
+      if (url.pathname === '/api/auth/session' && req.method === 'GET') {
+        return json(res, 200, { authenticated: tokens.some((token) => req.headers.authorization === `Bearer ${token}`) });
+      }
       if (url.pathname === '/api/auth/websocket-ticket/rpc' && req.method === 'POST') return json(res, 200, { ticket: 'fixture-only' });
       if (url.pathname === '/api/projects' && req.method === 'GET') return json(res, 200, { projects });
       if (scenario === 'release-notes' && url.pathname === '/fixture/releases' && req.method === 'GET') return json(res, 200, fixtureReleases(String(url.searchParams.get('current'))).list);
@@ -565,6 +572,10 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
         fail(ws, id, interactions ? 'Unavailable in local fixture. No real T3 or model is connected.' : `Unavailable in local fixture: ${tag}${payload.type ? ` (${payload.type})` : ''}. No real T3 or model is connected.`);
       } catch { ws.close(1003, 'Invalid fixture RPC'); }
     });
+  });
+  if (observeRequest) server.prependListener('upgrade', req => {
+    const url = new URL(req.url!, 'http://127.0.0.1');
+    observeRequest({ path: url.pathname, credentialed: Boolean(req.headers.authorization) || url.searchParams.has('wsTicket'), authorization: req.headers.authorization });
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   return {

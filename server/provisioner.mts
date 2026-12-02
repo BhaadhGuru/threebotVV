@@ -46,8 +46,8 @@ export async function seedInstructions(bot: Bot, { writeInstructions, saveBot, l
   return "written";
 }
 
-export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings, writeInstructions, intervalMs = 5000 }: {
-  t3Url: string; token: string; listBots: () => Promise<Bot[]>; saveBot: (slug: string, patch: BotPatch) => Promise<unknown>;
+export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings, writeInstructions, beforeRequest, intervalMs = 5000 }: {
+  t3Url: string; token: string; beforeRequest?: () => Promise<unknown>; listBots: () => Promise<Bot[]>; saveBot: (slug: string, patch: BotPatch) => Promise<unknown>;
   getSettings: () => Promise<ProvisionerSettings>; intervalMs?: number;
   /** Writes a Bot's standing instructions into its AGENTS.md; absent in tests that don't need files. */
   writeInstructions?: (bot: Bot, text: string) => Promise<unknown>;
@@ -57,7 +57,7 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
 
   async function connect() {
     if (client) return client;
-    const c = new T3Client({ baseUrl: t3Url, token, clientLabel: "bot-gateway" });
+    const c = new T3Client({ baseUrl: t3Url, token, clientLabel: "bot-gateway", beforeRequest });
     await c.connect();
     c.ws.addEventListener("close", () => {
       if (client === c) client = null;

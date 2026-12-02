@@ -1,0 +1,488 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { after, afterEach, beforeEach, test } from "node:test";
+import { MessageChannel } from "node:worker_threads";
+import { Window } from "happy-dom";
+import { buildOnce, domWindow, entryChunk } from "./support.mts";
+
+type ProfileDirectory = {
+  current: string;
+  entries: Array<{ id: string; name: string; url: string; color?: string; avatar?: string; archived?: boolean }>;
+};
+
+const channels: MessageChannel[] = [];
+globalThis.MessageChannel = class extends MessageChannel {
+  constructor() { super(); channels.push(this); }
+};
+
+const window = domWindow(new Window({
+  url: "http://127.0.0.1:3780/",
+  width: 1024,
+  height: 844,
+  settings: { device: { prefersReducedMotion: "reduce" } },
+}));
+for (const key of [
+  "window", "document", "navigator", "HTMLElement", "HTMLInputElement", "Element", "Node",
+  "Event", "MouseEvent", "KeyboardEvent", "PointerEvent", "localStorage", "sessionStorage",
+  "location", "history", "requestAnimationFrame", "cancelAnimationFrame", "ResizeObserver", "IntersectionObserver",
+]) {
+  Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
+}
+globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+window.HTMLElement.prototype.getClientRects = function (this: HTMLElement) {
+  return (this.hidden ? [] : [{ width: 32, height: 32 }]) as unknown as DOMRectList;
+};
+
+const src = fileURLToPath(new URL("../src/", import.meta.url));
+const bundle = await buildOnce({
+  configFile: false,
+  logLevel: "silent",
+  define: { "process.env.NODE_ENV": '"development"' },
+  plugins: [{
+    name: "profiles-test-entry",
+    resolveId: (id) => id.endsWith("virtual:profiles-tests") ? "\0profiles-tests" : undefined,
+    load: (id) => id === "\0profiles-tests" ? `
+      export { createElement, act, useState } from "react";
+      export { createRoot } from "react-dom/client";
+      export { ProfileSwitcher } from ${JSON.stringify(`${src}components/ProfileSwitcher.tsx`)};
+      export { ProfileManager } from ${JSON.stringify(`${src}components/ProfileManager.tsx`)};
+      export { RemoteAccessPane } from ${JSON.stringify(`${src}components/RemoteAccess.tsx`)};
+      export { MobileDialog } from ${JSON.stringify(`${src}components/MobileDialog.tsx`)};
+      export { api } from ${JSON.stringify(`${src}lib/api.ts`)};
+      export { useApp } from ${JSON.stringify(`${src}store/context.ts`)};` : undefined,
+  }],
+  ssr: { noExternal: true },
+  build: { ssr: "virtual:profiles-tests", write: false },
+});
+
+const testDir = await mkdtemp(join(tmpdir(), "bot-profiles-web-"));
+const testEntry = join(testDir, "components.mjs");
+await writeFile(testEntry, entryChunk(bundle).code);
+const { createElement: h, act, useState, createRoot, ProfileSwitcher, ProfileManager, RemoteAccessPane, MobileDialog, useApp } =
+  await import(pathToFileURL(testEntry).href);
+
+after(async () => {
+  for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
+  await window.happyDOM.close();
+  await rm(testDir, { recursive: true, force: true });
+});
+
+type FetchCall = { url: string; method: string; body?: unknown };
+let root: ReturnType<typeof createRoot>;
+let host: HTMLElement;
+let calls: FetchCall[];
+let handler: (url: string, init: RequestInit) => Promise<Response>;
+
+const flush = () => act(async () => {
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+});
+const render = async (element: unknown) => {
+  await act(async () => { root.render(element); });
+  await flush();
+};
+const click = async (el: Element | null | undefined) => {
+  assert.ok(el instanceof HTMLElement, "clickable element exists");
+  await act(async () => { el.click(); });
+  await flush();
+};
+const setInput = async (el: HTMLInputElement | null | undefined, value: string) => {
+  assert.ok(el, "input element exists");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new window.Event("input", { bubbles: true }));
+    el.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+};
+const findButton = (text: string, scope: ParentNode = document) =>
+  [...scope.querySelectorAll("button")].find((el) => el.textContent?.trim() === text);
+const inputByLabel = (labelText: string, scope: ParentNode = document): HTMLInputElement | undefined => {
+  const label = [...scope.querySelectorAll("label")].find((el) => el.textContent?.includes(labelText));
+  return label?.querySelector("input") ?? undefined;
+};
+
+const baseDirectory: ProfileDirectory = {
+  current: "personal",
+  entries: [
+    { id: "personal", name: "Personal", url: "http://127.0.0.1:3780" },
+    { id: "work", name: "Work", url: "http://work.threebot.localhost:3781", color: "blue", avatar: "work" },
+    { id: "old", name: "Old", url: "http://old.threebot.localhost:3782", archived: true },
+  ],
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  history.replaceState(null, "", "http://127.0.0.1:3780/");
+  calls = [];
+  handler = async () => Response.json({});
+  globalThis.fetch = (async (url: string | URL | Request, init: RequestInit = {}) => {
+    const rawUrl = String(url);
+    const method = init.method ?? "GET";
+    const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
+    calls.push({ url: rawUrl, method, body });
+    return handler(rawUrl, init);
+  }) as typeof fetch;
+  host = document.createElement("main");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => { root.unmount(); });
+  document.body.replaceChildren();
+});
+
+test("ProfileSwitcher renders nothing when /api/profiles returns null", async () => {
+  handler = async (url) => {
+    if (url === "/api/profiles") return Response.json(null);
+    throw new Error(`Unexpected ${url}`);
+  };
+  await render(h(ProfileSwitcher));
+  assert.equal(host.textContent, "");
+  assert.equal(document.querySelector('[aria-haspopup="menu"]'), null);
+});
+
+test("ProfileSwitcher appears when Settings → Beta → User profiles is switched on, and goes when it's off", async () => {
+  let enabled = false;
+  handler = async (url) => {
+    if (url === "/api/profiles") return Response.json(enabled ? baseDirectory : null);
+    throw new Error(`Unexpected ${url}`);
+  };
+  const setBeta = (profiles: boolean) => act(async () => { useApp.setState({ settings: { beta: { projects: false, profiles } } }); });
+  await setBeta(false);
+  await render(h(ProfileSwitcher));
+  assert.equal(document.querySelector('[aria-haspopup="menu"]'), null);
+  enabled = true;
+  await setBeta(true);
+  await flush();
+  assert.ok(document.querySelector('[aria-haspopup="menu"]'), "switcher shows once the beta is on");
+  enabled = false;
+  await setBeta(false);
+  await flush();
+  assert.equal(document.querySelector('[aria-haspopup="menu"]'), null, "switcher goes when the beta is off");
+  await act(async () => { useApp.setState({ settings: null }); });
+});
+
+test("ProfileSwitcher menu filters archived profiles, marks Current, and opens ProfileManager inline", async () => {
+  handler = async (url) => {
+    if (url === "/api/profiles") return Response.json(baseDirectory);
+    if (url === "/api/profile-connections") return Response.json({ connections: {} });
+    throw new Error(`Unexpected ${url}`);
+  };
+  await render(h(ProfileSwitcher));
+  const trigger = document.querySelector('[aria-label^="Switch profile"]');
+  await click(trigger);
+
+  const items = [...document.querySelectorAll('[role="menuitem"]')];
+  const labels = items.map((el) => el.textContent ?? "");
+  assert.ok(labels.some((t) => t.includes("Personal") && t.includes("Current")));
+  assert.ok(labels.some((t) => t.includes("Work")));
+  assert.equal(labels.some((t) => t.includes("Old")), false);
+
+  const personalItem = items.find((el) => el.textContent?.includes("Personal")) as HTMLButtonElement;
+  assert.equal(personalItem.disabled, true);
+
+  await click(items.find((el) => el.textContent?.includes("Manage profiles")));
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.ok(dialog);
+  assert.match(dialog.textContent ?? "", /Manage profiles/);
+});
+
+test("ProfileSwitcher honors ?profiles=manage and ?profiles=add and strips the query param", async () => {
+  handler = async (url) => {
+    if (url === "/api/profiles") return Response.json(baseDirectory);
+    if (url === "/api/profile-connections") return Response.json({ connections: {} });
+    throw new Error(`Unexpected ${url}`);
+  };
+
+  history.replaceState(null, "", "/?profiles=manage&keep=1");
+  await render(h(ProfileSwitcher));
+  assert.match(document.querySelector('[role="dialog"]')?.textContent ?? "", /Manage profiles/);
+  assert.equal(new URL(location.href).searchParams.get("profiles"), null);
+  assert.equal(new URL(location.href).searchParams.get("keep"), "1");
+
+  await act(async () => { root.unmount(); });
+  root = createRoot(host);
+  history.replaceState(null, "", "/?profiles=add");
+  await render(h(ProfileSwitcher));
+  assert.match(document.querySelector('[role="dialog"]')?.textContent ?? "", /Add profile/);
+  assert.equal(new URL(location.href).searchParams.get("profiles"), null);
+});
+
+test("ProfileSwitcher honors Show on startup once per session and skips on ?profiles=switch", async () => {
+  handler = async (url) => {
+    if (url === "/api/profiles") return Response.json(baseDirectory);
+    if (url === "/api/profile-connections") return Response.json({ connections: {} });
+    throw new Error(`Unexpected ${url}`);
+  };
+
+  localStorage.setItem("threebot.profile-picker-on-startup", "true");
+  await render(h(ProfileSwitcher));
+  assert.match(document.querySelector('[role="dialog"]')?.textContent ?? "", /Choose a profile/);
+  assert.equal(sessionStorage.getItem("threebot.profile-picker-on-startup"), "true");
+
+  // Second mount in the same browser session does not reopen the startup picker.
+  await act(async () => { root.unmount(); });
+  root = createRoot(host);
+  await render(h(ProfileSwitcher));
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+
+  // Explicit ?profiles=switch suppresses the startup picker even in a fresh session.
+  sessionStorage.clear();
+  history.replaceState(null, "", "/?profiles=switch");
+  await act(async () => { root.unmount(); });
+  root = createRoot(host);
+  await render(h(ProfileSwitcher));
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.equal(new URL(location.href).searchParams.get("profiles"), null);
+});
+
+test("ProfileManager renders connection states, Open T3 Code links, and Renew token actions", async () => {
+  const dir = {
+    current: "personal",
+    entries: [
+      { id: "personal", name: "Personal", url: "http://127.0.0.1:3780" },
+      { id: "work", name: "Work", url: "http://work.threebot.localhost:3781" },
+      { id: "lab", name: "Lab", url: "http://lab.threebot.localhost:3782" },
+      { id: "moved", name: "Moved", url: "http://moved.threebot.localhost:3783" },
+      { id: "old", name: "Old", url: "http://old.threebot.localhost:3784", archived: true },
+    ],
+  };
+  handler = async (url) => {
+    if (url === "/api/profile-connections") {
+      return Response.json({
+        connections: {
+          personal: { url: "http://127.0.0.1:3773", label: "Main", version: "0.1.9", status: "token-required", gateway: "available" },
+          work: { url: "http://127.0.0.1:4773", label: "Work", status: "connected", gateway: "available" },
+          lab: { url: "http://127.0.0.1:5773", status: "offline", gateway: "available" },
+          moved: { url: "http://127.0.0.1:6773", status: "different-environment", gateway: "available" },
+          old: { url: "http://127.0.0.1:7773", status: "archived", gateway: "archived" },
+        },
+      });
+    }
+    throw new Error(`Unexpected ${url}`);
+  };
+
+  function Harness() {
+    const [pane, setPane] = useState("manage");
+    const [directory, setDirectory] = useState(dir);
+    return pane ? h(ProfileManager, { pane, setPane, directory, setDirectory, startup: false, setStartup: () => {} }) : null;
+  }
+  await render(h(Harness));
+
+  const dialogText = document.querySelector('[role="dialog"]')?.textContent ?? "";
+  assert.match(dialogText, /Token rejected/);
+  assert.match(dialogText, /Connected/);
+  assert.match(dialogText, /Offline/);
+  assert.match(dialogText, /Environment changed/);
+  assert.match(dialogText, /Archived/);
+
+  // Open T3 Code only appears for personal (token-required) and work (connected), not offline/different-environment/archived.
+  const t3Links = [...document.querySelectorAll("a")].filter((a) => a.textContent?.includes("Open T3 Code"));
+  assert.deepEqual(t3Links.map((a) => a.getAttribute("href")), ["http://127.0.0.1:3773", "http://127.0.0.1:4773"]);
+
+  // Renew token button does not appear for personal even when personal has token-required.
+  assert.equal(findButton("Renew token"), undefined);
+
+  // Now check Renew token appears for non-personal profile with token-required.
+  handler = async (url) => {
+    if (url === "/api/profile-connections") {
+      return Response.json({
+        connections: {
+          personal: { url: "http://127.0.0.1:3773", status: "connected", gateway: "available" },
+          work: { url: "http://127.0.0.1:4773", status: "token-required", gateway: "available" },
+        },
+      });
+    }
+    throw new Error(`Unexpected ${url}`);
+  };
+  await click(findButton("Check connections"));
+  assert.ok(findButton("Renew token"));
+});
+
+test("ProfileManager Add profile always asks for the profile's own T3 Code environment", async () => {
+  handler = async (url) => {
+    if (url === "/api/profile-connections") return Response.json({ connections: {} });
+    throw new Error(`Unexpected ${url}`);
+  };
+  await render(h(ProfileManager, { pane: "add", setPane: () => {}, directory: baseDirectory, setDirectory: () => {}, startup: false, setStartup: () => {} }));
+  assert.equal(inputByLabel("T3 Code URL")?.required, true);
+  assert.equal(inputByLabel("T3 Code access token")?.required, true);
+  assert.equal(document.querySelector("select"), null, "no option to reuse the default T3 Code connection");
+});
+
+test("ProfileManager Add profile submits optional t3SecretsDir and surfaces server errors", async () => {
+  let failAdd = true;
+  const createdDirectory = {
+    current: "personal",
+    entries: [
+      ...baseDirectory.entries,
+      { id: "research", name: "Research", url: "http://research.threebot.localhost:3783", color: "purple", avatar: "code" },
+    ],
+  };
+  handler = async (url, init) => {
+    if (url === "/api/profile-connections") return Response.json({ connections: {} });
+    if (url === "/api/profiles" && init.method === "POST") {
+      if (failAdd) return Response.json({ error: "Choose a different T3 Code environment" }, { status: 400 });
+      return Response.json({ ...createdDirectory, created: "research" }, { status: 201 });
+    }
+    throw new Error(`Unexpected ${url}`);
+  };
+
+  function Harness() {
+    const [pane, setPane] = useState("add");
+    const [directory, setDirectory] = useState(baseDirectory);
+    return pane ? h(ProfileManager, { pane, setPane, directory, setDirectory, startup: false, setStartup: () => {} }) : null;
+  }
+  await render(h(Harness));
+
+  await setInput(inputByLabel("Profile name"), "Research");
+  await click(document.querySelector('input[name="profile-color"][aria-label="purple"]'));
+  await click(document.querySelector('input[name="profile-avatar"][aria-label="Code"]'));
+  await setInput(inputByLabel("T3 Code URL"), "http://127.0.0.1:4773");
+  await setInput(inputByLabel("T3 Code access token"), "tok-123");
+  await setInput(inputByLabel("T3 secrets directory (optional)"), "/home/test/.t3-extra/userdata/secrets/files");
+
+  await click(findButton("Add profile"));
+  assert.equal(document.querySelector('[role="alert"]')?.textContent, "Choose a different T3 Code environment");
+
+  failAdd = false;
+  await click(findButton("Add profile"));
+
+  const postCalls = calls.filter((c) => c.url === "/api/profiles" && c.method === "POST");
+  assert.equal(postCalls.length, 2);
+  assert.deepEqual(postCalls[1].body, {
+    name: "Research",
+    color: "purple",
+    avatar: "code",
+    t3Url: "http://127.0.0.1:4773",
+    token: "tok-123",
+    t3SecretsDir: "/home/test/.t3-extra/userdata/secrets/files",
+  });
+  assert.match(document.querySelector('[role="dialog"]')?.textContent ?? "", /Manage profiles/);
+  assert.match(document.querySelector('[role="dialog"]')?.textContent ?? "", /Research/);
+});
+
+test("ProfileManager Edit, Archive/Restore, and Renew token dispatch expected PATCH payloads", async () => {
+  let directoryState = structuredClone(baseDirectory);
+  handler = async (url, init) => {
+    if (url === "/api/profile-connections") {
+      return Response.json({
+        connections: {
+          personal: { url: "http://127.0.0.1:3773", status: "connected", gateway: "available" },
+          work: { url: "http://127.0.0.1:4773", status: "token-required", gateway: "available" },
+          old: { url: "http://127.0.0.1:5773", status: "archived", gateway: "archived" },
+        },
+      });
+    }
+    if (url === "/api/profiles/work" && init.method === "PATCH") {
+      const patch = JSON.parse(String(init.body));
+      if (patch.name) {
+        directoryState = {
+          ...directoryState,
+          entries: directoryState.entries.map((e) => e.id === "work" ? { ...e, name: patch.name, color: patch.color, avatar: patch.avatar } : e),
+        };
+      }
+      if (typeof patch.archived === "boolean") {
+        directoryState = {
+          ...directoryState,
+          entries: directoryState.entries.map((e) => e.id === "work" ? { ...e, archived: patch.archived } : e),
+        };
+      }
+      return Response.json(directoryState);
+    }
+    if (url === "/api/profiles/old" && init.method === "PATCH") {
+      directoryState = {
+        ...directoryState,
+        entries: directoryState.entries.map((e) => e.id === "old" ? { ...e, archived: false } : e),
+      };
+      return Response.json(directoryState);
+    }
+    throw new Error(`Unexpected ${url}`);
+  };
+
+  function Harness() {
+    const [pane, setPane] = useState("manage");
+    const [directory, setDirectory] = useState(directoryState);
+    return pane ? h(ProfileManager, { pane, setPane, directory, setDirectory, startup: false, setStartup: () => {} }) : null;
+  }
+  await render(h(Harness));
+
+  // Edit Work
+  await click(document.querySelector('button[aria-label="Edit Work"]'));
+  await setInput(inputByLabel("Profile name"), "Work Edited");
+  await click(document.querySelector('input[name="profile-color"][aria-label="green"]'));
+  await click(findButton("Save"));
+  assert.deepEqual(calls.find((c) => c.url === "/api/profiles/work" && c.method === "PATCH")?.body, {
+    name: "Work Edited",
+    color: "green",
+    avatar: "work",
+  });
+  assert.match(document.querySelector('[role="dialog"]')?.textContent ?? "", /Work Edited/);
+
+  // Renew token
+  await click(findButton("Renew token"));
+  await setInput(inputByLabel("New T3 Code access token"), "new-tok-999");
+  await click(findButton("Reconnect profile"));
+  const patchCalls = calls.filter((c) => c.url === "/api/profiles/work" && c.method === "PATCH");
+  assert.deepEqual(patchCalls.at(-1)?.body, { t3Token: "new-tok-999" });
+
+  // Archive Work
+  await click(document.querySelector('button[aria-label="Archive Work Edited"]'));
+  await click(findButton("Archive profile"));
+  assert.deepEqual(calls.filter((c) => c.url === "/api/profiles/work" && c.method === "PATCH").at(-1)?.body, { archived: true });
+
+  // Restore Old
+  const oldRow = [...document.querySelectorAll("li")].find((li) => li.textContent?.includes("Old"));
+  await click(findButton("Restore", oldRow));
+  assert.deepEqual(calls.find((c) => c.url === "/api/profiles/old" && c.method === "PATCH")?.body, { archived: false });
+});
+
+test("RemoteAccessPane with localOnly shows local sign-in only and hides Tailscale and Cloudflare", async () => {
+  handler = async (url) => {
+    if (url === "/api/access") {
+      return Response.json({
+        password: { set: false, fromEnv: false },
+        tailscale: { installed: true, enabled: false, url: null, users: [], error: null, fromEnv: false },
+        tunnel: { enabled: false, url: null, error: null, available: true },
+        cloudflareAccess: null,
+        landingOnly: false,
+        localOnly: true,
+      });
+    }
+    throw new Error(`Unexpected ${url}`);
+  };
+  await render(h(RemoteAccessPane));
+  const text = host.textContent ?? "";
+  assert.match(text, /This profile is available on this device/);
+  assert.match(text, /Local sign-in/);
+  assert.match(text, /Require a password to open this profile/);
+  assert.doesNotMatch(text, /Tailscale/);
+  assert.doesNotMatch(text, /Cloudflare/);
+});
+
+test("MobileDialog with localOnly shows local-only message and hides Tailscale and Cloudflare", async () => {
+  handler = async (url) => {
+    if (url === "/api/access") {
+      return Response.json({
+        password: { set: false, fromEnv: false },
+        tailscale: { installed: true, enabled: true, url: "https://example.ts.net", users: [], error: null, fromEnv: false },
+        tunnel: { enabled: false, url: null, error: null, available: true },
+        cloudflareAccess: null,
+        landingOnly: false,
+        localOnly: true,
+      });
+    }
+    throw new Error(`Unexpected ${url}`);
+  };
+  await render(h(MobileDialog));
+  const dialogText = document.querySelector('[role="dialog"]')?.textContent ?? "";
+  assert.match(dialogText, /This profile is only available on this device/);
+  assert.match(dialogText, /Personal profile/);
+  assert.doesNotMatch(dialogText, /Tailscale/);
+  assert.doesNotMatch(dialogText, /Cloudflare/);
+});
