@@ -53,10 +53,10 @@ test('legacy duplicates migrate once to a deterministic visible main; selection 
 });
 
 test('malformed Bot records are skipped without replacing an unreadable selected Main Bot', async (t) => {
-  const { registry, botsRoot, file } = await fixture(t, { broken: {}, healthy: { primary: true }, alsoBroken: {}, badFields: {} });
+  const { registry, botsRoot, file } = await fixture(t, { broken: {}, healthy: { primary: true }, 'also-broken': {}, 'bad-fields': {} });
   await writeFile(file('broken'), '{');
-  await writeFile(file('alsoBroken'), '[]');
-  await writeFile(file('badFields'), JSON.stringify({ hidden: 'false' }));
+  await writeFile(file('also-broken'), '[]');
+  await writeFile(file('bad-fields'), JSON.stringify({ hidden: 'false' }));
   const selectionFile = path.join(botsRoot, '.botapp', 'main-bot.json');
   await mkdir(path.dirname(selectionFile), { recursive: true });
   const savedSelection = '{ "slug": "broken" }\n';
@@ -72,6 +72,16 @@ test('malformed Bot records are skipped without replacing an unreadable selected
   assert.deepEqual(recovered.map((bot) => bot.slug), ['healthy', 'broken']);
   assertMain(recovered, 'broken');
   assert.equal(JSON.parse(await readFile(selectionFile, 'utf8')).slug, 'broken');
+});
+
+test('a save never writes metadata the registry would skip', async (t) => {
+  const { registry, file } = await fixture(t, { alpha: { name: 'Alpha' } });
+  await registry.list();
+  const before = await readFile(file('alpha'), 'utf8');
+  await assert.rejects(registry.save('alpha', { label: 123 }), { status: 400 });
+  await assert.rejects(registry.save('alpha', { pinned: 'yes' }), { status: 400 });
+  assert.equal(await readFile(file('alpha'), 'utf8'), before);
+  assert.deepEqual((await registry.list()).map((bot) => bot.slug), ['alpha']);
 });
 
 test('unreadable Bot metadata logs once until that record is readable again', async (t) => {

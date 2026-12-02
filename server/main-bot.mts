@@ -35,6 +35,21 @@ async function readJson<T>(file: string, fallback: T): Promise<any> {
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback; throw error; }
 }
 
+/** Why a parsed bot.json can't be loaded as a Bot, or null when its known fields have usable types. */
+function metadataProblem(meta: any): string | null {
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return "metadata must be an object";
+  for (const key of ["name", "label", "shape", "color", "createdAt", "updatedAt"]) {
+    if (meta[key] !== undefined && typeof meta[key] !== "string") return `${key} must be a string`;
+  }
+  for (const key of ["section", "projectId", "mainThreadId"]) {
+    if (meta[key] !== undefined && meta[key] !== null && typeof meta[key] !== "string") return `${key} must be a string or null`;
+  }
+  for (const key of ["pinned", "hidden", "primary", "creator", "notifications"]) {
+    if (meta[key] !== undefined && typeof meta[key] !== "boolean") return `${key} must be a boolean`;
+  }
+  return null;
+}
+
 async function writeJson(file: string, value: unknown) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(`${file}.tmp`, JSON.stringify(value, null, 2) + "\n");
@@ -80,16 +95,8 @@ export function createMainBotRegistry({
       try {
         const file = metadataFile(slug);
         const meta = JSON.parse(await fs.readFile(file, "utf8"));
-        if (!meta || typeof meta !== "object" || Array.isArray(meta)) throw new Error("metadata must be an object");
-        for (const key of ["name", "label", "shape", "color", "createdAt", "updatedAt"] as const) {
-          if (meta[key] !== undefined && typeof meta[key] !== "string") throw new Error(`metadata ${key} must be a string`);
-        }
-        for (const key of ["section", "projectId", "mainThreadId"] as const) {
-          if (meta[key] !== undefined && meta[key] !== null && typeof meta[key] !== "string") throw new Error(`metadata ${key} must be a string or null`);
-        }
-        for (const key of ["pinned", "hidden", "primary", "creator", "notifications"] as const) {
-          if (meta[key] !== undefined && typeof meta[key] !== "boolean") throw new Error(`metadata ${key} must be a boolean`);
-        }
+        const problem = metadataProblem(meta);
+        if (problem) throw new Error(problem);
         const workspaceRoot = directory(slug);
         const createdAt = typeof meta.createdAt === "string" && meta.createdAt ? meta.createdAt : (await fs.stat(file)).birthtime.toISOString();
         bots.push({
@@ -98,7 +105,6 @@ export function createMainBotRegistry({
           ...meta, name: typeof meta.name === "string" && meta.name.trim() ? meta.name : slug,
           ...(meta.material !== undefined ? { material: avatarMaterial(meta.material) } : {}),
           creator: meta.creator === true, createdAt,
-          updatedAt: typeof meta.updatedAt === "string" ? meta.updatedAt : undefined,
           slug, workspaceRoot, adopted: Boolean(entry), environmentId: entry?.environmentId ?? "local",
           dataDir: entry ? path.join(workspaceRoot, ADOPTED_DATA) : workspaceRoot,
         });
@@ -203,6 +209,9 @@ export function createMainBotRegistry({
       if ("material" in clean) clean.material = avatarMaterial(clean.material);
       const next = { ...current, ...clean, slug, primary: current?.primary ?? false, updatedAt: new Date().toISOString() };
       if (requestedMain === true) next.hidden = false;
+      // The loader skips a record with the wrong field types, so never write one.
+      const problem = metadataProblem(withoutDerived(next));
+      if (problem) throw failure(problem, 400);
       await persistMetadata(next);
       const updated = requestedMain === true ? await choose(slug) : await reconcile(patch.creator === true ? slug : undefined);
       // Just written, so the reload has it.
