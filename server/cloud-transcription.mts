@@ -197,7 +197,12 @@ export function relayLiveDictation(client: LiveSocket, upstream: LiveSocket, { m
   let closed = false;
   let awaitingFlush = false;
   let connectTimer: ReturnType<typeof setTimeout> | undefined;
-  const toClient = (event: object) => { if (client.readyState === OPEN) client.send(JSON.stringify(event)); };
+  const toClient = (event: object) => {
+    if (client.readyState !== OPEN) return;
+    // A browser that stopped reading would otherwise make us hold every transcript event.
+    if (client.bufferedAmount > MAX_LIVE_BUFFERED_BYTES) return finish(1013, "client backpressure");
+    client.send(JSON.stringify(event));
+  };
   const toUpstream = (event: object) => {
     if (closed) return;
     const text = JSON.stringify(event);
