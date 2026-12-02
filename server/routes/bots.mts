@@ -135,9 +135,11 @@ export function createBotRoutes({
     const bot = await getBot(String(body?.slug ?? ""));
     if (!bot) return send(res, 404, { error: "Bot not found" });
     await loadInstructions(bot);
+    // An adopted Bot's text is copied into its managed files, which are written from the settings: read them before saving.
+    const settings = bot.adopted ? await getSettings() : null;
     const result = await saveInstructions(instructionsTarget(bot), { text: body?.text, expectedRevision: body?.expectedRevision });
-    // An adopted Bot's text is copied into its managed files; write them now, not on the next watcher tick.
-    if (result.ok && bot.adopted) await writeAgentsMd(bot, await getSettings());
+    // Write the managed files now, not on the next watcher tick.
+    if (result.ok && settings) await writeAgentsMd(bot, settings);
     return send(res, result.ok ? 200 : result.code === "conflict" ? 409 : 400, result, { "cache-control": "no-store" });
   });
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -228,7 +229,8 @@ test('settings saves serialize concurrent updates', async (t) => {
   try {
     await start();
 
-    const updates = Array.from({ length: 12 }, (_, index) => [`parallel${index}`, index] as const);
+    // A userName change also refreshes every Bot's AGENTS.md under the settings lock.
+    const updates = [...Array.from({ length: 12 }, (_, index) => [`parallel${index}`, index] as const), ['userName', 'Sam'] as const];
     const results = await Promise.all(updates.map(([key, value]) => request('/api/settings', 'PUT', { [key]: value })));
     assert.ok(results.every((result) => result.status === 200));
     const settings = (await request('/api/settings')).body;
@@ -289,6 +291,40 @@ test('an invalid settings file survives startup and is not replaced by defaults'
     assert.ok(vaultList.body.result?.content);
     assert.equal(vaultList.body.result.isError, undefined);
     assert.match(vaultList.body.result.content[0].text, /Nothing saved/u);
+  } finally {
+    await stop();
+  }
+});
+
+test('an unreadable settings file stops Bot writes before they change anything', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'settings-writes-api-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const botsRoot = await seedBots(root);
+  const settingsFile = path.join(botsRoot, '.botapp', 'settings.json');
+  await mkdir(path.dirname(settingsFile), { recursive: true });
+  await writeFile(settingsFile, '{}');
+  const { url, start, stop, request } = await gateway(root);
+  const tools = async (token: string) => (await (await fetch(url + '/mcp/bot', {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  })).json() as { result?: { tools: unknown[] } }).result;
+  try {
+    await start();
+    const mcpFile = path.join(botsRoot, 'alpha/.mcp.json');
+    for (const deadline = Date.now() + 5000; Date.now() < deadline && !existsSync(mcpFile);) await delay(20);
+    const token = String(JSON.parse(await readFile(mcpFile, 'utf8')).mcpServers.bot.headers.Authorization).replace(/^Bearer\s+/u, '');
+    assert.ok((await tools(token))?.tools.length);
+    await stop();
+    await writeFile(settingsFile, '{"userName":');
+    await start();
+
+    // Rotating the token would leave the workspace holding a revoked one.
+    assert.equal((await request('/api/bots/alpha/mcp-token/revoke', 'POST')).status, 500);
+    assert.ok((await tools(token))?.tools.length);
+    // A new Bot would exist without its AGENTS.md or the instructions it was given.
+    assert.equal((await request('/api/bots', 'POST', { name: 'Gamma', instructions: 'Keep the docs true.' })).status, 500);
+    await assert.rejects(() => readFile(path.join(botsRoot, 'gamma/.bot/bot.json')), { code: 'ENOENT' });
+    assert.equal(await readFile(settingsFile, 'utf8'), '{"userName":');
   } finally {
     await stop();
   }

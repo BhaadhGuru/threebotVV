@@ -364,7 +364,7 @@ const autoUpdate = createAutoUpdater({
 const telemetry = createTelemetry({ file: path.join(appDir, "telemetry.json"), collect: collectUsageStats, log: (line) => console.log(line) });
 /** This install's numbers for a usage-stats ping. Anything T3 can't answer is left out rather than failing the ping. */
 async function collectUsageStats({ since, until }: { since: number; until: number }): Promise<PayloadInput> {
-  const [settings, bots, auto] = await Promise.all([getSettings(), listBots(), autoUpdate.status()]);
+  const [settings, bots, auto] = await Promise.all([settingsOrDefaults(), listBots(), autoUpdate.status()]);
   const projectIds = new Set<string | null | undefined>(bots.map((bot) => bot.projectId).filter(Boolean));
   const mainThreads = new Set<string | null | undefined>(bots.map((bot) => bot.mainThreadId).filter(Boolean));
   const quietly = <T,>(promise: Promise<T>): Promise<T | null> => promise.catch(() => null);
@@ -937,6 +937,8 @@ async function createBot(input: NewBot) {
     const textError = instructionTextError(sanitizeInstructions(input.instructions).trim());
     if (textError) throw Object.assign(new Error(textError), { status: 400 });
   }
+  // Its AGENTS.md is written from the settings: an unreadable settings.json fails here, before the Bot exists.
+  await getSettings();
   const picture = input.avatarImage == null ? null : await decodeAvatarImage(input.avatarImage);
   const slug = await freeSlug(input.name ?? "bot");
   const dir = botDir(slug);
@@ -1505,8 +1507,10 @@ const server = http.createServer(async (req, res) => {
     if (revokeTokenMatch && req.method === "POST") {
       const bot = await getBot(revokeTokenMatch[1]);
       if (!bot) return send(res, 404, { error: "Bot not found" });
+      // Read the settings first: an unreadable settings.json must not leave the workspace holding a revoked token.
+      const settings = await getSettings();
       db.setMeta(workspaceTokenKey(bot.slug), randomUUID());
-      await writeAgentsMd(bot, await getSettings());
+      await writeAgentsMd(bot, settings);
       db.recordAudit({ botSlug: bot.slug, action: "mcp.token.rotate", status: "ok" });
       return send(res, 200, { ok: true, revoked: 1 }, { "cache-control": "no-store" });
     }
@@ -1886,7 +1890,7 @@ function codingWorkPatch(value: unknown): CodingWork | null {
   return { preferred: machine(work.preferred), fallback: machine(work.fallback) };
 }
 
-const provisioner = startProvisioner({ t3Url: cfg.t3Url, token, listBots, saveBot, getSettings, writeInstructions: writeBotInstructions });
+const provisioner = startProvisioner({ t3Url: cfg.t3Url, token, listBots, saveBot, getSettings: settingsOrDefaults, writeInstructions: writeBotInstructions });
 
 // T3 settles a thread after a week idle; the threads Threebot owns stay active. A new thread is
 // caught within the hour, long before it could settle.
