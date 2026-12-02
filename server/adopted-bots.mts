@@ -210,7 +210,12 @@ export function excludePatterns(entry: Pick<AdoptedBot, "files" | "git">) {
 
 /** The repo's own AGENTS.md, for Codex, which reads AGENTS.override.md instead of it. */
 export async function projectAgentsMd(dir: string) {
-  const text = await fs.readFile(path.join(dir, "AGENTS.md"), "utf8").catch(() => "");
+  let text: string;
+  try { text = await fs.readFile(path.join(dir, "AGENTS.md"), "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    text = "";
+  }
   return text.replaceAll(MANAGED_START, "").replaceAll(MANAGED_END, "").trim();
 }
 

@@ -14,7 +14,7 @@ import { WebSocketServer, WebSocket, type RawData } from "ws";
 import { renderAgentsMd, mergeManaged, type TemplateSettings } from "./bot-template.mts";
 import { memorySignature, readMemoryFiles, readSnapshot, saveMemoryFile, writeTextAtomic, type MemorySnapshot } from "./memory.mts";
 import { memoryTidyPrompt, setMemoryTidy, type MemoryTidyFrequency } from "./memory-tidy.mts";
-import { ADOPTED_INSTRUCTIONS, instructionTextError, readAdoptedInstructions, readInstructions, sanitizeInstructions, saveInstructions, type InstructionsTarget } from "./instructions.mts";
+import { ADOPTED_INSTRUCTIONS, instructionTextError, readAdoptedInstructions, readInstructions, readTextIfExists, sanitizeInstructions, saveInstructions, type InstructionsTarget } from "./instructions.mts";
 import { withFileLock } from "./file-lock.mts";
 import { tokenForBot, tokenMatches } from "./bot-token.mts";
 import { createSiteIcons, normalizeDomain } from "./site-icons.mts";
@@ -71,7 +71,7 @@ import { createRoomEngine } from "./room-turn.mts";
 import { createRoomRoutes } from "./rooms-routes.mts";
 import { PROJECT_TOOLS, createProjectTools } from "./projects-mcp.mts";
 import { createProjectRoutes } from "./projects-routes.mts";
-import { BETA_DEFAULTS, betaSettings, patchBeta, settleBetaDefaults } from "./beta.mts";
+import { BETA_DEFAULTS, betaSettings, patchBeta, settleBetaDefaults, type SavedSettings } from "./beta.mts";
 import { applyChatPermissions } from "./chat-permissions.mts";
 import { aggregateTurnUsage, createTelemetry, MIN_T3_FOR_TOKENS, versionAtLeast, type PayloadInput } from "./telemetry.mts";
 import { accountsFromBuckets, createUsageLedger, nextScanWatermark, turnsFromProjection, usageDays, usageEntryFilter, type UsageEntry } from "./bot-usage.mts";
@@ -161,7 +161,7 @@ const projects = createProjects({ file: projectsFile, db });
 // Rooms: a named conversation with several Bots. Each member answers in its own T3 room thread.
 const rooms = createRooms({ file: path.join(appDir, "rooms.json"), onChange: () => events.emit("rooms"), db });
 const launchDefaults = async () => {
-  const settings = await getSettings();
+  const settings = await settingsOrDefaults();
   return { runtimeMode: settings.autoReview === false ? "full-access" : "auto", model: settings.defaultModel ?? undefined };
 };
 /** The engine and the routes share one thin adapter over the reconnecting T3 client. */
@@ -364,7 +364,7 @@ const autoUpdate = createAutoUpdater({
 const telemetry = createTelemetry({ file: path.join(appDir, "telemetry.json"), collect: collectUsageStats, log: (line) => console.log(line) });
 /** This install's numbers for a usage-stats ping. Anything T3 can't answer is left out rather than failing the ping. */
 async function collectUsageStats({ since, until }: { since: number; until: number }): Promise<PayloadInput> {
-  const [settings, bots, auto] = await Promise.all([getSettings(), listBots(), autoUpdate.status()]);
+  const [settings, bots, auto] = await Promise.all([settingsOrDefaults(), listBots(), autoUpdate.status()]);
   const projectIds = new Set<string | null | undefined>(bots.map((bot) => bot.projectId).filter(Boolean));
   const mainThreads = new Set<string | null | undefined>(bots.map((bot) => bot.mainThreadId).filter(Boolean));
   const quietly = <T,>(promise: Promise<T>): Promise<T | null> => promise.catch(() => null);
@@ -424,7 +424,7 @@ async function refreshUsageLedger() {
       const owner = botThreadOwner(await usageBotRoster(bots, tasks));
       if (tasks) includeUsageEntry = usageEntryFilter(sharedProjects,
         new Map(threads.map((thread) => [thread.id, { projectId: thread.projectId, owner: owner(thread)?.slug }])));
-      const { timezone } = await getSettings();
+      const { timezone } = await settingsOrDefaults();
       const timeZone = timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone;
       const entries: UsageEntry[] = [];
       // One pass reads at most 200 threads, oldest first, and gives up on the clock, like the usage-stats collector.
@@ -572,17 +572,41 @@ const DEFAULT_SETTINGS = {
   desktop: null,
 };
 const settingsPath = path.join(appDir, "settings.json");
+async function readSavedSettings(): Promise<SavedSettings | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await fs.readFile(settingsPath, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+    return parsed as SavedSettings;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(`Threebot couldn't read ${settingsPath}, so it won't save over it. Fix or remove that file, then try again.`, { cause: error });
+  }
+}
 // Settings → Beta: decide the Projects board's default once, before anything reads the settings.
 // An unreadable settings.json is left alone rather than replaced.
 {
-  const saved = await readJson(settingsPath, undefined);
-  const settled = saved !== undefined || !existsSync(settingsPath) ? await settleBetaDefaults(saved, { projectsFile }) : null;
+  let saved: SavedSettings | undefined;
+  let readable = true;
+  try { saved = await readSavedSettings(); }
+  catch (error) {
+    readable = false;
+    console.error("settings: leaving unreadable settings.json untouched", error);
+  }
+  const settled = readable ? await settleBetaDefaults(saved, { projectsFile }) : null;
   if (settled) await writeJson(settingsPath, settled);
 }
 const siteIcons = createSiteIcons({ dir: path.join(appDir, "site-icons") });
 async function getSettings() {
-  const saved = (await readJson(settingsPath, {})) ?? {};
+  const saved = await readSavedSettings() ?? {};
   return { ...DEFAULT_SETTINGS, ...saved, beta: betaSettings(saved.beta) };
+}
+/**
+ * For reads that only show or use the settings: an unreadable settings.json falls back to the defaults, so the app
+ * still opens and Bots still launch. Anything that saves settings, or writes files from them, uses getSettings and refuses.
+ */
+async function settingsOrDefaults(): Promise<Awaited<ReturnType<typeof getSettings>>> {
+  try { return await getSettings(); }
+  catch { return { ...DEFAULT_SETTINGS, beta: betaSettings(undefined) }; }
 }
 /** Keep the "chats can give permissions" block in each provider's global instructions in step with the switch (only when explicitly opted in via THREEBOT_ALLOW_GLOBAL_CONFIG=1). */
 async function syncChatPermissions(enabled: boolean) {
@@ -593,9 +617,12 @@ async function syncChatPermissions(enabled: boolean) {
   }
 }
 // On every start (including right after an install or update), so the block matches the saved switch.
-await syncChatPermissions((await getSettings()).chatPermissions);
+let startupSettings: Awaited<ReturnType<typeof getSettings>> | undefined;
+try { startupSettings = await getSettings(); }
+catch (error) { console.error("settings: couldn't read settings at startup; skipping chat-permission sync", error); }
+if (startupSettings) await syncChatPermissions(startupSettings.chatPermissions);
 /** The Projects board is a beta feature; off hides its routes, its Bot tools and its AGENTS.md section. */
-const projectsOn = async () => (await getSettings()).beta.projects;
+const projectsOn = async () => (await settingsOrDefaults()).beta.projects;
 function botDir(slug: string) {
   if (!SLUG_RE.test(slug)) throw Object.assign(new Error("bad slug"), { status: 400 });
   return path.join(cfg.botsRoot, slug);
@@ -616,7 +643,8 @@ const mainBots = createMainBotRegistry({
     }
   },
   onBotChanged: async (bot) => {
-    await writeAgentsMd(bot, await getSettings()).catch((error) => console.error("refreshing Bot instructions failed", error));
+    try { await writeAgentsMd(bot, await getSettings()); }
+    catch (error) { console.error("refreshing Bot instructions failed", error); }
   },
 });
 const getBot = (slug: string) => mainBots.get(slug);
@@ -792,7 +820,7 @@ async function writeAgentsMdInner(bot: Bot, settings: TemplateSettings, snapshot
   const block = renderAgentsMd({ bot, settings, botsRoot: cfg.botsRoot, executor, memory, instructions });
   if (adoption) return writeAdoptedInstructions(adoption, block);
   const file = path.join(dir, "AGENTS.md");
-  const existing = await fs.readFile(file, "utf8").catch(() => "");
+  const existing = await readTextIfExists(file);
   const content = mergeManaged(existing, block);
   await writeTextAtomic(file, content);
   if (Buffer.byteLength(content, "utf8") > 24_000) console.warn(`[memory] ${bot.slug}'s AGENTS.md is over 24 KB; some harnesses may cut it`);
@@ -811,7 +839,7 @@ async function writeAdoptedInstructions(adoption: AdoptedBot, block: string) {
     if (!entry || entry.mode === "skipped") continue;
     const file = path.join(adoption.path, name);
     const text = name === CODEX_FILE && entry.mode === "created" ? withProjectAgents(block, await projectAgentsMd(adoption.path)) : block;
-    const content = mergeManaged(await fs.readFile(file, "utf8").catch(() => ""), text);
+    const content = mergeManaged(await readTextIfExists(file), text);
     await writeTextAtomic(file, content);
     if (Buffer.byteLength(content, "utf8") > 32_000) console.warn(`[memory] ${adoption.slug}'s ${name} is over 32 KB; Codex cuts project instructions there`);
   }
@@ -909,6 +937,8 @@ async function createBot(input: NewBot) {
     const textError = instructionTextError(sanitizeInstructions(input.instructions).trim());
     if (textError) throw Object.assign(new Error(textError), { status: 400 });
   }
+  // Its AGENTS.md is written from the settings: an unreadable settings.json fails here, before the Bot exists.
+  await getSettings();
   const picture = input.avatarImage == null ? null : await decodeAvatarImage(input.avatarImage);
   const slug = await freeSlug(input.name ?? "bot");
   const dir = botDir(slug);
@@ -1477,8 +1507,10 @@ const server = http.createServer(async (req, res) => {
     if (revokeTokenMatch && req.method === "POST") {
       const bot = await getBot(revokeTokenMatch[1]);
       if (!bot) return send(res, 404, { error: "Bot not found" });
+      // Read the settings first: an unreadable settings.json must not leave the workspace holding a revoked token.
+      const settings = await getSettings();
       db.setMeta(workspaceTokenKey(bot.slug), randomUUID());
-      await writeAgentsMd(bot, await getSettings());
+      await writeAgentsMd(bot, settings);
       db.recordAudit({ botSlug: bot.slug, action: "mcp.token.rotate", status: "ok" });
       return send(res, 200, { ok: true, revoked: 1 }, { "cache-control": "no-store" });
     }
@@ -1544,7 +1576,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method !== "GET") return send(res, 405, { error: "method not allowed" });
       const days = Number(url.searchParams.get("days") ?? 7);
       if (days !== 7 && days !== 30) return send(res, 400, { error: "days must be 7 or 30" });
-      const { timezone } = await getSettings();
+      const { timezone } = await settingsOrDefaults();
       const timeZone = timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone;
       if (p === "/api/usage/bots") {
         // A pass older than two minutes may have missed recent turns. A full pass can take over a minute, so
@@ -1573,21 +1605,23 @@ const server = http.createServer(async (req, res) => {
       const text = await cloudTranscription.transcribe(await readRaw(req, MAX_AUDIO_BYTES), url.searchParams.get("lang") ?? "");
       return send(res, 200, { text }, { "cache-control": "no-store" });
     }
-    if (p === "/api/settings" && req.method === "GET") return send(res, 200, await getSettings());
+    if (p === "/api/settings" && req.method === "GET") return send(res, 200, await settingsOrDefaults());
     if (p === "/api/settings" && req.method === "PUT") {
       const patch = await readBody(req);
-      const current = await getSettings();
-      const next = { ...current, ...patch };
-      if ("beta" in patch) next.beta = patchBeta(current.beta, patch.beta);
-      if ("codingWork" in patch) next.codingWork = codingWorkPatch(patch.codingWork);
-      if ("desktop" in patch) next.desktop = desktopPatch(patch.desktop);
-      if ("chatPermissions" in patch && typeof patch.chatPermissions !== "boolean") return send(res, 400, { error: "chatPermissions must be true or false" });
-      await writeJson(settingsPath, next);
-      if (next.chatPermissions !== current.chatPermissions) await syncChatPermissions(next.chatPermissions);
-      if (!next.beta.projects) projectRoutes.closeStreams();
-      if (next.beta.settleBotThreads && !current.beta.settleBotThreads) settleBots();
-      if ("rules" in patch || "userName" in patch || "timezone" in patch || "codingWork" in patch || "desktop" in patch || next.beta.projects !== current.beta.projects) await refreshAllAgentsMd();
-      return send(res, 200, next);
+      return await withFileLock(settingsPath, async () => {
+        const current = await getSettings();
+        const next = { ...current, ...patch };
+        if ("beta" in patch) next.beta = patchBeta(current.beta, patch.beta);
+        if ("codingWork" in patch) next.codingWork = codingWorkPatch(patch.codingWork);
+        if ("desktop" in patch) next.desktop = desktopPatch(patch.desktop);
+        if ("chatPermissions" in patch && typeof patch.chatPermissions !== "boolean") return send(res, 400, { error: "chatPermissions must be true or false" });
+        await writeJson(settingsPath, next);
+        if (next.chatPermissions !== current.chatPermissions) await syncChatPermissions(next.chatPermissions);
+        if (!next.beta.projects) projectRoutes.closeStreams();
+        if (next.beta.settleBotThreads && !current.beta.settleBotThreads) settleBots();
+        if ("rules" in patch || "userName" in patch || "timezone" in patch || "codingWork" in patch || "desktop" in patch || next.beta.projects !== current.beta.projects) await refreshAllAgentsMd();
+        return send(res, 200, next);
+      });
     }
     if (p === "/api/vault" || p.startsWith("/api/vault/")) return await vaultRoutes(req, res, p, url);
     if (p === "/api/push" && req.method === "GET") {
@@ -1856,7 +1890,7 @@ function codingWorkPatch(value: unknown): CodingWork | null {
   return { preferred: machine(work.preferred), fallback: machine(work.fallback) };
 }
 
-const provisioner = startProvisioner({ t3Url: cfg.t3Url, token, listBots, saveBot, getSettings, writeInstructions: writeBotInstructions });
+const provisioner = startProvisioner({ t3Url: cfg.t3Url, token, listBots, saveBot, getSettings: settingsOrDefaults, writeInstructions: writeBotInstructions });
 
 // T3 settles a thread after a week idle; the threads Threebot owns stay active. A new thread is
 // caught within the hour, long before it could settle.
@@ -1880,7 +1914,7 @@ setInterval(keepActive, 3_600_000).unref();
 // Settings → Beta → "Settle Bot threads in T3 Code": the user reads Bots in Threebot, so their threads
 // stay out of T3's active list. Every minute, quiet Bot threads that a message woke are settled again.
 async function settleBotThreads() {
-  if (!(await getSettings()).beta.settleBotThreads) return;
+  if (!(await settingsOrDefaults()).beta.settleBotThreads) return;
   const bots = await listBots();
   const settled = await settleQuietThreads({
     threadIds: [...bots.map((bot) => bot.mainThreadId), ...(await rooms.list()).flatMap((room) => room.members.map((member) => member.threadId))],

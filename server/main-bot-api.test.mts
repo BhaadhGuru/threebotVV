@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -12,6 +13,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startFakeT3 } from '../scripts/fixture-t3.mts';
 import type { Bot } from './main-bot.mts';
+import { tokenForBot } from './bot-token.mts';
 
 async function seedBots(root: string, withProjects = false) {
   const botsRoot = path.join(root, 'bots');
@@ -26,7 +28,7 @@ async function seedBots(root: string, withProjects = false) {
   return botsRoot;
 }
 
-async function gateway(root: string, t3Url = 'http://127.0.0.1:1') {
+async function gateway(root: string, t3Url = 'http://127.0.0.1:1', allowGlobalConfig = false) {
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1');
   await once(socket, 'listening');
@@ -44,6 +46,7 @@ async function gateway(root: string, t3Url = 'http://127.0.0.1:1') {
       const child = processHandle = spawn(process.execPath, [fileURLToPath(new URL('./gateway.mts', import.meta.url))], {
         env: {
           PATH: process.env.PATH, HOME: root, CODEX_HOME: path.join(root, 'codex'),
+          CLAUDE_CONFIG_DIR: path.join(root, 'claude'), THREEBOT_ALLOW_GLOBAL_CONFIG: allowGlobalConfig ? '1' : undefined,
           HOST: '127.0.0.1', PORT: String(port), BOTS_ROOT: path.join(root, 'bots'), T3_URL: t3Url,
           T3_TOKEN: 'fixture-only', BOT_MCP_TOKEN: 'fixture-only', BOT_PASSWORD: '', THREEBOT_TELEMETRY: '0',
           VAULT_FILE: path.join(root, 'vault.enc'), VAULT_KEY_FILE: path.join(root, 'vault-key'),
@@ -210,6 +213,118 @@ test('gateway main-Bot endpoints persist replacement and reject unsafe hides/del
     assert.equal(archived[0].primary, false);
     assert.equal((await request('/api/bots/beta', 'DELETE')).status, 200);
     assert.deepEqual((await request('/api/bots')).body.bots, []);
+  } finally {
+    await stop();
+  }
+});
+
+test('settings saves serialize concurrent updates', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'settings-api-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const botsRoot = await seedBots(root);
+  const settingsFile = path.join(botsRoot, '.botapp', 'settings.json');
+  await mkdir(path.dirname(settingsFile), { recursive: true });
+  await writeFile(settingsFile, JSON.stringify({ userName: 'Last good value' }));
+  const { start, stop, request } = await gateway(root);
+  try {
+    await start();
+
+    // A userName change also refreshes every Bot's AGENTS.md under the settings lock.
+    const updates = [...Array.from({ length: 12 }, (_, index) => [`parallel${index}`, index] as const), ['userName', 'Sam'] as const];
+    const results = await Promise.all(updates.map(([key, value]) => request('/api/settings', 'PUT', { [key]: value })));
+    assert.ok(results.every((result) => result.status === 200));
+    const settings = (await request('/api/settings')).body;
+    for (const [key, value] of updates) assert.equal(settings[key], value, `${key} should survive overlapping saves`);
+  } finally {
+    await stop();
+  }
+});
+
+test('an invalid settings file survives startup and is not replaced by defaults', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'settings-invalid-api-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const botsRoot = await seedBots(root);
+  const settingsFile = path.join(botsRoot, '.botapp', 'settings.json');
+  await mkdir(path.dirname(settingsFile), { recursive: true });
+  const invalid = '[]';
+  await writeFile(settingsFile, invalid);
+  const codexInstructions = path.join(root, 'codex', 'AGENTS.md');
+  const claudeInstructions = path.join(root, 'claude', 'CLAUDE.md');
+  await mkdir(path.dirname(codexInstructions), { recursive: true });
+  await mkdir(path.dirname(claudeInstructions), { recursive: true });
+  await writeFile(codexInstructions, '# User disabled chat permissions\n');
+  await writeFile(claudeInstructions, '# User disabled chat permissions\n');
+  const { url, start, stop, request } = await gateway(root, undefined, true);
+  try {
+    await start();
+    assert.equal(await readFile(settingsFile, 'utf8'), invalid);
+    assert.equal(await readFile(codexInstructions, 'utf8'), '# User disabled chat permissions\n');
+    assert.equal(await readFile(claudeInstructions, 'utf8'), '# User disabled chat permissions\n');
+    // The app still opens (its boot reads the settings), but a save refuses and says why.
+    const shown = await request('/api/settings');
+    assert.equal(shown.status, 200);
+    assert.equal(shown.body.userName, '');
+    const refused = await request('/api/settings', 'PUT', { userName: 'Default overwrite' });
+    assert.equal(refused.status, 500);
+    assert.match(refused.body.error, /couldn't read .*settings\.json, so it won't save over it/u);
+    assert.equal(await readFile(settingsFile, 'utf8'), invalid);
+    assert.equal((await request('/api/bots')).status, 200);
+    assert.equal((await request('/api/bots/alpha', 'PUT', { label: 'Still editable' })).status, 200);
+
+    const rpc = async (message: unknown) => {
+      const response = await fetch(url + '/mcp/bot', {
+        method: 'POST', headers: { authorization: `Bearer ${tokenForBot('fixture-only', 'alpha')}`, 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(message),
+      });
+      return { status: response.status, body: await response.json() as { result?: { isError?: boolean; content?: Array<{ text: string }>; capabilities?: { tools?: { listChanged?: boolean } }; tools?: Array<{ name: string }> } } };
+    };
+    const initialized = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+    assert.equal(initialized.status, 200);
+    assert.ok(initialized.body.result?.capabilities?.tools);
+    const toolList = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    assert.equal(toolList.status, 200);
+    const toolNames = toolList.body.result?.tools?.map((tool) => tool.name) ?? [];
+    assert.ok(toolNames.includes('vault_list'));
+    assert.equal(toolNames.some((name) => name.startsWith('projects_')), false);
+    const vaultList = await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'vault_list', arguments: {} } });
+    assert.equal(vaultList.status, 200);
+    assert.ok(vaultList.body.result?.content);
+    assert.equal(vaultList.body.result.isError, undefined);
+    assert.match(vaultList.body.result.content[0].text, /Nothing saved/u);
+  } finally {
+    await stop();
+  }
+});
+
+test('an unreadable settings file stops Bot writes before they change anything', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'settings-writes-api-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const botsRoot = await seedBots(root);
+  const settingsFile = path.join(botsRoot, '.botapp', 'settings.json');
+  await mkdir(path.dirname(settingsFile), { recursive: true });
+  await writeFile(settingsFile, '{}');
+  const { url, start, stop, request } = await gateway(root);
+  const tools = async (token: string) => (await (await fetch(url + '/mcp/bot', {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  })).json() as { result?: { tools: unknown[] } }).result;
+  try {
+    await start();
+    const mcpFile = path.join(botsRoot, 'alpha/.mcp.json');
+    for (const deadline = Date.now() + 5000; Date.now() < deadline && !existsSync(mcpFile);) await delay(20);
+    const token = String(JSON.parse(await readFile(mcpFile, 'utf8')).mcpServers.bot.headers.Authorization).replace(/^Bearer\s+/u, '');
+    assert.ok((await tools(token))?.tools.length);
+    await stop();
+    await writeFile(settingsFile, '{"userName":');
+    await start();
+
+    // Rotating the token would leave the workspace holding a revoked one.
+    assert.equal((await request('/api/bots/alpha/mcp-token/revoke', 'POST')).status, 500);
+    assert.ok((await tools(token))?.tools.length);
+    // A new Bot would exist without its AGENTS.md or the instructions it was given.
+    assert.equal((await request('/api/bots', 'POST', { name: 'Gamma', instructions: 'Keep the docs true.' })).status, 500);
+    await assert.rejects(() => readFile(path.join(botsRoot, 'gamma/.bot/bot.json')), { code: 'ENOENT' });
+    assert.equal(await readFile(settingsFile, 'utf8'), '{"userName":');
   } finally {
     await stop();
   }

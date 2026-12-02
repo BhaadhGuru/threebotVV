@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import {
   archiveAdoptedData, excludePattern, excludePatterns, gitRepo, mergeJsonFile, planAdoption, readAdopted, registerAdopted,
-  stripManaged, undoAdoptionFiles, unregisterAdopted, withProjectAgents, writeExcludeBlock, type AdoptedBot,
+  projectAgentsMd, stripManaged, undoAdoptionFiles, unregisterAdopted, withProjectAgents, writeExcludeBlock, type AdoptedBot,
 } from './adopted-bots.mts';
 import { createMainBotRegistry } from './main-bot.mts';
 import { mergeManaged, renderAgentsMd, MANAGED_END } from './bot-template.mts';
@@ -209,6 +209,13 @@ test("merged instruction files give back the user's text exactly, and Codex's ov
   assert.match(override, /## This project's own instructions[\s\S]*Run the tests before you push\.\n<!-- bot:managed:end -->/);
   assert.ok(override.endsWith(`${MANAGED_END}\n`));
   assert.equal(withProjectAgents(block, ''), block);
+});
+
+test("project instructions may be missing, but other read failures propagate", async (t) => {
+  const dir = await tempDir(t, 'adopt-project-instructions-');
+  assert.equal(await projectAgentsMd(dir), '');
+  await mkdir(path.join(dir, 'AGENTS.md'));
+  await assert.rejects(() => projectAgentsMd(dir), { code: 'EISDIR' });
 });
 
 test('an adopted Bot is told where its folder, memory, library and the other Bots are', () => {
