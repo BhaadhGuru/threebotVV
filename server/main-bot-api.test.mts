@@ -229,19 +229,21 @@ test('gateway keeps healthy Bots available and preserves an unreadable saved Mai
   const savedSelection = '{ "slug": "alpha" }\n';
   await writeFile(selectionFile, savedSelection);
   const app = await gateway(root);
-  t.after(app.stop);
-  await app.start();
+  try {
+    await app.start();
+    const available = await app.request('/api/bots');
+    assert.equal(available.status, 200);
+    assert.deepEqual(available.body.bots.map((bot: Bot) => bot.slug), ['beta']);
+    assert.equal(available.body.bots[0].primary, false);
+    assert.equal(await readFile(selectionFile, 'utf8'), savedSelection);
 
-  const available = await app.request('/api/bots');
-  assert.equal(available.status, 200);
-  assert.deepEqual(available.body.bots.map((bot: Bot) => bot.slug), ['beta']);
-  assert.equal(available.body.bots[0].primary, false);
-  assert.equal(await readFile(selectionFile, 'utf8'), savedSelection);
-
-  await writeFile(selectedProfile, JSON.stringify({ name: 'Recovered Alpha', mainThreadId: 'thread-alpha', createdAt: '2026-01-01T00:00:00Z' }));
-  const recovered = await app.request('/api/bots');
-  assert.equal(recovered.status, 200);
-  assert.deepEqual(recovered.body.bots.filter((bot: Bot) => bot.primary).map((bot: Bot) => bot.slug), ['alpha']);
+    await writeFile(selectedProfile, JSON.stringify({ name: 'Recovered Alpha', mainThreadId: 'thread-alpha', createdAt: '2026-01-01T00:00:00Z' }));
+    const recovered = await app.request('/api/bots');
+    assert.equal(recovered.status, 200);
+    assert.deepEqual(recovered.body.bots.filter((bot: Bot) => bot.primary).map((bot: Bot) => bot.slug), ['alpha']);
+  } finally {
+    await app.stop();
+  }
 });
 
 test('settings saves serialize concurrent updates', async (t) => {
