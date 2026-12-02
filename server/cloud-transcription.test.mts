@@ -147,6 +147,20 @@ test("live relay: fast audio stops at five minutes, regardless of elapsed time",
   } finally { client.close(); }
 });
 
+test("live relay: a browser that stops reading is closed instead of buffering transcripts", () => {
+  const client = new FakeSocket(), upstream = new FakeSocket();
+  relayLiveDictation(client, upstream, { model: "gpt-live-transcribe", lang: "en-US" });
+  try {
+    upstreamEvent(upstream, { type: "conversation.item.input_audio_transcription.delta", item_id: "a", delta: "hi" });
+    assert.equal(client.events().length, 1);
+    client.bufferedAmount = 2 * 1024 * 1024;
+    upstreamEvent(upstream, { type: "conversation.item.input_audio_transcription.delta", item_id: "a", delta: " there" });
+    assert.equal(client.events().length, 1, "nothing more is queued for a browser that isn't reading");
+    assert.equal(client.closedWith, 1013);
+    assert.equal(upstream.readyState, 3);
+  } finally { client.close(); }
+});
+
 test("live relay: a connecting or slow upstream cannot accumulate an unbounded queue", () => {
   for (const connecting of [true, false]) {
     const client = new FakeSocket(), upstream = new FakeSocket();
