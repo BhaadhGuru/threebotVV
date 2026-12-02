@@ -258,8 +258,13 @@ test('an invalid settings file survives startup and is not replaced by defaults'
     assert.equal(await readFile(settingsFile, 'utf8'), invalid);
     assert.equal(await readFile(codexInstructions, 'utf8'), '# User disabled chat permissions\n');
     assert.equal(await readFile(claudeInstructions, 'utf8'), '# User disabled chat permissions\n');
-    assert.equal((await request('/api/settings')).status, 500);
-    assert.equal((await request('/api/settings', 'PUT', { userName: 'Default overwrite' })).status, 500);
+    // The app still opens (its boot reads the settings), but a save refuses and says why.
+    const shown = await request('/api/settings');
+    assert.equal(shown.status, 200);
+    assert.equal(shown.body.userName, '');
+    const refused = await request('/api/settings', 'PUT', { userName: 'Default overwrite' });
+    assert.equal(refused.status, 500);
+    assert.match(refused.body.error, /couldn't read .*settings\.json, so it won't save over it/u);
     assert.equal(await readFile(settingsFile, 'utf8'), invalid);
     assert.equal((await request('/api/bots')).status, 200);
     assert.equal((await request('/api/bots/alpha', 'PUT', { label: 'Still editable' })).status, 200);

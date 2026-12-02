@@ -161,7 +161,7 @@ const projects = createProjects({ file: projectsFile, db });
 // Rooms: a named conversation with several Bots. Each member answers in its own T3 room thread.
 const rooms = createRooms({ file: path.join(appDir, "rooms.json"), onChange: () => events.emit("rooms"), db });
 const launchDefaults = async () => {
-  const settings = await getSettings();
+  const settings = await settingsOrDefaults();
   return { runtimeMode: settings.autoReview === false ? "full-access" : "auto", model: settings.defaultModel ?? undefined };
 };
 /** The engine and the routes share one thin adapter over the reconnecting T3 client. */
@@ -424,7 +424,7 @@ async function refreshUsageLedger() {
       const owner = botThreadOwner(await usageBotRoster(bots, tasks));
       if (tasks) includeUsageEntry = usageEntryFilter(sharedProjects,
         new Map(threads.map((thread) => [thread.id, { projectId: thread.projectId, owner: owner(thread)?.slug }])));
-      const { timezone } = await getSettings();
+      const { timezone } = await settingsOrDefaults();
       const timeZone = timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone;
       const entries: UsageEntry[] = [];
       // One pass reads at most 200 threads, oldest first, and gives up on the clock, like the usage-stats collector.
@@ -572,7 +572,6 @@ const DEFAULT_SETTINGS = {
   desktop: null,
 };
 const settingsPath = path.join(appDir, "settings.json");
-// Settings → Beta: decide the Projects board's default once, before anything reads the settings.
 async function readSavedSettings(): Promise<SavedSettings | undefined> {
   try {
     const parsed: unknown = JSON.parse(await fs.readFile(settingsPath, "utf8"));
@@ -580,11 +579,12 @@ async function readSavedSettings(): Promise<SavedSettings | undefined> {
     return parsed as SavedSettings;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new Error("settings file could not be read; refusing to use defaults", { cause: error });
+    throw new Error(`Threebot couldn't read ${settingsPath}, so it won't save over it. Fix or remove that file, then try again.`, { cause: error });
   }
 }
+// Settings → Beta: decide the Projects board's default once, before anything reads the settings.
+// An unreadable settings.json is left alone rather than replaced.
 {
-  // An unreadable settings.json is left alone rather than replaced.
   let saved: SavedSettings | undefined;
   let readable = true;
   try { saved = await readSavedSettings(); }
@@ -600,6 +600,14 @@ async function getSettings() {
   const saved = await readSavedSettings() ?? {};
   return { ...DEFAULT_SETTINGS, ...saved, beta: betaSettings(saved.beta) };
 }
+/**
+ * For reads that only show or use the settings: an unreadable settings.json falls back to the defaults, so the app
+ * still opens and Bots still launch. Anything that saves settings, or writes files from them, uses getSettings and refuses.
+ */
+async function settingsOrDefaults(): Promise<Awaited<ReturnType<typeof getSettings>>> {
+  try { return await getSettings(); }
+  catch { return { ...DEFAULT_SETTINGS, beta: betaSettings(undefined) }; }
+}
 /** Keep the "chats can give permissions" block in each provider's global instructions in step with the switch (only when explicitly opted in via THREEBOT_ALLOW_GLOBAL_CONFIG=1). */
 async function syncChatPermissions(enabled: boolean) {
   if (process.env.THREEBOT_ALLOW_GLOBAL_CONFIG !== "1") return;
@@ -614,7 +622,7 @@ try { startupSettings = await getSettings(); }
 catch (error) { console.error("settings: couldn't read settings at startup; skipping chat-permission sync", error); }
 if (startupSettings) await syncChatPermissions(startupSettings.chatPermissions);
 /** The Projects board is a beta feature; off hides its routes, its Bot tools and its AGENTS.md section. */
-const projectsOn = async () => getSettings().then((settings) => settings.beta.projects, () => false);
+const projectsOn = async () => (await settingsOrDefaults()).beta.projects;
 function botDir(slug: string) {
   if (!SLUG_RE.test(slug)) throw Object.assign(new Error("bad slug"), { status: 400 });
   return path.join(cfg.botsRoot, slug);
@@ -1564,7 +1572,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method !== "GET") return send(res, 405, { error: "method not allowed" });
       const days = Number(url.searchParams.get("days") ?? 7);
       if (days !== 7 && days !== 30) return send(res, 400, { error: "days must be 7 or 30" });
-      const { timezone } = await getSettings();
+      const { timezone } = await settingsOrDefaults();
       const timeZone = timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone;
       if (p === "/api/usage/bots") {
         // A pass older than two minutes may have missed recent turns. A full pass can take over a minute, so
@@ -1593,7 +1601,7 @@ const server = http.createServer(async (req, res) => {
       const text = await cloudTranscription.transcribe(await readRaw(req, MAX_AUDIO_BYTES), url.searchParams.get("lang") ?? "");
       return send(res, 200, { text }, { "cache-control": "no-store" });
     }
-    if (p === "/api/settings" && req.method === "GET") return send(res, 200, await getSettings());
+    if (p === "/api/settings" && req.method === "GET") return send(res, 200, await settingsOrDefaults());
     if (p === "/api/settings" && req.method === "PUT") {
       const patch = await readBody(req);
       return await withFileLock(settingsPath, async () => {
@@ -1902,7 +1910,7 @@ setInterval(keepActive, 3_600_000).unref();
 // Settings → Beta → "Settle Bot threads in T3 Code": the user reads Bots in Threebot, so their threads
 // stay out of T3's active list. Every minute, quiet Bot threads that a message woke are settled again.
 async function settleBotThreads() {
-  if (!(await getSettings()).beta.settleBotThreads) return;
+  if (!(await settingsOrDefaults()).beta.settleBotThreads) return;
   const bots = await listBots();
   const settled = await settleQuietThreads({
     threadIds: [...bots.map((bot) => bot.mainThreadId), ...(await rooms.list()).flatMap((room) => room.members.map((member) => member.threadId))],
