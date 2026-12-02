@@ -63,7 +63,10 @@ export function ProfileSwitcher() {
       onClick={event => {
         const { left, bottom } = event.currentTarget.getBoundingClientRect();
         setMenu({ x: left, y: bottom + 5 });
-        void api.profiles().then(next => { if (next && Array.isArray(next.entries)) setDirectory(next); }).catch(() => {});
+        void api.profiles().then(next => {
+          if (next && Array.isArray(next.entries)) setDirectory(next);
+          else { setDirectory(null); setMenu(null); }
+        }).catch(() => {});
       }}>
       <ProfileIcon profile={current} small />
     </RoundButton>

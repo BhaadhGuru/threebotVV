@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile, rename, stat, unlink } from "node:fs/promises";
 import { get, type IncomingMessage } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
@@ -30,6 +30,8 @@ function profileStyle(value: { name?: unknown; color?: unknown; avatar?: unknown
 }
 
 const primary = { id: "personal", name: "Personal" };
+/** The default profile's Tailscale listener, when none is configured (remote-access.mts). Profiles keep off it. */
+const tailnetDefault = (primaryPort: number) => primaryPort + 1;
 const profileFile = (home: string) => path.join(home, "profiles.json");
 const personalFile = (home: string) => path.join(home, "personal-profile.json");
 export function personalProfile(home: string) {
@@ -37,15 +39,23 @@ export function personalProfile(home: string) {
   return existsSync(file) ? { ...primary, ...profileStyle(JSON.parse(readFileSync(file, "utf8"))) } : primary;
 }
 const profileHome = (home: string, id: string) => path.join(home, "profiles", id);
-export const profileBotsRoot = (home: string, id: string) => path.join(profileHome(home, id), "bots");
 const profileHost = (id: string) => `${id}.threebot.localhost`;
 export const profileUrl = (p: { id: string; port: number }) => `http://${p.id === primary.id ? "127.0.0.1" : profileHost(p.id)}:${p.port}`;
 
 /** Where the default profile's T3 Code leaves secret-card values, as the gateway works it out. */
 export const defaultT3SecretsDir = (env: NodeJS.ProcessEnv = process.env) => env.T3_SECRETS_DIR ?? path.join(homedir(), ".t3", "userdata", "secrets", "files");
+/** The real path, through symlinks (macOS's /tmp is /private/tmp), even for a folder that doesn't exist yet. */
+function canonical(dir: string): string {
+  const resolved = path.resolve(dir);
+  try { return realpathSync(resolved); }
+  catch {
+    const parent = path.dirname(resolved);
+    return parent === resolved ? resolved : path.join(canonical(parent), path.basename(resolved));
+  }
+}
 /** A profile reading the default profile's secrets folder (or one inside or around it) would take its Vault logins. */
 function sharesSecrets(dir: string, primary: string) {
-  const a = path.resolve(dir), b = path.resolve(primary);
+  const a = canonical(dir), b = canonical(primary);
   const within = (root: string, candidate: string) => { const rel = path.relative(root, candidate); return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel)); };
   return within(a, b) || within(b, a);
 }
@@ -196,9 +206,10 @@ function profileGatewayAvailable(profile: { id: string; port: number }) {
   });
 }
 
-export async function renewProfileToken(home: string, primaryPort: number, id: string, input: unknown) {
+export async function renewProfileToken(home: string, primaryPort: number, id: string, input: unknown, primaryToken?: string) {
   if (typeof input !== "string" || !input.trim() || /\s/.test(input.trim())) throw new Error("Enter one T3 Code access token");
   const token = input.trim();
+  if (primaryToken && token === primaryToken.trim()) throw new Error("Use a token from this profile's own T3 Code environment");
   const profile = readProfiles(home, primaryPort).find(p => p.id === id && !p.archived);
   if (!profile) throw new Error("Choose an active additional profile");
   const connection = await inspectProfileConnection(profile.t3Url, token, profile.environmentId);
@@ -217,18 +228,20 @@ export async function renewProfileToken(home: string, primaryPort: number, id: s
   });
 }
 
-export async function addProfile({ home, primaryPort, primaryT3Url, primaryT3SecretsDir = defaultT3SecretsDir(), id, name, port, t3Url, token, t3SecretsDir, color, avatar }: {
-  home: string; primaryPort: number; primaryT3Url: string; primaryT3SecretsDir?: string; id: string; name: string; port: number; t3Url: string; token: string; t3SecretsDir?: string; color?: unknown; avatar?: unknown;
+export async function addProfile({ home, primaryPort, primaryT3Url, primaryT3SecretsDir = defaultT3SecretsDir(), primaryToken, id, name, port, t3Url, token, t3SecretsDir, color, avatar }: {
+  home: string; primaryPort: number; primaryT3Url: string; primaryT3SecretsDir?: string; primaryToken?: string; id: string; name: string; port: number; t3Url: string; token: string; t3SecretsDir?: string; color?: unknown; avatar?: unknown;
 }) {
   if (!ID.test(id) || id === primary.id) throw new Error("Choose a profile ID such as work. Personal is the existing profile");
   const style = profileStyle({ name, color, avatar });
   if (!token || /\s/.test(token)) throw new Error("Enter one T3 Code access token");
+  // Personal's token is never sent to another environment, not even to be refused there.
+  if (primaryToken && token === primaryToken.trim()) throw new Error("Use a token from this profile's own T3 Code environment");
   t3Url = normalizeT3Url(t3Url);
   if (t3SecretsDir !== undefined && !path.isAbsolute(t3SecretsDir)) throw new Error("T3 secrets directory must be an absolute path");
   if (t3SecretsDir !== undefined && sharesSecrets(t3SecretsDir, primaryT3SecretsDir)) throw new Error("Choose the secrets directory of this profile's own T3 Code environment");
   const existing = readProfiles(home, primaryPort);
   if (existing.some(p => p.id === id)) throw new Error(`Profile ${id} already exists`);
-  if (!Number.isInteger(port) || port < 1024 || port > 65535 || primaryPort === port || existing.some(p => p.port === port)) throw new Error("Choose an unused profile port between 1024 and 65535");
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || primaryPort === port || tailnetDefault(primaryPort) === port || existing.some(p => p.port === port)) throw new Error("Choose an unused profile port between 1024 and 65535");
   const [personalEnvironment, targetEnvironment] = await Promise.all([environmentId(normalizeT3Url(primaryT3Url)), environmentId(t3Url)]);
   if (targetEnvironment === personalEnvironment || existing.some(p => p.environmentId === targetEnvironment || p.t3Url === t3Url)) throw new Error("Choose a different T3 Code environment for this profile");
   const client = new T3Client({ baseUrl: t3Url, token, clientLabel: "threebot profile setup", beforeRequest: createProfileT3Guard(t3Url, targetEnvironment) });
@@ -351,8 +364,10 @@ async function pickProfilePort(primaryPort: number, avoidPorts: Set<number>): Pr
   });
 }
 
-export async function addLocalProfile({ home, primaryPort, primaryT3Url, primaryT3SecretsDir, name, color, avatar, t3Url, token, t3SecretsDir }: {
-  home: string; primaryPort: number; primaryT3Url: string; primaryT3SecretsDir?: string; name: unknown; color: unknown; avatar: unknown;
+export async function addLocalProfile({ home, primaryPort, primaryT3Url, primaryT3SecretsDir, primaryToken, reservedPorts = [], name, color, avatar, t3Url, token, t3SecretsDir }: {
+  home: string; primaryPort: number; primaryT3Url: string; primaryT3SecretsDir?: string; primaryToken?: string;
+  /** Ports the default profile may still listen on, such as a Tailscale listener. */
+  reservedPorts?: number[]; name: unknown; color: unknown; avatar: unknown;
   t3Url: unknown; token: unknown; t3SecretsDir?: unknown;
 }) {
   const style = profileStyle({ name, color, avatar });
@@ -366,7 +381,7 @@ export async function addLocalProfile({ home, primaryPort, primaryT3Url, primary
   const prefix = /^[a-z]/.test(base) && base !== primary.id ? base : "profile";
   let id = prefix;
   for (let n = 2; existing.some(p => p.id === id) || existsSync(profileHome(home, id)); n++) id = `${prefix}-${n}`;
-  const avoidPorts = new Set<number>([primaryPort, ...existing.map(p => p.port)]);
+  const avoidPorts = new Set<number>([primaryPort, tailnetDefault(primaryPort), ...reservedPorts, ...existing.map(p => p.port)]);
   for (const rawUrl of [primaryT3Url, connection.t3Url]) {
     try {
       const parsedPort = Number(new URL(rawUrl).port);
@@ -374,7 +389,7 @@ export async function addLocalProfile({ home, primaryPort, primaryT3Url, primary
     } catch { /* ignore */ }
   }
   const port = await pickProfilePort(primaryPort, avoidPorts);
-  return addProfile({ home, primaryPort, primaryT3Url, primaryT3SecretsDir, id, ...style, port, ...connection });
+  return addProfile({ home, primaryPort, primaryT3Url, primaryT3SecretsDir, primaryToken, id, ...style, port, ...connection });
 }
 
 

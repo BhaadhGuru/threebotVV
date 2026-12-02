@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -67,8 +67,11 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
   let t3Work = await startFakeT3(root, 0, { environmentId: "test-work", observeRequest: watch });
   let personalOnline = true;
   const t3Lab = await startFakeT3(root, 0, { environmentId: "test-lab", observeRequest: watch });
-  const [personal, work] = await Promise.all([reservePort(), reservePort()]);
-  await Promise.all([personal.close(), work.close()]);
+  // Ports come out in order here; Work can't be Personal's next one, which Tailscale keeps.
+  const reserved = await Promise.all([reservePort(), reservePort(), reservePort()]);
+  await Promise.all(reserved.map(port => port.close()));
+  // Three distinct ports in order: the lowest and highest are at least two apart.
+  const [personal, , work] = reserved.sort((a, b) => a.port - b.port);
   const personalUrl = `http://127.0.0.1:${personal.port}`;
   const workUrl = `http://work.threebot.localhost:${work.port}`;
   const tokenPath = path.join(root, "input-token");
@@ -102,6 +105,10 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     const sameEnvironment = await add(env.T3_URL);
     assert.equal(sameEnvironment.code, 1);
     assert.match(sameEnvironment.output, /different T3 Code environment/);
+    // Personal's Tailscale listener defaults to the next port, so a profile can't take it.
+    const tailnetPort = await command("profile", "add", "work", "--name", "Work", "--port", String(personal.port + 1), "--t3-url", `http://127.0.0.1:${t3Work.port}`, "--t3-token-file", tokenPath);
+    assert.equal(tailnetPort.code, 1);
+    assert.match(tailnetPort.output, /unused profile port/);
     const added = await add(`http://127.0.0.1:${t3Work.port}`);
     assert.equal(added.code, 0, added.output);
     assert.equal(readProfiles(root, personal.port)[0]?.environmentId, "test-work");
@@ -147,11 +154,19 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal((await http(personalUrl + "/api/profiles", "POST", { ...labSettings, t3Url: env.T3_URL })).status, 400);
     // Personal's T3 Code leaves secret-card values in ~/.t3/userdata/secrets/files (HOME is root here).
     const personalSecrets = path.join(root, ".t3", "userdata", "secrets", "files");
-    for (const t3SecretsDir of [personalSecrets, path.join(personalSecrets, "nested"), path.join(root, ".t3")]) {
+    // The same folder through a symlink is the same folder.
+    await mkdir(personalSecrets, { recursive: true });
+    const linkedSecrets = path.join(root, "linked-secrets");
+    await symlink(personalSecrets, linkedSecrets);
+    for (const t3SecretsDir of [personalSecrets, path.join(personalSecrets, "nested"), path.join(root, ".t3"), linkedSecrets, path.join(linkedSecrets, "nested")]) {
       const refused = await http(personalUrl + "/api/profiles", "POST", { ...labSettings, t3SecretsDir }, { origin: personalUrl });
       assert.equal(refused.status, 400);
       assert.match(refused.body.error, /own T3 Code environment/);
     }
+    // Pasting Personal's own token is refused before it's sent anywhere.
+    const reused = await http(personalUrl + "/api/profiles", "POST", { ...labSettings, token: PERSONAL_TOKEN }, { origin: personalUrl });
+    assert.equal(reused.status, 400);
+    assert.match(reused.body.error, /own T3 Code environment/);
     const lab = await http(personalUrl + "/api/profiles", "POST", labSettings, { origin: personalUrl });
     assert.equal(lab.status, 201);
     const labEntry = lab.body.entries.find((p: { id: string }) => p.id === lab.body.created);
@@ -159,7 +174,7 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal(labEntry.color, "purple");
     assert.equal(readProfiles(root, personal.port).find(p => p.id === "lab")?.t3SecretsDir, labSecretsDir);
     const labPort = Number(new URL(labEntry.url).port);
-    assert.ok((labPort > personal.port && labPort <= personal.port + 205) || (personal.port > 65335 && labPort >= 3781));
+    assert.ok((labPort > personal.port + 1 && labPort <= personal.port + 205) || (personal.port > 65335 && labPort >= 3781));
     await waitFor(async () => (await http(labEntry.url + "/api/health")).status === 200, "New profile did not start");
     assert.equal((await http(labEntry.url + "/t3/.well-known/t3/environment")).body.environmentId, "test-lab");
     assert.equal((await http(labEntry.url + "/api/settings", "PUT", { userName: "Lab owner" })).status, 200);
@@ -185,6 +200,7 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
 
 
     assert.equal((await http(personalUrl + "/api/profiles/lab", "PATCH", { t3Token: "rejected" })).status, 400);
+    assert.equal((await http(personalUrl + "/api/profiles/lab", "PATCH", { t3Token: PERSONAL_TOKEN })).status, 400);
     const labTokenPath = path.join(root, "profiles", "lab", "t3-token");
     assert.equal((await readFile(labTokenPath, "utf8")).trim(), "fixture-only");
     assert.equal((await http(labEntry.url + "/api/profiles/lab", "PATCH", { t3Token: "fixture-renewed" })).status, 403);
@@ -254,6 +270,11 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal((await http(personalUrl + "/api/profiles")).body, null);
     assert.equal((await http(personalUrl + "/api/settings", "PUT", { beta: { profiles: true } })).status, 200);
     await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "Work didn't come back with the beta switch on");
+    // Off and straight back on: the old gateway exits before its replacement takes the port.
+    assert.equal((await http(personalUrl + "/api/settings", "PUT", { beta: { profiles: false } })).status, 200);
+    assert.equal((await http(personalUrl + "/api/settings", "PUT", { beta: { profiles: true } })).status, 200);
+    await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "Work didn't survive a quick off and on");
+    assert.equal((await http(workUrl + "/api/settings", "GET", undefined, { cookie: password.cookie })).body.userName, "Work owner");
 
     await stop(gateway);
     await waitFor(async () => !(await http(workUrl + "/api/health").catch(() => null)), "Work survived the main gateway shutdown");

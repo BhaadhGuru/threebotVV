@@ -650,16 +650,19 @@ const projectsOn = async () => (await settingsOrDefaults()).beta.projects;
  * profiles' gateways only run while it's on, so they don't check it.
  */
 const profilesOn = async () => secondaryProfile || (await settingsOrDefaults()).beta.profiles;
-async function syncProfileGateways() {
+let profileSync: Promise<void> = Promise.resolve();
+/** One at a time, so a quick off and on can't start a profile twice; the manager waits for stopped ones to exit. */
+function syncProfileGateways() {
+  profileSync = profileSync.then(syncProfileGatewaysNow, syncProfileGatewaysNow);
+  return profileSync;
+}
+async function syncProfileGatewaysNow() {
   if (secondaryProfile) return;
-  if (!(await settingsOrDefaults()).beta.profiles) {
-    managedProfiles?.stop();
-    managedProfiles = undefined;
-    return;
-  }
   let profiles: ReturnType<typeof readProfileList> = [];
-  try { profiles = readProfileList(); }
-  catch (error) { console.error("Could not read Threebot profiles:", error); }
+  if ((await settingsOrDefaults()).beta.profiles) {
+    try { profiles = readProfileList(); }
+    catch (error) { console.error("Could not read Threebot profiles:", error); }
+  } else if (!managedProfiles) return;
   if (managedProfiles) managedProfiles.sync(profiles);
   else managedProfiles = startProfileGateways({ home: dataRoot, profiles, primaryPort: cfg.port, primaryT3Url: cfg.t3Url, primaryT3SecretsDir: cfg.t3SecretsDir, staticDir: cfg.staticDir });
 }
@@ -1559,8 +1562,9 @@ const server = http.createServer(async (req, res) => {
       try {
         if (!id && req.method === "POST") {
           requireJson(req);
-          const { name, color, avatar, t3Url, token, t3SecretsDir } = await readBody(req, 8192);
-          const created = await addLocalProfile({ home: profileRoot, primaryPort: cfg.port, primaryT3Url: cfg.t3Url, primaryT3SecretsDir: cfg.t3SecretsDir, name, color, avatar, t3Url, token, t3SecretsDir });
+          const { name, color, avatar, t3Url, token: newToken, t3SecretsDir } = await readBody(req, 8192);
+          const created = await addLocalProfile({ home: profileRoot, primaryPort: cfg.port, primaryT3Url: cfg.t3Url, primaryT3SecretsDir: cfg.t3SecretsDir, primaryToken: token,
+            reservedPorts: exposure.tailnetPort ? [exposure.tailnetPort] : [], name, color, avatar, t3Url, token: newToken, t3SecretsDir });
           managedProfiles?.sync(readProfileList());
           return send(res, 201, { ...directory(), created: created.id }, { "cache-control": "no-store" });
         }
@@ -1569,7 +1573,7 @@ const server = http.createServer(async (req, res) => {
           const { name, color, avatar, archived, t3Token } = await readBody(req, 8192);
           if (t3Token !== undefined) {
             if ([name, color, avatar, archived].some(value => value !== undefined)) return send(res, 400, { error: "Renew the T3 Code token separately" });
-            await renewProfileToken(profileRoot, cfg.port, id, t3Token);
+            await renewProfileToken(profileRoot, cfg.port, id, t3Token, token);
             managedProfiles?.reload(id);
             return send(res, 200, directory(), { "cache-control": "no-store" });
           }

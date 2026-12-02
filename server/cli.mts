@@ -216,6 +216,12 @@ async function serve() {
   await import("./gateway.mts");
 }
 
+/** The default profile's T3 token, the way the gateway finds it, so `profile add` never sends it elsewhere. */
+function primaryToken() {
+  const file = settings().T3_TOKEN_FILE || tokenFile;
+  return settings().T3_TOKEN || (existsSync(file) ? readFileSync(file, "utf8").trim() : undefined);
+}
+
 async function profilesCommand(args: string[], flags: Flags) {
   const [action, id] = args;
   const port = portOf();
@@ -232,7 +238,7 @@ async function profilesCommand(args: string[], flags: Flags) {
   const token = (await fs.readFile(flags["t3-token-file"], "utf8")).trim();
   const profile = await addProfile({
     home, primaryPort: port, primaryT3Url: settings().T3_URL || "http://127.0.0.1:3773",
-    primaryT3SecretsDir: defaultT3SecretsDir({ ...process.env, ...settings() }),
+    primaryT3SecretsDir: defaultT3SecretsDir(), primaryToken: primaryToken(),
     id, name: flags.name, port: Number(flags.port), t3Url: flags["t3-url"], token,
     t3SecretsDir: typeof flags["t3-secrets-dir"] === "string" ? flags["t3-secrets-dir"] : undefined,
   });
