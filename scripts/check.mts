@@ -40,7 +40,7 @@ if (runs('rest')) {
   run('npm', ['run', 'build'], path.join(root, 'web'));
   run('npm', ['run', 'typecheck:tests'], path.join(root, 'web'));
   run('npm', ['run', 'typecheck'], path.join(root, 'server'));
-  run('node', ['--test', TEST_TIMEOUT, ...readdirSync(path.join(root, 'server')).filter((name) => name.endsWith('.test.mts'))], path.join(root, 'server'));
+  run('node', ['--test', '--test-concurrency=1', TEST_TIMEOUT, ...readdirSync(path.join(root, 'server')).filter((name) => name.endsWith('.test.mts'))], path.join(root, 'server'));
 }
 if (runs('fixture')) run('node', ['--test', TEST_TIMEOUT, 'scripts/fixture.test.mts']);
 if (runs('rest')) {
