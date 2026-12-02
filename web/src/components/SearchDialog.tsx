@@ -133,6 +133,7 @@ export function SearchDialog() {
     }
   }, [results.length, loading, session]);
   useEffect(() => { useApp.setState({ searchSession: { query: q, filter, index: i, scrollTop: resultsRef.current?.scrollTop ?? 0 } }); }, [q, filter, i]);
+  useEffect(() => () => { useApp.setState((s) => ({ searchSession: { ...s.searchSession, query: "", index: 0, scrollTop: 0 } })); }, []);
 
   useEffect(() => { resultsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" }); }, [i]);
   const go = (result: Result) => {

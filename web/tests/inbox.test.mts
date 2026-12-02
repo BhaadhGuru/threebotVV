@@ -189,17 +189,31 @@ test('existing search reaches historical Bot identities after removing the Archi
  assert.equal(useApp.getState().historicalBots['archived:old-main'].mainThreadId,'old-main');
 });
 
-test('Search remount restores query, filter and result position',async()=>{
- useApp.setState({searchSession:{query:'Sample',filter:'Bots',index:0,scrollTop:120}});
+test('Search clears query and result position on close while keeping filter',async()=>{
+ const second={...bot,slug:'sample-two',name:'Sample Two',projectId:'project-two',mainThreadId:'main-two'};
+ useApp.setState({bots:{sample:bot,'sample-two':second},dialog:'search'});
  await act(async()=>root.render(h(SearchDialog)));
- assert.equal(document.querySelector<HTMLInputElement>('.search-dialog input').value,'Sample');
- assert.equal(document.querySelector('.search-filters [aria-pressed=true]').textContent,'Bots');
- assert.equal(document.querySelector('.search-results').scrollTop,120);
- const result=document.querySelector<HTMLElement>('[role=option]');
- await act(async()=>result.click());
+ await click('Bots');
+ const input=document.querySelector<HTMLInputElement>('.search-dialog input');
+ await act(async()=>{Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set.call(input,'Sample');input.dispatchEvent(new window.Event('input',{bubbles:true}));});
+ const results=document.querySelector<HTMLElement>('.search-results');
+ results.scrollTop=120;
+ await act(async()=>{results.dispatchEvent(new window.Event('scroll'));});
+ const options=[...document.querySelectorAll<HTMLElement>('[role=option]')];
+ assert.equal(options.length,2);
+ await act(async()=>{options[1].dispatchEvent(new window.MouseEvent('mouseover',{bubbles:true}));});
+ assert.equal(options[1].getAttribute('aria-selected'),'true');
+ await act(async()=>options[1].click());
  assert.equal(useApp.getState().dialog,null);
- assert.equal(useApp.getState().selected,'sample');
- assert.deepEqual(useApp.getState().searchSession,{query:'Sample',filter:'Bots',index:0,scrollTop:120});
+ assert.equal(useApp.getState().selected,'sample-two');
+ assert.deepEqual(useApp.getState().searchSession,{query:'Sample',filter:'Bots',index:1,scrollTop:120});
+ await act(async()=>root.render(null));
+ assert.deepEqual(useApp.getState().searchSession,{query:'',filter:'Bots',index:0,scrollTop:0});
+ await act(async()=>root.render(h(SearchDialog)));
+ assert.equal(document.querySelector<HTMLInputElement>('.search-dialog input').value,'');
+ assert.equal(document.querySelector('.search-filters [aria-pressed=true]').textContent,'Bots');
+ assert.equal(document.querySelector('.search-results').scrollTop,0);
+ assert.equal(document.querySelector('[role=option]').getAttribute('aria-selected'),'true');
 });
 
 
