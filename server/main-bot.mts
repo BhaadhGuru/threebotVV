@@ -60,6 +60,7 @@ export function createMainBotRegistry({
   }
   // Adopted Bots by slug, as of the last load. Every operation loads first, so this is current.
   let adopted = new Map<string, AdoptedBot>();
+  let unreadable = new Set<string>();
   function directory(slug: unknown): string {
     if (typeof slug !== "string" || !SLUG.test(slug)) throw failure("bad slug", 400);
     return adopted.get(slug)?.path ?? path.join(botsRoot, slug);
@@ -68,25 +69,43 @@ export function createMainBotRegistry({
 
   async function loadBots() {
     adopted = new Map((await readAdopted(botsRoot)).map((entry) => [entry.slug, entry]));
+    unreadable = new Set();
     const entries = await fs.readdir(botsRoot, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [];
       throw error;
     });
     const bots: Bot[] = [];
     const add = async (slug: string, entry: AdoptedBot | null) => {
-      const meta = await readJson(metadataFile(slug), null);
-      if (!meta) return;
-      const createdAt = meta.createdAt ?? (await fs.stat(metadataFile(slug))).birthtime.toISOString();
-      const workspaceRoot = directory(slug);
-      bots.push({
-        label: "", shape: "sphere", color: "teal", section: null, pinned: false,
-        hidden: false, primary: false, notifications: true, projectId: null, mainThreadId: null,
-        ...meta, name: typeof meta.name === "string" && meta.name.trim() ? meta.name : slug,
-        ...(meta.material !== undefined ? { material: avatarMaterial(meta.material) } : {}),
-        creator: meta.creator === true,
-        createdAt, slug, workspaceRoot, adopted: Boolean(entry), environmentId: entry?.environmentId ?? "local",
-        dataDir: entry ? path.join(workspaceRoot, ADOPTED_DATA) : workspaceRoot,
-      });
+      try {
+        const file = metadataFile(slug);
+        const meta = JSON.parse(await fs.readFile(file, "utf8"));
+        if (!meta || typeof meta !== "object" || Array.isArray(meta)) throw new Error("metadata must be an object");
+        for (const key of ["name", "label", "shape", "color", "createdAt", "updatedAt"] as const) {
+          if (meta[key] !== undefined && typeof meta[key] !== "string") throw new Error(`metadata ${key} must be a string`);
+        }
+        for (const key of ["section", "projectId", "mainThreadId"] as const) {
+          if (meta[key] !== undefined && meta[key] !== null && typeof meta[key] !== "string") throw new Error(`metadata ${key} must be a string or null`);
+        }
+        for (const key of ["pinned", "hidden", "primary", "creator", "notifications"] as const) {
+          if (meta[key] !== undefined && typeof meta[key] !== "boolean") throw new Error(`metadata ${key} must be a boolean`);
+        }
+        const workspaceRoot = directory(slug);
+        const createdAt = typeof meta.createdAt === "string" && meta.createdAt ? meta.createdAt : (await fs.stat(file)).birthtime.toISOString();
+        bots.push({
+          label: "", shape: "sphere", color: "teal", section: null, pinned: false,
+          hidden: false, primary: false, notifications: true, projectId: null, mainThreadId: null,
+          ...meta, name: typeof meta.name === "string" && meta.name.trim() ? meta.name : slug,
+          ...(meta.material !== undefined ? { material: avatarMaterial(meta.material) } : {}),
+          creator: meta.creator === true, createdAt,
+          updatedAt: typeof meta.updatedAt === "string" ? meta.updatedAt : undefined,
+          slug, workspaceRoot, adopted: Boolean(entry), environmentId: entry?.environmentId ?? "local",
+          dataDir: entry ? path.join(workspaceRoot, ADOPTED_DATA) : workspaceRoot,
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        unreadable.add(slug);
+        console.error(`Skipping Bot ${slug}: unreadable metadata`);
+      }
     };
     for (const entry of entries) {
       if (!entry.isDirectory() || !SLUG.test(entry.name)) continue;
@@ -107,10 +126,11 @@ export function createMainBotRegistry({
     const selection = await readJson(selectionFile, null);
     // A persisted choice outranks every legacy/self-written primary flag.
     const visible = bots.filter((bot) => !bot.hidden);
-    const main = bots.find((bot) => bot.slug === selection?.slug)
+    const unavailableMain = typeof selection?.slug === "string" && unreadable.has(selection.slug);
+    const main = unavailableMain ? null : bots.find((bot) => bot.slug === selection?.slug)
       ?? (selection === null ? visible.find((bot) => bot.primary) : null)
       ?? visible[0] ?? bots[0] ?? null;
-    if (selection === null || selection.slug !== (main?.slug ?? null)) {
+    if (!unavailableMain && (selection === null || selection.slug !== (main?.slug ?? null))) {
       await writeJson(selectionFile, { slug: main?.slug ?? null });
     }
     const candidates = bots.filter((bot) => bot.creator && !bot.hidden && bot.slug !== main?.slug);

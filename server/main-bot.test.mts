@@ -52,6 +52,28 @@ test('legacy duplicates migrate once to a deterministic visible main; selection 
   assert.deepEqual(JSON.parse(await readFile(path.join(botsRoot, '.botapp/main-bot.json'), 'utf8')), { slug: 'beta' });
 });
 
+test('malformed Bot records are skipped without replacing an unreadable selected Main Bot', async (t) => {
+  const { registry, botsRoot, file } = await fixture(t, { broken: {}, healthy: { primary: true }, alsoBroken: {}, badFields: {} });
+  await writeFile(file('broken'), '{');
+  await writeFile(file('alsoBroken'), '[]');
+  await writeFile(file('badFields'), JSON.stringify({ hidden: 'false' }));
+  const selectionFile = path.join(botsRoot, '.botapp', 'main-bot.json');
+  await mkdir(path.dirname(selectionFile), { recursive: true });
+  const savedSelection = '{ "slug": "broken" }\n';
+  await writeFile(selectionFile, savedSelection);
+
+  const bots = await registry.list();
+  assert.deepEqual(bots.map((bot) => bot.slug), ['healthy']);
+  assertMain(bots, null);
+  assert.equal(await readFile(selectionFile, 'utf8'), savedSelection);
+
+  await writeFile(file('broken'), JSON.stringify({ name: 'Recovered', createdAt: '2026-02-01T00:00:00Z' }));
+  const recovered = await registry.list();
+  assert.deepEqual(recovered.map((bot) => bot.slug), ['healthy', 'broken']);
+  assertMain(recovered, 'broken');
+  assert.equal(JSON.parse(await readFile(selectionFile, 'utf8')).slug, 'broken');
+});
+
 test('first creation supplies a main automatically; explicit creation replaces it and provisioning saves preserve that choice', async (t) => {
   const { registry } = await fixture(t, {});
   assert.equal((await registry.save('alpha', { name: 'Alpha', mainThreadId: 'thread-a' }, { create: true })).primary, true);
