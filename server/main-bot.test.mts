@@ -74,6 +74,27 @@ test('malformed Bot records are skipped without replacing an unreadable selected
   assert.equal(JSON.parse(await readFile(selectionFile, 'utf8')).slug, 'broken');
 });
 
+test('unreadable Bot metadata logs once until that record is readable again', async (t) => {
+  const { registry, file } = await fixture(t, { broken: {} });
+  const messages: string[] = [];
+  const originalError = console.error;
+  console.error = (...args) => messages.push(args.map(String).join(' '));
+  try {
+    await writeFile(file('broken'), '{');
+    await registry.list();
+    await registry.list();
+    assert.equal(messages.length, 1);
+
+    await writeFile(file('broken'), JSON.stringify({ name: 'Recovered' }));
+    await registry.list();
+    await writeFile(file('broken'), '{');
+    await registry.list();
+    assert.equal(messages.length, 2);
+  } finally {
+    console.error = originalError;
+  }
+});
+
 test('first creation supplies a main automatically; explicit creation replaces it and provisioning saves preserve that choice', async (t) => {
   const { registry } = await fixture(t, {});
   assert.equal((await registry.save('alpha', { name: 'Alpha', mainThreadId: 'thread-a' }, { create: true })).primary, true);

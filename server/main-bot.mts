@@ -61,6 +61,7 @@ export function createMainBotRegistry({
   // Adopted Bots by slug, as of the last load. Every operation loads first, so this is current.
   let adopted = new Map<string, AdoptedBot>();
   let unreadable = new Set<string>();
+  const reportedUnreadable = new Set<string>();
   function directory(slug: unknown): string {
     if (typeof slug !== "string" || !SLUG.test(slug)) throw failure("bad slug", 400);
     return adopted.get(slug)?.path ?? path.join(botsRoot, slug);
@@ -101,10 +102,17 @@ export function createMainBotRegistry({
           slug, workspaceRoot, adopted: Boolean(entry), environmentId: entry?.environmentId ?? "local",
           dataDir: entry ? path.join(workspaceRoot, ADOPTED_DATA) : workspaceRoot,
         });
+        reportedUnreadable.delete(slug);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          reportedUnreadable.delete(slug);
+          return;
+        }
         unreadable.add(slug);
-        console.error(`Skipping Bot ${slug}: unreadable metadata`);
+        if (!reportedUnreadable.has(slug)) {
+          reportedUnreadable.add(slug);
+          console.error(`Skipping Bot ${slug}: unreadable metadata`);
+        }
       }
     };
     for (const entry of entries) {
