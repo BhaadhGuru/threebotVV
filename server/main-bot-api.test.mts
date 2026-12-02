@@ -218,6 +218,34 @@ test('gateway main-Bot endpoints persist replacement and reject unsafe hides/del
   }
 });
 
+test('gateway keeps healthy Bots available and preserves an unreadable saved Main Bot selection', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'malformed-bot-api-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const botsRoot = await seedBots(root);
+  const selectedProfile = path.join(botsRoot, 'alpha/.bot/bot.json');
+  await writeFile(selectedProfile, '{');
+  const selectionFile = path.join(botsRoot, '.botapp/main-bot.json');
+  await mkdir(path.dirname(selectionFile), { recursive: true });
+  const savedSelection = '{ "slug": "alpha" }\n';
+  await writeFile(selectionFile, savedSelection);
+  const app = await gateway(root);
+  try {
+    await app.start();
+    const available = await app.request('/api/bots');
+    assert.equal(available.status, 200);
+    assert.deepEqual(available.body.bots.map((bot: Bot) => bot.slug), ['beta']);
+    assert.equal(available.body.bots[0].primary, false);
+    assert.equal(await readFile(selectionFile, 'utf8'), savedSelection);
+
+    await writeFile(selectedProfile, JSON.stringify({ name: 'Recovered Alpha', mainThreadId: 'thread-alpha', createdAt: '2026-01-01T00:00:00Z' }));
+    const recovered = await app.request('/api/bots');
+    assert.equal(recovered.status, 200);
+    assert.deepEqual(recovered.body.bots.filter((bot: Bot) => bot.primary).map((bot: Bot) => bot.slug), ['alpha']);
+  } finally {
+    await app.stop();
+  }
+});
+
 test('settings saves serialize concurrent updates', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'settings-api-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -225,14 +253,14 @@ test('settings saves serialize concurrent updates', async (t) => {
   const settingsFile = path.join(botsRoot, '.botapp', 'settings.json');
   await mkdir(path.dirname(settingsFile), { recursive: true });
   await writeFile(settingsFile, JSON.stringify({ userName: 'Last good value' }));
-  const { start, stop, request } = await gateway(root);
+  const { start, stop, request, logs } = await gateway(root);
   try {
     await start();
 
     // A userName change also refreshes every Bot's AGENTS.md under the settings lock.
     const updates = [...Array.from({ length: 12 }, (_, index) => [`parallel${index}`, index] as const), ['userName', 'Sam'] as const];
     const results = await Promise.all(updates.map(([key, value]) => request('/api/settings', 'PUT', { [key]: value })));
-    assert.ok(results.every((result) => result.status === 200));
+    assert.deepEqual(results.filter((result) => result.status !== 200), [], logs());
     const settings = (await request('/api/settings')).body;
     for (const [key, value] of updates) assert.equal(settings[key], value, `${key} should survive overlapping saves`);
   } finally {

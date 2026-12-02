@@ -571,7 +571,15 @@ async function writeJson(p: string, data: unknown) {
   await fs.mkdir(path.dirname(p), { recursive: true });
   const tmp = p + ".tmp";
   await fs.writeFile(tmp, JSON.stringify(data, null, 2) + "\n");
-  await fs.rename(tmp, p);
+  // Windows briefly refuses to replace a file another reader (the memory watcher, a GET) has open.
+  for (let attempt = 1; ; attempt++) {
+    try { return await fs.rename(tmp, p); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || attempt >= 10 || !["EPERM", "EACCES", "EBUSY"].includes(code ?? "")) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
+    }
+  }
 }
 
 // ---------- bots & settings ----------

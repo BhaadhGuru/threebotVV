@@ -52,6 +52,67 @@ test('legacy duplicates migrate once to a deterministic visible main; selection 
   assert.deepEqual(JSON.parse(await readFile(path.join(botsRoot, '.botapp/main-bot.json'), 'utf8')), { slug: 'beta' });
 });
 
+test('malformed Bot records are skipped without replacing an unreadable selected Main Bot', async (t) => {
+  const { registry, botsRoot, file } = await fixture(t, { broken: {}, healthy: { primary: true }, 'also-broken': {}, 'bad-fields': {} });
+  await writeFile(file('broken'), '{');
+  await writeFile(file('also-broken'), '[]');
+  await writeFile(file('bad-fields'), JSON.stringify({ hidden: 'false' }));
+  const selectionFile = path.join(botsRoot, '.botapp', 'main-bot.json');
+  await mkdir(path.dirname(selectionFile), { recursive: true });
+  const savedSelection = '{ "slug": "broken" }\n';
+  await writeFile(selectionFile, savedSelection);
+
+  const bots = await registry.list();
+  assert.deepEqual(bots.map((bot) => bot.slug), ['healthy']);
+  assertMain(bots, null);
+  assert.equal(await readFile(selectionFile, 'utf8'), savedSelection);
+
+  await rm(file('broken'));
+  assert.deepEqual((await registry.list()).map((bot) => bot.slug), ['healthy']);
+  assert.equal(await readFile(selectionFile, 'utf8'), savedSelection);
+
+  await writeFile(file('broken'), JSON.stringify({ name: 'Recovered', createdAt: '2026-02-01T00:00:00Z' }));
+  const recovered = await registry.list();
+  assert.deepEqual(recovered.map((bot) => bot.slug), ['healthy', 'broken']);
+  assertMain(recovered, 'broken');
+  assert.equal(JSON.parse(await readFile(selectionFile, 'utf8')).slug, 'broken');
+});
+
+test('a save never writes metadata the registry would skip', async (t) => {
+  const { registry, file } = await fixture(t, { alpha: { name: 'Alpha' } });
+  await registry.list();
+  const before = await readFile(file('alpha'), 'utf8');
+  await assert.rejects(registry.save('alpha', { label: 123 }), { status: 400 });
+  await assert.rejects(registry.save('alpha', { pinned: 'yes' }), { status: 400 });
+  assert.equal(await readFile(file('alpha'), 'utf8'), before);
+  assert.deepEqual((await registry.list()).map((bot) => bot.slug), ['alpha']);
+});
+
+test('unreadable Bot metadata logs once until that record is readable again', async (t) => {
+  const { registry, file } = await fixture(t, { broken: {} });
+  const messages: string[] = [];
+  const originalError = console.error;
+  console.error = (...args) => messages.push(args.map(String).join(' '));
+  try {
+    await writeFile(file('broken'), '{');
+    await registry.list();
+    await registry.list();
+    assert.equal(messages.length, 1);
+
+    await rm(file('broken'));
+    await registry.list();
+    assert.equal(messages.length, 1);
+
+    await writeFile(file('broken'), JSON.stringify({ name: 'Recovered' }));
+    await registry.list();
+    await writeFile(file('broken'), '{');
+    await registry.list();
+    assert.equal(messages.length, 2);
+  } finally {
+    console.error = originalError;
+  }
+});
+
 test('first creation supplies a main automatically; explicit creation replaces it and provisioning saves preserve that choice', async (t) => {
   const { registry } = await fixture(t, {});
   assert.equal((await registry.save('alpha', { name: 'Alpha', mainThreadId: 'thread-a' }, { create: true })).primary, true);
