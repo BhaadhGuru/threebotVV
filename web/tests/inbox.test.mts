@@ -189,10 +189,13 @@ test('existing search reaches historical Bot identities after removing the Archi
  assert.equal(useApp.getState().historicalBots['archived:old-main'].mainThreadId,'old-main');
 });
 
-test('Search remount restores query, filter and result position',async()=>{
+test('Search remount restores query, filter and result position, with the query selected',async()=>{
  useApp.setState({searchSession:{query:'Sample',filter:'Bots',index:0,scrollTop:120}});
  await act(async()=>root.render(h(SearchDialog)));
- assert.equal(document.querySelector<HTMLInputElement>('.search-dialog input').value,'Sample');
+ const input=document.querySelector<HTMLInputElement>('.search-dialog input');
+ assert.equal(input.value,'Sample');
+ assert.equal(document.activeElement,input);
+ assert.deepEqual([input.selectionStart,input.selectionEnd],[0,6],'restored query is selected so typing replaces it');
  assert.equal(document.querySelector('.search-filters [aria-pressed=true]').textContent,'Bots');
  assert.equal(document.querySelector('.search-results').scrollTop,120);
  const result=document.querySelector<HTMLElement>('[role=option]');

@@ -133,6 +133,8 @@ export function SearchDialog() {
     }
   }, [results.length, loading, session]);
   useEffect(() => { useApp.setState({ searchSession: { query: q, filter, index: i, scrollTop: resultsRef.current?.scrollTop ?? 0 } }); }, [q, filter, i]);
+  // Reopening restores the last search; select it so typing starts a new one.
+  useEffect(() => { input.current?.select(); }, []);
 
   useEffect(() => { resultsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" }); }, [i]);
   const go = (result: Result) => {
