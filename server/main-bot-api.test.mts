@@ -253,14 +253,14 @@ test('settings saves serialize concurrent updates', async (t) => {
   const settingsFile = path.join(botsRoot, '.botapp', 'settings.json');
   await mkdir(path.dirname(settingsFile), { recursive: true });
   await writeFile(settingsFile, JSON.stringify({ userName: 'Last good value' }));
-  const { start, stop, request } = await gateway(root);
+  const { start, stop, request, logs } = await gateway(root);
   try {
     await start();
 
     // A userName change also refreshes every Bot's AGENTS.md under the settings lock.
     const updates = [...Array.from({ length: 12 }, (_, index) => [`parallel${index}`, index] as const), ['userName', 'Sam'] as const];
     const results = await Promise.all(updates.map(([key, value]) => request('/api/settings', 'PUT', { [key]: value })));
-    assert.ok(results.every((result) => result.status === 200));
+    assert.deepEqual(results.filter((result) => result.status !== 200), [], logs());
     const settings = (await request('/api/settings')).body;
     for (const [key, value] of updates) assert.equal(settings[key], value, `${key} should survive overlapping saves`);
   } finally {
