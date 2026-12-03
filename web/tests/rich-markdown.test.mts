@@ -96,6 +96,9 @@ test("prices stay text wherever the dollar sign is written, and links between th
 test("formulas still render next to prices, including ones that start with a number", async () => {
   await render("Between $N$ and $2x + 1$, ($\\to$), **$k+1$**, $5$, $88.9\\% < 90\\%$ and $2^n$ for $36.\n\n$$x$$");
   assert.deepEqual([...document.querySelectorAll("annotation")].map((el) => el.textContent), ["N", "2x + 1", "\\to", "k+1", "5", "88.9\\% < 90\\%", "2^n", "x"]);
+  await render("The $n$th term, the $2^k$th power and the $i$-th element, but $HOME/$USER and $FOO$BAR stay text.");
+  assert.deepEqual([...document.querySelectorAll("annotation")].map((el) => el.textContent), ["n", "2^k", "i"]);
+  assert.match(document.body.textContent, /but \$HOME\/\$USER and \$FOO\$BAR stay text\.$/);
 });
 
 test("bold closes before a suffix, and approximate amounts are not struck through", async () => {

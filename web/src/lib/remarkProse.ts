@@ -11,9 +11,11 @@ const isWord = (code: Code) => /[\p{L}\p{N}_]/u.test(char(code));
 const PRICE = /^\d[\d.,]*(?:[kmb]n?|%)?[\s;:!?)\]/–—*_~+'’"-]/i;
 const LATEX = /\\[a-z]|\^/i;
 
-/** Whether `$body$` is a formula rather than two dollar signs in a sentence ("$36 or $40", "50 $, 80 $"). */
+/** Whether `$body$` is a formula rather than two dollar signs in a sentence ("$36 or $40", "50 $, 80 $", "$HOME/$USER"). */
 function isFormula(before: Code, body: string, after: Code) {
-  if (isWord(before) || isWord(after) || /^\s|[\s\\]$|`/.test(body)) return false;
+  if (isWord(before) || /^\s|[\s\\]$|`/.test(body)) return false;
+  // A word may follow a variable or LaTeX ("the $n$th term", "$2^k$th"), not other text ("$HOME/$USER").
+  if (isWord(after) && !/^\p{L}$/u.test(body) && !LATEX.test(body)) return false;
   return !PRICE.test(body) || LATEX.test(body);
 }
 
