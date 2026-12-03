@@ -6,8 +6,18 @@ import { fileURLToPath } from 'node:url';
 globalThis.localStorage = { getItem: () => null, setItem() {} } as unknown as Storage;
 globalThis.location = new URL('http://rooms-offline.test/') as unknown as Location;
 const listeners = new Map<string, (event: unknown) => void>();
-globalThis.window = { setInterval() {}, clearInterval() {}, addEventListener: (type: string, fn: (event: unknown) => void) => { listeners.set(type, fn); } } as unknown as typeof window;
+globalThis.window = { setInterval() {}, clearInterval() {}, setTimeout, clearTimeout, addEventListener: (type: string, fn: (event: unknown) => void) => { listeners.set(type, fn); } } as unknown as typeof window;
 globalThis.document = { addEventListener() {}, visibilityState: 'visible' } as unknown as Document;
+// The gateway's event stream: each connection the app opens is kept so a test can fail it.
+const sources: FakeEventSource[] = [];
+class FakeEventSource {
+  url: string;
+  onerror: (() => void) | null = null;
+  constructor(url: string) { this.url = url; sources.push(this); }
+  addEventListener() {}
+  close() {}
+}
+globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
 const bundle = await buildOnce({ configFile: false, logLevel: 'silent', plugins: [{ name: 'rooms-offline', resolveId: (id) => id.endsWith('virtual:rooms-offline') ? '\0rooms-offline' : undefined, load: (id) => id === '\0rooms-offline' ? `export * from ${JSON.stringify(src + 'store.ts')}; export { t3 } from ${JSON.stringify(src + 'lib/t3.ts')}; export { api } from ${JSON.stringify(src + 'lib/api.ts')}; export * from ${JSON.stringify(src + 'lib/threadCache.ts')}; export { roomLines } from ${JSON.stringify(src + 'lib/roomDelegation.ts')};` : undefined }], ssr: { noExternal: true }, build: { ssr: 'virtual:rooms-offline', write: false } });
@@ -131,4 +141,60 @@ test('a room deleted elsewhere does not come back from its copy', async () => {
   assert.equal(state.roomView, null, 'the copy is not painted back');
   assert.equal(state.roomStale, false);
   assert.equal(await app.readRoom('r1'), null, 'and the copy is forgotten for the next launch');
+});
+
+test('coming back online reopens the event stream that a retry while offline gave up on', async () => {
+  assert.ok(sources.length, 'boot opened the event stream');
+  const opened = sources.length;
+  Object.defineProperty(globalThis.navigator, 'onLine', { value: false, configurable: true });
+  try {
+    sources.at(-1)!.onerror?.();
+    // The first retry waits a second, and fires while the device is still offline.
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    assert.equal(sources.length, opened, 'no connection is attempted while offline');
+  } finally {
+    Object.defineProperty(globalThis.navigator, 'onLine', { value: true, configurable: true });
+  }
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  listeners.get('online')?.(new Event('online'));
+  await settle();
+  assert.equal(sources.length, opened + 1, 'going online opens /api/events again');
+  assert.equal(sources.at(-1)!.url, '/api/events');
+});
+
+test('an older room answer never replaces a newer one, nor its saved copy', async () => {
+  // r1 was deleted by an earlier test, so these use a room of their own.
+  const newer = { ...room, id: 'r2', turns: [...room.turns, { ...turn, id: 'turn-2', text: 'And this' }] };
+  const answers: Array<PromiseWithResolvers<Response>> = [];
+  globalThis.fetch = (input: unknown) => { const answer = Promise.withResolvers<Response>(); if (String(input).includes('/api/rooms/r2')) answers.push(answer); else answer.reject(new TypeError('Failed to fetch')); return answer.promise; };
+  useApp.setState({ selectedRoom: null, roomView: null, roomGone: false });
+  selectRoom('r2');
+  const refresh = app.loadRoom('r2', true);
+  await settle();
+  assert.equal(answers.length, 2, 'both requests are out');
+  answers[1].resolve(Response.json({ room: newer }));
+  await refresh;
+  await settle();
+  assert.equal(useApp.getState().roomView?.turns.length, 2);
+  answers[0].resolve(Response.json({ room: { ...room, id: 'r2' } }));
+  for (let i = 0; i < 5; i++) await settle();
+  assert.equal(useApp.getState().roomView?.turns.length, 2, 'the older answer is discarded');
+  assert.equal((await app.readRoom('r2'))?.turns.length, 2, 'and does not overwrite the saved copy');
+});
+
+test('an older room request that fails does not swap the live room for the saved copy', async () => {
+  const answers: Array<PromiseWithResolvers<Response>> = [];
+  globalThis.fetch = (input: unknown) => { const answer = Promise.withResolvers<Response>(); if (String(input).includes('/api/rooms/r2')) answers.push(answer); else answer.reject(new TypeError('Failed to fetch')); return answer.promise; };
+  useApp.setState({ selectedRoom: null, roomView: null, roomGone: false });
+  selectRoom('r2');
+  const refresh = app.loadRoom('r2', true);
+  await settle();
+  answers[1].resolve(Response.json({ room: { ...room, id: 'r2' } }));
+  await refresh;
+  await settle();
+  assert.equal(useApp.getState().roomStale, false);
+  answers[0].reject(new TypeError('Failed to fetch'));
+  for (let i = 0; i < 5; i++) await settle();
+  assert.equal(useApp.getState().roomStale, false, 'the live room stays live');
+  assert.equal(useApp.getState().roomError, null);
 });

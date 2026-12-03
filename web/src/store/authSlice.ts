@@ -6,7 +6,7 @@ import { clearCache, FORGET_CHANNEL, readBoot, stopCacheWrites, type CachedBoot 
 import type { Bot, Machine, Provider } from "../lib/types";
 import { vaultApi } from "../lib/vault";
 import { get, keepBoot, set, storeShared } from "./context";
-import { startGatewayEvents } from "./events";
+import { resumeGatewayEvents, startGatewayEvents } from "./events";
 import { refreshBots, refreshRoutineAlerts, subscribeTasks } from "./botsSlice";
 import { hydrateRooms, loadRoom, loadRooms, selectRoom } from "./roomsSlice";
 import { flushCache, flushPendingOutbox, loadArchivedThreads, resubscribeThreads, subscribeShell } from "./threadsSlice";
@@ -198,6 +198,7 @@ function startRuntime() {
     resyncRooms();
     void loadMachines();
     void flushPendingOutbox();
+    resumeGatewayEvents();
   });
   window.addEventListener("pageshow", wake);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushCache(); });
