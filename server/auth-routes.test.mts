@@ -75,6 +75,11 @@ test("one client cannot lock a known device out of a key they share", async () =
   // A forged or tampered device cookie counts as no cookie.
   assert.equal((await login("127.0.0.1", PASSWORD, { cookie: "bot_device=d1.abc.0000" })).status, 429);
   assert.equal((await login("127.0.0.1", PASSWORD, { cookie: `${device}x` })).status, 429);
+  // A session-signed value is not a device cookie, and a device cookie's signature is not a session's.
+  const sessionValue = `v1.${Date.now() + 1e9}`;
+  assert.equal((await login("127.0.0.1", PASSWORD, { cookie: `bot_device=${sessionValue}.${sign(sessionValue)}` })).status, 429);
+  const [id, sig] = [device.slice("bot_device=".length, device.lastIndexOf(".")), device.slice(device.lastIndexOf(".") + 1)];
+  assert.notEqual(sig, sign(id));
   // A device's wrong guesses lock only that device, not the shared key's other known devices.
   const other = (await login("127.0.0.2", PASSWORD)).cookies.map((c) => c.split(";")[0]).find((c) => c.startsWith("bot_device="))!;
   assert.deepEqual(await statuses(12, () => login("127.0.0.1", "wrong", { cookie: device })), LOCKED);

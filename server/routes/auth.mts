@@ -62,13 +62,14 @@ export function createAuthRoutes({
   function deviceKey(req: IncomingMessage) {
     const raw = /(?:^|;\s*)bot_device=([^;]*)/.exec(req.headers.cookie ?? "")?.[1] ?? "";
     const i = raw.lastIndexOf(".");
-    if (i < 0 || !safeEqual(raw.slice(i + 1), sign(raw.slice(0, i)))) return null;
+    if (i < 0 || !raw.startsWith("d1.") || !safeEqual(raw.slice(i + 1), sign(`device.${raw.slice(0, i)}`))) return null;
     return `device:${raw.slice(0, i)}`;
   }
 
   function newDeviceCookie(secure: string) {
     const v = `d1.${randomBytes(16).toString("hex")}`;
-    return `${DEVICE_COOKIE}=${v}.${sign(v)}; HttpOnly; SameSite=Lax; Path=/api/login; Max-Age=${DEVICE_MAX_AGE_S}${secure}`;
+    // Signed under its own prefix, so a device cookie never passes as a session (signed bare) or back.
+    return `${DEVICE_COOKIE}=${v}.${sign(`device.${v}`)}; HttpOnly; SameSite=Lax; Path=/api/login; Max-Age=${DEVICE_MAX_AGE_S}${secure}`;
   }
 
   function loginBlocked(ip: string) {
