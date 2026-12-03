@@ -22,6 +22,99 @@ export type SeedDeps = {
   error?: (message: string) => void;
 };
 
+/** A main-thread launch reserved in bot.json before it is sent, so a retry reuses its IDs. */
+type MainOperation = { projectId: string; threadId: string; commandId: string };
+/** A first-brief dispatch reserved in bot.json before it is sent, so a retry reuses its ID. */
+type BriefOperation = { threadId: string; text: string; commandId: string };
+
+const isString = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+const mainOperation = (value: unknown): MainOperation | null => {
+  const op = value as Partial<MainOperation> | null;
+  return op && typeof op === "object" && isString(op.projectId) && isString(op.threadId) && isString(op.commandId) ? op as MainOperation : null;
+};
+const briefOperation = (value: unknown): BriefOperation | null => {
+  const op = value as Partial<BriefOperation> | null;
+  return op && typeof op === "object" && isString(op.threadId) && isString(op.text) && isString(op.commandId) ? op as BriefOperation : null;
+};
+// T3 keeps a refusal against its command ID and replays it for every retry. Only that replay, or an ID reused on another
+// thread, proves the saved ID can never work; any other T3 error can follow a commit, so the ID is kept (T3 replays the result).
+const refused = (error: unknown) => {
+  let cause = "";
+  try { cause = JSON.stringify((error as { cause?: unknown })?.cause ?? null); } catch {}
+  return /OrchestratorCommand(PreviouslyRejected|IdConflict)Error/u.test(cause);
+};
+
+/** The first message a Bot's brief becomes, or null when it has none. */
+function briefText(bot: Bot): string | null {
+  const brief = isString(bot.pendingBrief) ? bot.pendingBrief : isString(bot.brief) ? bot.brief : null;
+  if (!brief) return null;
+  return (bot.createdBy ? `From ${bot.createdBy}: ` : "") + brief;
+}
+
+/** The reserved dispatch for this text on this thread, or a new one: a command ID only means "done" for the thread it ran on. */
+function briefFor(bot: Bot, threadId: string, text: string): BriefOperation {
+  const pending = briefOperation(bot.provisioningBrief);
+  return pending?.text === text && pending.threadId === threadId ? pending : { threadId, text, commandId: randomUUID() };
+}
+
+/** A Bot with a main thread still owes its brief while one is pending, or while a reserved dispatch is unconfirmed. */
+export const owesBrief = (bot: Bot) => isString(bot.pendingBrief) || (isString(bot.brief) && briefOperation(bot.provisioningBrief) !== null);
+
+export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSettings, model: unknown, saveBot: SeedDeps["saveBot"]) {
+  const reserved = mainOperation(bot.provisioningMain);
+  const pending = reserved?.projectId === bot.projectId ? reserved : null;
+  const operation = pending ?? { projectId: bot.projectId!, threadId: randomUUID(), commandId: randomUUID() };
+  if (!pending) await saveBot(bot.slug, { provisioningMain: operation });
+  const { threadId, commandId } = operation;
+  try {
+    await c.call("orchestration.launchThread", {
+      commandId,
+      threadId,
+      projectId: bot.projectId,
+      title: bot.name,
+      modelSelection: model ?? settings.defaultModel ?? DEFAULT_MODEL,
+      runtimeMode: settings.autoReview === false ? "full-access" : "auto",
+      interactionMode: "default",
+      workspaceStrategy: { type: "root" },
+    });
+  } catch (error) {
+    // Nothing was launched under these IDs; the next tick reserves new ones.
+    if (refused(error)) await saveBot(bot.slug, { provisioningMain: null });
+    throw error;
+  }
+  // Reserve the brief in the same write that records the thread, so it is never left unowed.
+  const text = briefText(bot);
+  const brief = text ? briefFor(bot, threadId, text) : null;
+  await saveBot(bot.slug, { mainThreadId: threadId, provisioningMain: null, model: null, ...(brief ? { provisioningBrief: brief } : {}) });
+  console.log(`[provisioner] started main thread for ${bot.slug}`);
+  if (brief) await deliverBrief(c, { ...bot, mainThreadId: threadId, provisioningBrief: brief }, saveBot);
+}
+
+export async function deliverBrief(c: T3Client, bot: Bot, saveBot: SeedDeps["saveBot"]) {
+  const text = briefText(bot);
+  if (!text || !isString(bot.mainThreadId)) return;
+  const operation = briefFor(bot, bot.mainThreadId, text);
+  if (operation !== bot.provisioningBrief) await saveBot(bot.slug, { provisioningBrief: operation });
+  try {
+    await c.dispatch({
+      commandId: operation.commandId,
+      type: "message.dispatch",
+      threadId: bot.mainThreadId,
+      messageId: operation.commandId,
+      text,
+      attachments: [],
+      createdBy: "agent",
+      creationSource: "server",
+      dispatchMode: { type: "queue_after_active" },
+    });
+  } catch (error) {
+    // Still owed: the next tick sends it under a new ID.
+    if (refused(error)) await saveBot(bot.slug, { provisioningBrief: { ...operation, commandId: randomUUID() } });
+    throw error;
+  }
+  await saveBot(bot.slug, { brief: null, pendingBrief: null, provisioningBrief: null });
+}
+
 /**
  * Writes the standing instructions a helper Bot brought in its bot.json, before T3 starts it.
  * A permanent 400 drops the field and lets the Bot start without them. Anything else is
@@ -84,8 +177,8 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
             const p = byId.get(bot.projectId)!;
             // A project the Bot was made from keeps its own title and icon.
             if (!bot.adopted) await syncBotProject(c, bot, p);
-            if (!bot.mainThreadId) await launchMain(c, bot, settings, p.defaultModelSelection);
-            else if (bot.pendingBrief) await deliverBrief(c, bot);
+            if (!bot.mainThreadId) await launchMain(c, bot, settings, p.defaultModelSelection, saveBot);
+            else if (owesBrief(bot)) await deliverBrief(c, bot, saveBot);
           }
         } catch (error) {
           console.error(`[provisioner] ${bot.slug}:`, (error as Error).message ?? error);
@@ -117,41 +210,7 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
     }
     await saveBot(bot.slug, { projectId });
     if (!bot.adopted) await syncBotProject(c, bot, { ...existing, id: projectId });
-    await launchMain(c, { ...bot, projectId }, settings, model);
-  }
-
-  async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSettings, model: unknown) {
-    const threadId = randomUUID();
-    await c.call("orchestration.launchThread", {
-      commandId: randomUUID(),
-      threadId,
-      projectId: bot.projectId,
-      title: bot.name,
-      modelSelection: model ?? settings.defaultModel ?? DEFAULT_MODEL,
-      runtimeMode: settings.autoReview === false ? "full-access" : "auto",
-      interactionMode: "default",
-      workspaceStrategy: { type: "root" },
-    });
-    await saveBot(bot.slug, { mainThreadId: threadId, model: null });
-    console.log(`[provisioner] started main thread for ${bot.slug}`);
-    if (bot.brief || bot.pendingBrief) await deliverBrief(c, { ...bot, mainThreadId: threadId });
-  }
-
-  async function deliverBrief(c: T3Client, bot: Bot) {
-    const brief = bot.pendingBrief ?? bot.brief;
-    if (!brief) return;
-    const from = bot.createdBy ? `From ${bot.createdBy}: ` : "";
-    await c.dispatch({
-      type: "message.dispatch",
-      threadId: bot.mainThreadId,
-      messageId: randomUUID(),
-      text: from + brief,
-      attachments: [],
-      createdBy: "agent",
-      creationSource: "server",
-      dispatchMode: { type: "queue_after_active" },
-    });
-    await saveBot(bot.slug, { brief: null, pendingBrief: null });
+    await launchMain(c, { ...bot, projectId }, settings, model, saveBot);
   }
 
   function runTick() {

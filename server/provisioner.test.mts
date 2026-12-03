@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { seedInstructions } from "./provisioner.mts";
+import { deliverBrief, launchMain, owesBrief, seedInstructions } from "./provisioner.mts";
 import type { Bot } from "./main-bot.mts";
 
 const bot = (extra: Partial<Bot> = {}) => ({
@@ -64,4 +64,119 @@ test("a transient write failure keeps the seed for the next tick", async () => {
   assert.deepEqual(rec.saves, []);
   assert.match(rec.errors.join(" "), /disk busy/u);
   assert.doesNotMatch(rec.errors.join(" "), /dropped/u);
+});
+
+test("interrupted saves replay the same launch and brief command", async () => {
+  let current = bot({ projectId: "project-1", brief: "Review this project" });
+  let failMainSave = true;
+  let failBriefSave = true;
+  const receipts = new Set<string>();
+  const effects: { tag: string; payload: any }[] = [];
+  const attempts: { tag: string; payload: any }[] = [];
+  const client = {
+    call: async (tag: string, payload: any) => {
+      attempts.push({ tag, payload });
+      if (!receipts.has(payload.commandId)) {
+        receipts.add(payload.commandId);
+        effects.push({ tag, payload });
+      }
+    },
+    dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
+  } as any;
+  const saveBot = async (_slug: string, patch: any) => {
+    if (patch.mainThreadId && failMainSave) { failMainSave = false; throw new Error("interrupted main save"); }
+    if (patch.brief === null && failBriefSave) { failBriefSave = false; throw new Error("interrupted brief save"); }
+    current = { ...current, ...patch };
+  };
+
+  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /interrupted main save/u);
+  const reservedThread = (current.provisioningMain as { threadId: string }).threadId;
+  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /interrupted brief save/u);
+  assert.equal(current.mainThreadId, reservedThread);
+  await deliverBrief(client, current, saveBot);
+
+  assert.equal(attempts.filter(({ tag }) => tag === "orchestration.launchThread").length, 2);
+  assert.equal(effects.filter(({ tag }) => tag === "orchestration.launchThread").length, 1);
+  assert.equal(attempts.filter(({ payload }) => payload.type === "message.dispatch").length, 2);
+  assert.equal(effects.filter(({ payload }) => payload.type === "message.dispatch").length, 1);
+  assert.equal(attempts[0].payload.commandId, attempts[1].payload.commandId);
+  const briefAttempts = attempts.filter(({ payload }) => payload.type === "message.dispatch");
+  assert.equal(briefAttempts[0].payload.commandId, briefAttempts[1].payload.commandId);
+  assert.equal(current.brief, null);
+  assert.equal(current.provisioningBrief, null);
+});
+
+test("only a replayed refusal or thread conflict drops the saved command id", async () => {
+  let current = bot({ projectId: "project-1" });
+  const ids: { tag: string; commandId: string; threadId: string }[] = [];
+  const failures: unknown[] = [];
+  const client = {
+    call: async (tag: string, payload: any) => {
+      ids.push({ tag, commandId: payload.commandId, threadId: payload.threadId });
+      if (failures.length) throw failures.shift();
+    },
+    dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
+  } as any;
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+  // The real wire shape: T3 wraps the failure, and Schema.Defect keeps each inner error's class `name`.
+  const t3Error = (name: string) => Object.assign(new Error(name), {
+    cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2ThreadLaunchError", cause: { name: "ThreadLaunchError", cause: { name } } } }],
+  });
+
+  // A dropped connection (no cause) and a T3 error that can follow a commit both keep the id.
+  for (const error of [new Error("socket closed"), t3Error("OrchestratorDispatchError")]) {
+    failures.push(error);
+    await assert.rejects(launchMain(client, current, {}, undefined, saveBot));
+    assert.ok(current.provisioningMain);
+  }
+  assert.equal(new Set(ids.map(({ commandId }) => commandId)).size, 1);
+
+  // A replayed refusal drops it, so the next attempt is a fresh command.
+  failures.push(t3Error("OrchestratorCommandPreviouslyRejectedError"));
+  await assert.rejects(launchMain(client, current, {}, undefined, saveBot));
+  assert.equal(current.provisioningMain, null);
+  await launchMain(client, current, {}, undefined, saveBot);
+  assert.equal(new Set(ids.map(({ commandId }) => commandId)).size, 2);
+
+  // Same for a brief, and one saved for thread A is not reused on thread B.
+  current = bot({ projectId: "project-1", mainThreadId: "A", brief: "Hi" });
+  ids.length = 0;
+  failures.push(t3Error("OrchestratorCommandIdConflictError"));
+  await assert.rejects(deliverBrief(client, current, saveBot));
+  const retry = current.provisioningBrief as { commandId: string };
+  assert.notEqual(retry.commandId, ids.at(-1)!.commandId, "a refused brief stays owed under a fresh id");
+  assert.equal(owesBrief(current), true);
+  current = bot({ projectId: "project-1", mainThreadId: "A", brief: "Hi", provisioningBrief: { threadId: "A", text: "Hi", commandId: "old" } });
+  await deliverBrief(client, { ...current, mainThreadId: "B" }, saveBot);
+  assert.equal(ids.at(-1)!.threadId, "B");
+  assert.notEqual(ids.at(-1)!.commandId, "old");
+});
+
+test("a Bot that already has a thread owes only a pending or reserved brief", () => {
+  assert.equal(owesBrief(bot({ mainThreadId: "t", brief: "old first task" })), false, "a leftover brief from before reservations is not resent");
+  assert.equal(owesBrief(bot({ mainThreadId: "t", pendingBrief: "next" })), true);
+  assert.equal(owesBrief(bot({ mainThreadId: "t", brief: "first", provisioningBrief: { threadId: "t", text: "first", commandId: "c" } })), true);
+  assert.equal(owesBrief(bot({ mainThreadId: "t", brief: "first", provisioningBrief: "garbage" })), false);
+});
+
+test("the brief is reserved in the same save that records the main thread", async () => {
+  let current = bot({ projectId: "project-1", brief: "First task" });
+  // The launch is answered; the brief's dispatch is not.
+  const client = { call: async () => {}, dispatch: async () => { throw new Error("socket closed"); } } as any;
+  const saves: any[] = [];
+  const saveBot = async (_slug: string, patch: any) => { saves.push(patch); current = { ...current, ...patch }; };
+  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /socket closed/u);
+  const recorded = saves.find((patch) => patch.mainThreadId);
+  assert.deepEqual(recorded.provisioningBrief, { threadId: recorded.mainThreadId, text: "First task", commandId: recorded.provisioningBrief.commandId });
+  assert.equal(owesBrief(current), true, "a brief whose dispatch never answered is still owed");
+});
+
+test("a reservation with the wrong shape is replaced", async () => {
+  let current = bot({ projectId: "project-1", provisioningMain: { projectId: "project-1", threadId: 7, commandId: "old" } });
+  const calls: any[] = [];
+  const client = { call: async (_tag: string, payload: any) => { calls.push(payload); } } as any;
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+  await launchMain(client, current, {}, undefined, saveBot);
+  assert.notEqual(calls[0].commandId, "old");
+  assert.equal(current.mainThreadId, calls[0].threadId);
 });
