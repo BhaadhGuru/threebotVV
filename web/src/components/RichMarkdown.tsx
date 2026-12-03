@@ -2,9 +2,9 @@ import { Children, isValidElement, useMemo, useState, type ComponentPropsWithout
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math-extended";
-import { escapePriceDollars } from "../lib/currencyDollars";
 import katex from "katex";
 import { remarkBotLinks } from "../lib/remarkBotLinks";
+import { remarkProse } from "../lib/remarkProse";
 import { parseThreadLink } from "../lib/botMessages";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
 import { MermaidDiagram } from "./MermaidDiagram";
@@ -120,8 +120,8 @@ function RichTable({ children, node: _node, ...props }: ComponentPropsWithoutRef
 export function RichMarkdown({ children, bots = [], components, urlTransform }: RichMarkdownProps) {
   return <ReactMarkdown
     skipHtml
-    remarkPlugins={[remarkGfm, [remarkMath, { backslashDelimiters: true }], [remarkBotLinks, { bots }]]}
+    remarkPlugins={[[remarkGfm, { singleTilde: false }], [remarkMath, { backslashDelimiters: true }], remarkProse, [remarkBotLinks, { bots }]]}
     components={{ table: RichTable, ...components, pre: RichPre, code: RichCode }}
     urlTransform={urlTransform ?? ((url) => parseThreadLink(url) || url.startsWith("bot:") ? url : defaultUrlTransform(url))}
-  >{escapePriceDollars(children)}</ReactMarkdown>;
+  >{children}</ReactMarkdown>;
 }
