@@ -76,6 +76,59 @@ test("two prices on one line stay text while inline math still renders", async (
   assert.match(document.querySelector(".katex annotation").textContent, /x\^2/);
 });
 
+test("prices stay text wherever the dollar sign is written, and links between them still work", async () => {
+  for (const text of [
+    "Rates are [50–80 $](https://example.com/rates) an hour. Monthly 1.500 $, about 60 $/hour.",
+    "First year 8,20 $, renewal 14,20 $/year.", "Use the $10'a plan, then 20$.", "It costs $72K now and $5, then 10$.",
+    "The order was $71.88 (tip ($6.41)).", "Set $HOME and $PATH, or $HOME/$USER.", "Pay $5, then run `echo $x$`.",
+  ]) {
+    await render(text);
+    assert.equal(document.querySelector(".katex"), null, text);
+    assert.equal(document.body.textContent, text.replace(/\[(.*?)\]\(.*?\)/g, "$1").replaceAll("`", ""));
+  }
+  await render("Rates are [50–80 $](https://example.com/rates) an hour. Monthly 1.500 $.");
+  assert.equal(document.querySelector("a").getAttribute("href"), "https://example.com/rates");
+  await render("**8,20 $** then **14,20 $/year**, and a \\$5 to \\$6 range");
+  assert.deepEqual([...document.querySelectorAll("strong")].map((el) => el.textContent), ["8,20 $", "14,20 $/year"]);
+  assert.match(document.body.textContent, /a \$5 to \$6 range/);
+});
+
+test("formulas still render next to prices, including ones that start with a number", async () => {
+  await render("Between $N$ and $2x + 1$, ($\\to$), **$k+1$**, $5$, $88.9\\% < 90\\%$ and $2^n$ for $36.\n\n$$x$$");
+  assert.deepEqual([...document.querySelectorAll("annotation")].map((el) => el.textContent), ["N", "2x + 1", "\\to", "k+1", "5", "88.9\\% < 90\\%", "2^n", "x"]);
+});
+
+test("bold closes before a suffix, and approximate amounts are not struck through", async () => {
+  await render('Moved from **"Open"**den. **Note:**text. About ~5 days (~6) and ~~gone~~');
+  assert.deepEqual([...document.querySelectorAll("strong")].map((el) => el.textContent), ['"Open"', "Note:"]);
+  assert.deepEqual([...document.querySelectorAll("del")].map((el) => el.textContent), ["gone"]);
+  await render("a ~$55) + b (~$10) c **bold**, *em* and ***both***");
+  assert.equal(document.querySelector("del"), null);
+  assert.equal(document.querySelectorAll("strong").length, 2);
+  assert.equal(document.querySelectorAll("em").length, 2);
+});
+
+test("a suffix after a host is not part of the link", async () => {
+  await render("Open http://localhost:3100'de, or https://example.com/wiki/Wendy's now.");
+  assert.deepEqual([...document.querySelectorAll("a")].map((el) => [el.getAttribute("href"), el.textContent]), [
+    ["http://localhost:3100", "http://localhost:3100"], ["https://example.com/wiki/Wendy's", "https://example.com/wiki/Wendy's"]]);
+  assert.match(document.body.textContent, /3100'de, or/);
+});
+
+test("placeholders are readable while real HTML stays hidden", async () => {
+  await render("Run install <name> in <weeks-old folder>, <b>now</b>.<br>Next <img src=x onerror=alert(1)><script>alert(1)</script>");
+  assert.match(document.body.textContent, /^Run install <name> in <weeks-old folder>, now\.\s*Next/);
+  assert.equal(document.querySelectorAll("br").length, 1);
+  assert.equal(document.querySelector("img,script,b"), null);
+});
+
+test("a long line of unmatched dollars and tags parses in linear time", async () => {
+  const time = async (n) => { const started = performance.now(); await render("$a $$ ".repeat(n) + "<x>".repeat(n)); return performance.now() - started; };
+  await time(200);
+  const small = await time(1000), large = await time(4000);
+  assert.ok(large < small * 10 + 200, `${small} ms, then ${large} ms for four times the text`);
+});
+
 test("code, GFM, Bot references and caller navigation survive the math extension", async () => {
   let clicked;
   await render("Ask @Beta. Keep `\\(x\\)` and `$cash$` literal. Price: $25.\n\n| Name | Value |\n| --- | --- |\n| sample | yes |\n\n```js\nconst value = '$x$ \\(x\\)';\n```\n\n```math\nx^2\n```", {
