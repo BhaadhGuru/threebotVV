@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deliverBrief, launchMain, seedInstructions } from "./provisioner.mts";
+import { deliverBrief, launchMain, owesBrief, seedInstructions } from "./provisioner.mts";
 import type { Bot } from "./main-bot.mts";
 
 const bot = (extra: Partial<Bot> = {}) => ({
@@ -143,9 +143,40 @@ test("only a replayed refusal or thread conflict drops the saved command id", as
   ids.length = 0;
   failures.push(t3Error("OrchestratorCommandIdConflictError"));
   await assert.rejects(deliverBrief(client, current, saveBot));
-  assert.equal(current.provisioningBrief, null);
+  const retry = current.provisioningBrief as { commandId: string };
+  assert.notEqual(retry.commandId, ids.at(-1)!.commandId, "a refused brief stays owed under a fresh id");
+  assert.equal(owesBrief(current), true);
   current = bot({ projectId: "project-1", mainThreadId: "A", brief: "Hi", provisioningBrief: { threadId: "A", text: "Hi", commandId: "old" } });
   await deliverBrief(client, { ...current, mainThreadId: "B" }, saveBot);
   assert.equal(ids.at(-1)!.threadId, "B");
   assert.notEqual(ids.at(-1)!.commandId, "old");
+});
+
+test("a Bot that already has a thread owes only a pending or reserved brief", () => {
+  assert.equal(owesBrief(bot({ mainThreadId: "t", brief: "old first task" })), false, "a leftover brief from before reservations is not resent");
+  assert.equal(owesBrief(bot({ mainThreadId: "t", pendingBrief: "next" })), true);
+  assert.equal(owesBrief(bot({ mainThreadId: "t", brief: "first", provisioningBrief: { threadId: "t", text: "first", commandId: "c" } })), true);
+  assert.equal(owesBrief(bot({ mainThreadId: "t", brief: "first", provisioningBrief: "garbage" })), false);
+});
+
+test("the brief is reserved in the same save that records the main thread", async () => {
+  let current = bot({ projectId: "project-1", brief: "First task" });
+  // The launch is answered; the brief's dispatch is not.
+  const client = { call: async () => {}, dispatch: async () => { throw new Error("socket closed"); } } as any;
+  const saves: any[] = [];
+  const saveBot = async (_slug: string, patch: any) => { saves.push(patch); current = { ...current, ...patch }; };
+  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /socket closed/u);
+  const recorded = saves.find((patch) => patch.mainThreadId);
+  assert.deepEqual(recorded.provisioningBrief, { threadId: recorded.mainThreadId, text: "First task", commandId: recorded.provisioningBrief.commandId });
+  assert.equal(owesBrief(current), true, "a brief whose dispatch never answered is still owed");
+});
+
+test("a reservation with the wrong shape is replaced", async () => {
+  let current = bot({ projectId: "project-1", provisioningMain: { projectId: "project-1", threadId: 7, commandId: "old" } });
+  const calls: any[] = [];
+  const client = { call: async (_tag: string, payload: any) => { calls.push(payload); } } as any;
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+  await launchMain(client, current, {}, undefined, saveBot);
+  assert.notEqual(calls[0].commandId, "old");
+  assert.equal(current.mainThreadId, calls[0].threadId);
 });
