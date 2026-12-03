@@ -99,6 +99,21 @@ test("formulas still render next to prices, including ones that start with a num
   await render("The $n$th term, the $2^k$th power and the $i$-th element, but $HOME/$USER and $FOO$BAR stay text.");
   assert.deepEqual([...document.querySelectorAll("annotation")].map((el) => el.textContent), ["n", "2^k", "i"]);
   assert.match(document.body.textContent, /but \$HOME\/\$USER and \$FOO\$BAR stay text\.$/);
+  await render("Sums $2+3$, $1 + 2 = 3$, $0 < x < 1$, $1/2$ and $88.9 \\% < 90 \\%$.");
+  assert.deepEqual([...document.querySelectorAll("annotation")].map((el) => el.textContent), ["2+3", "1 + 2 = 3", "0 < x < 1", "1/2", "88.9 \\% < 90 \\%"]);
+});
+
+test("a price never opens a formula that runs into prose, links or bold", async () => {
+  for (const text of [
+    "Price $36 for [x^2](https://example.com), or 80$.", "Cost $5 for \\alpha then 6$ ok", "Monthly 1.500 $, total 60$.",
+    "Rates are [50–80 $](https://example.com/rates). Monthly 1.500$.", "**8,20 $** then **14,20$**",
+  ]) {
+    await render(text);
+    assert.equal(document.querySelector(".katex"), null, text);
+    if (text.includes("](")) assert.ok(document.querySelector("a[href^='https://example.com']"), text);
+  }
+  await render("Monthly 1.500 $, area is ($\\frac{1}{2}$).");
+  assert.deepEqual([...document.querySelectorAll("annotation")].map((el) => el.textContent), ["\\frac{1}{2}"]);
 });
 
 test("bold closes before a suffix, and approximate amounts are not struck through", async () => {
@@ -109,6 +124,8 @@ test("bold closes before a suffix, and approximate amounts are not struck throug
   assert.equal(document.querySelector("del"), null);
   assert.equal(document.querySelectorAll("strong").length, 2);
   assert.equal(document.querySelectorAll("em").length, 2);
+  await render("**outer (**inner**)**");
+  assert.deepEqual([...document.querySelectorAll("strong")].map((el) => el.textContent), ["outer (inner)", "inner"]);
 });
 
 test("a suffix after a host is not part of the link", async () => {
@@ -116,6 +133,8 @@ test("a suffix after a host is not part of the link", async () => {
   assert.deepEqual([...document.querySelectorAll("a")].map((el) => [el.getAttribute("href"), el.textContent]), [
     ["http://localhost:3100", "http://localhost:3100"], ["https://example.com/wiki/Wendy's", "https://example.com/wiki/Wendy's"]]);
   assert.match(document.body.textContent, /3100'de, or/);
+  await render("[http://example.com's](https://en.wikipedia.org/wiki/Wendy's)");
+  assert.equal(document.querySelector("a").getAttribute("href"), "https://en.wikipedia.org/wiki/Wendy's");
 });
 
 test("placeholders are readable while real HTML stays hidden", async () => {
@@ -123,6 +142,9 @@ test("placeholders are readable while real HTML stays hidden", async () => {
   assert.match(document.body.textContent, /^Run install <name> in <weeks-old folder>, now\.\s*Next/);
   assert.equal(document.querySelectorAll("br").length, 1);
   assert.equal(document.querySelector("img,script,b"), null);
+  await render("Pass <br-code>, <input-file> and <img-url> to [open <name>](https://example.com), not <div/> or <svg onload=alert(1)/>.");
+  assert.equal(document.body.textContent.trim(), "Pass <br-code>, <input-file> and <img-url> to open <name>, not  or .");
+  assert.equal(document.querySelector("br,svg,div"), null);
 });
 
 test("a long line of unmatched dollars and tags parses in linear time", async () => {
