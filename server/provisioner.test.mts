@@ -81,6 +81,7 @@ test("interrupted saves replay the same launch and brief command", async () => {
         effects.push({ tag, payload });
       }
     },
+    dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
   } as any;
   const saveBot = async (_slug: string, patch: any) => {
     if (patch.mainThreadId && failMainSave) { failMainSave = false; throw new Error("interrupted main save"); }

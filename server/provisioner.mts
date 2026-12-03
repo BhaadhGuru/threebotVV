@@ -52,7 +52,7 @@ export async function deliverBrief(c: T3Client, bot: Bot, saveBot: SeedDeps["sav
   const pending = bot.provisioningBrief as { text: string; commandId: string } | undefined;
   const operation = pending?.text === text ? pending : { text, commandId: randomUUID() };
   if (operation !== pending) await saveBot(bot.slug, { provisioningBrief: operation });
-  await c.call("orchestration.dispatchCommand", {
+  await c.dispatch({
     commandId: operation.commandId,
     type: "message.dispatch",
     threadId: bot.mainThreadId,
