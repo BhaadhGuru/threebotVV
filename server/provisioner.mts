@@ -22,6 +22,13 @@ export type SeedDeps = {
   error?: (message: string) => void;
 };
 
+// T3 answers a refused command with an error (`cause`) and keeps the refusal against its id, so the next try needs a fresh one.
+// A dropped connection has no `cause`: that retry reuses the id, because T3 may have run the command.
+const forgetIfRefused = (saveBot: SeedDeps["saveBot"], slug: string, field: string) => async (error: any) => {
+  if (error?.cause) await saveBot(slug, { [field]: null });
+  throw error;
+};
+
 export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSettings, model: unknown, saveBot: SeedDeps["saveBot"]) {
   const pending = bot.provisioningMain as { projectId: string; threadId: string; commandId: string } | undefined;
   const operation = pending?.projectId === bot.projectId ? pending : {
@@ -38,7 +45,7 @@ export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSet
     runtimeMode: settings.autoReview === false ? "full-access" : "auto",
     interactionMode: "default",
     workspaceStrategy: { type: "root" },
-  });
+  }).catch(forgetIfRefused(saveBot, bot.slug, "provisioningMain"));
   await saveBot(bot.slug, { mainThreadId: threadId, provisioningMain: null, model: null });
   console.log(`[provisioner] started main thread for ${bot.slug}`);
   if (bot.brief || bot.pendingBrief) await deliverBrief(c, { ...bot, mainThreadId: threadId }, saveBot);
@@ -49,8 +56,9 @@ export async function deliverBrief(c: T3Client, bot: Bot, saveBot: SeedDeps["sav
   if (!brief) return;
   const from = bot.createdBy ? `From ${bot.createdBy}: ` : "";
   const text = from + brief;
-  const pending = bot.provisioningBrief as { text: string; commandId: string } | undefined;
-  const operation = pending?.text === text ? pending : { text, commandId: randomUUID() };
+  const pending = bot.provisioningBrief as { threadId: string; text: string; commandId: string } | undefined;
+  // A command id only means "done" for the thread it ran on.
+  const operation = pending?.text === text && pending.threadId === bot.mainThreadId ? pending : { threadId: bot.mainThreadId as string, text, commandId: randomUUID() };
   if (operation !== pending) await saveBot(bot.slug, { provisioningBrief: operation });
   await c.dispatch({
     commandId: operation.commandId,
@@ -62,7 +70,7 @@ export async function deliverBrief(c: T3Client, bot: Bot, saveBot: SeedDeps["sav
     createdBy: "agent",
     creationSource: "server",
     dispatchMode: { type: "queue_after_active" },
-  });
+  }).catch(forgetIfRefused(saveBot, bot.slug, "provisioningBrief"));
   await saveBot(bot.slug, { brief: null, pendingBrief: null, provisioningBrief: null });
 }
 

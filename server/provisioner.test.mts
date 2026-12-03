@@ -105,3 +105,31 @@ test("interrupted saves replay the same launch and brief command", async () => {
   assert.equal(current.brief, null);
   assert.equal(current.provisioningBrief, null);
 });
+
+test("a refused command or a replaced thread gets a fresh command id", async () => {
+  let current = bot({ projectId: "project-1", brief: "Review this project" });
+  const ids: { tag: string; commandId: string; threadId: string }[] = [];
+  const refused = new Set<string>();
+  const client = {
+    call: async (tag: string, payload: any) => {
+      ids.push({ tag, commandId: payload.commandId, threadId: payload.threadId });
+      if (!refused.has(tag)) { refused.add(tag); throw Object.assign(new Error("rejected"), { cause: [{ _tag: "Fail" }] }); }
+    },
+    dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
+  } as any;
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+
+  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /rejected/u);
+  assert.equal(current.provisioningMain, null);
+  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /rejected/u);
+  assert.equal(current.provisioningBrief, null);
+  await deliverBrief(client, current, saveBot);
+  assert.equal(new Set(ids.map(({ commandId }) => commandId)).size, 4);
+
+  // Brief accepted by thread A but not cleared; the Bot then gets thread B.
+  current = bot({ projectId: "project-1", mainThreadId: "A", brief: "Hi", provisioningBrief: { threadId: "A", text: "Hi", commandId: "old" } });
+  ids.length = 0;
+  await deliverBrief(client, { ...current, mainThreadId: "B" }, saveBot);
+  assert.equal(ids[0].threadId, "B");
+  assert.notEqual(ids[0].commandId, "old");
+});
