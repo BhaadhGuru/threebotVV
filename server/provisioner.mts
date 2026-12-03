@@ -4,7 +4,7 @@
 // - the T3 project title and favicon follow the profile in bot.json, except for a Bot made from an
 //   existing project, whose project stays as the user named it.
 import { randomUUID } from "node:crypto";
-import { T3Client } from "./t3rpc.mts";
+import { isT3Timeout, T3Client } from "./t3rpc.mts";
 import { syncBotProject } from "./bot-avatar.mts";
 import type { Bot, BotPatch } from "./main-bot.mts";
 
@@ -61,6 +61,13 @@ const threadNotFound = (error: unknown) => causeHas(error, ["ProjectionStoreThre
  * still running in T3 (say, after a dropped socket) shows its thread within seconds; a deleted one never does.
  */
 export const MAIN_GONE_AFTER_MS = 60_000;
+
+/**
+ * How long the provisioner waits for any one T3 call. Generous, so a slow but healthy launch is not cut off;
+ * bounded, so one call T3 never answers cannot stall every later tick and the Bot creation that awaits one.
+ * See https://github.com/swk-tools/threebot/issues/164.
+ */
+export const T3_CALL_TIMEOUT_MS = 30_000;
 
 /** The first message a Bot's brief becomes, or null when it has none. */
 function briefText(bot: Bot): string | null {
@@ -124,7 +131,9 @@ export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSet
   } catch (error) {
     // Nothing was launched under these IDs; the next tick reserves new ones.
     if (refused(error)) await saveBot(bot.slug, { provisioningMain: null });
-    else await checkMainThread(c, bot, operation, saveBot, clock).catch(() => {});
+    // A timeout keeps the IDs, so the next tick replays the launch T3 may have run; asking about the thread
+    // on a socket that just stopped answering would only wait out another timeout.
+    else if (!isT3Timeout(error)) await checkMainThread(c, bot, operation, saveBot, clock).catch(() => {});
     throw error;
   }
   // Reserve the brief in the same write that records the thread, so it is never left unowed.
@@ -184,9 +193,9 @@ export async function seedInstructions(bot: Bot, { writeInstructions, saveBot, l
   return "written";
 }
 
-export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings, writeInstructions, beforeRequest, intervalMs = 5000 }: {
+export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings, writeInstructions, beforeRequest, intervalMs = 5000, callTimeoutMs = T3_CALL_TIMEOUT_MS }: {
   t3Url: string; token: string; beforeRequest?: () => Promise<unknown>; listBots: () => Promise<Bot[]>; saveBot: (slug: string, patch: BotPatch) => Promise<unknown>;
-  getSettings: () => Promise<ProvisionerSettings>; intervalMs?: number;
+  getSettings: () => Promise<ProvisionerSettings>; intervalMs?: number; callTimeoutMs?: number;
   /** Writes a Bot's standing instructions into its AGENTS.md; absent in tests that don't need files. */
   writeInstructions?: (bot: Bot, text: string) => Promise<unknown>;
 }) {
@@ -195,7 +204,7 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
 
   async function connect() {
     if (client) return client;
-    const c = new T3Client({ baseUrl: t3Url, token, clientLabel: "bot-gateway", beforeRequest });
+    const c = new T3Client({ baseUrl: t3Url, token, clientLabel: "bot-gateway", beforeRequest, timeoutMs: callTimeoutMs });
     await c.connect();
     c.ws.addEventListener("close", () => {
       if (client === c) client = null;
@@ -226,6 +235,8 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
             else if (owesBrief(bot)) await deliverBrief(c, bot, saveBot);
           }
         } catch (error) {
+          // A T3 that stopped answering would make every later Bot wait out its own timeout: end the tick and reconnect.
+          if (isT3Timeout(error)) throw error;
           console.error(`[provisioner] ${bot.slug}:`, (error as Error).message ?? error);
         }
       }
@@ -272,5 +283,5 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
   };
   const timer = setInterval(() => { void runTick(); }, intervalMs);
   void runTick();
-  return { stop: () => clearInterval(timer), runNow };
+  return { stop: () => { clearInterval(timer); client?.close(); client = null; }, runNow };
 }

@@ -13,21 +13,34 @@ export function loadToken(path: string): string {
   return readFileSync(path, "utf8").trim();
 }
 
+/** The error a call gets when T3 does not answer within the client's `timeoutMs`. */
+export class T3TimeoutError extends Error {
+  name = "T3TimeoutError";
+}
+/** A call or fetch that ran out of time: this client's own limit, or an aborted `AbortSignal.timeout`. */
+export const isT3Timeout = (error: unknown) => {
+  const name = (error as { name?: unknown } | null)?.name;
+  return name === "T3TimeoutError" || name === "TimeoutError";
+};
+
 export class T3Client {
   declare baseUrl: string;
   declare token: string;
   declare clientLabel: string;
   declare beforeRequest?: () => Promise<unknown>;
+  /** When set, connect, `http` and `call` give up after this many milliseconds instead of waiting forever. */
+  declare timeoutMs?: number;
   declare nextId: number;
   declare pending: Map<string, Pending>;
   declare ws: WebSocket;
   declare pingTimer: ReturnType<typeof setInterval>;
 
-  constructor({ baseUrl, token, clientLabel = "bot", beforeRequest }: { baseUrl: string; token: string; clientLabel?: string; beforeRequest?: () => Promise<unknown> }) {
+  constructor({ baseUrl, token, clientLabel = "bot", beforeRequest, timeoutMs }: { baseUrl: string; token: string; clientLabel?: string; beforeRequest?: () => Promise<unknown>; timeoutMs?: number }) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.token = token;
     this.clientLabel = clientLabel;
     this.beforeRequest = beforeRequest;
+    this.timeoutMs = timeoutMs;
     this.nextId = 1;
     this.pending = new Map(); // requestId -> { resolve, reject, onChunk }
   }
@@ -37,6 +50,7 @@ export class T3Client {
     const res = await fetch(this.baseUrl + path, {
       ...init,
       ...(this.beforeRequest ? { redirect: "error" } : {}),
+      ...(this.timeoutMs && !init.signal ? { signal: AbortSignal.timeout(this.timeoutMs) } : {}),
       headers: { authorization: `Bearer ${this.token}`, ...(init.headers ?? {}) },
     });
     const text = await res.text();
@@ -56,12 +70,15 @@ export class T3Client {
     url.searchParams.set("wsTicket", ticket);
     url.searchParams.set("clientSurface", "web");
     this.ws = new WebSocket(url);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     await new Promise((resolve, reject) => {
       this.ws.addEventListener("open", resolve, { once: true });
       this.ws.addEventListener("error", (e) => reject((e as ErrorEvent).error ?? new Error("ws error")), { once: true });
-    });
+      if (this.timeoutMs) timer = setTimeout(() => { reject(new T3TimeoutError("T3 socket did not open in time")); this.ws.close(); }, this.timeoutMs);
+    }).finally(() => clearTimeout(timer));
     this.ws.addEventListener("message", (ev) => this.#onMessage(ev.data));
     this.ws.addEventListener("close", (ev) => {
+      clearInterval(this.pingTimer);
       for (const p of this.pending.values()) p.reject(new Error(`socket closed ${ev.code} ${ev.reason}`));
       this.pending.clear();
     });
@@ -102,7 +119,16 @@ export class T3Client {
     if (this.ws?.readyState !== WebSocket.OPEN) return Promise.reject(new Error("socket not open"));
     const id = String(this.nextId++);
     return new Promise<RpcValue>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settle = <T,>(fn: (value: T) => void) => (value: T) => { clearTimeout(timer); fn(value); };
+      this.pending.set(id, { resolve: settle(resolve), reject: settle(reject) });
+      if (this.timeoutMs) {
+        timer = setTimeout(() => {
+          // A late answer finds no pending entry and is dropped.
+          this.pending.delete(id);
+          reject(new T3TimeoutError(`T3 did not answer ${tag} in ${this.timeoutMs} ms`));
+        }, this.timeoutMs);
+      }
       this.#send({ _tag: "Request", id, tag, payload, headers: [] });
     });
   }
