@@ -94,13 +94,21 @@ export function markRoomSeen(id: string) {
   set({ roomSeen });
 }
 
+// Requests for a room overlap (opening it, a `rooms` event, the online resync); an answer from a request
+// that started before one already applied is older than what is on screen.
+let roomRequests = 0;
+const appliedRoomRequest = new Map<string, number>();
+
 export async function loadRoom(id: string, quiet = false) {
+  const request = ++roomRequests;
+  const superseded = () => (appliedRoomRequest.get(id) ?? 0) > request;
   try {
     const room = await fetchRoom(id, deadline(GATEWAY_PATIENCE_MS));
-    if (get().selectedRoom !== id) return;
+    if (get().selectedRoom !== id || superseded()) return;
     // An answer that left before the room was found deleted is older than the deletion.
     if (storeShared.deletedRooms.has(id) || get().roomGone || (await deletedRecords([`room:${id}`])).size) return;
-    if (get().selectedRoom !== id || storeShared.deletedRooms.has(id) || get().roomGone) return;
+    if (get().selectedRoom !== id || storeShared.deletedRooms.has(id) || get().roomGone || superseded()) return;
+    appliedRoomRequest.set(id, request);
     const previous = get().roomView?.id === id ? get().roomView : null;
     noteRoomMembers(room);
     // An identical room must not re-render the page.
@@ -123,7 +131,7 @@ export async function loadRoom(id: string, quiet = false) {
     if (get().selectedRoom === id) markRoomSeen(id);
     void writeRoom(room);
   } catch (error) {
-    if (get().selectedRoom !== id) return;
+    if (get().selectedRoom !== id || superseded()) return;
     // Deleted on another device: the copy is not a way back in, and retrying will not bring it back.
     if ((error as { status?: number })?.status === 404 && !get().roomGone) {
       stopRoomPoll();
@@ -139,7 +147,7 @@ export async function loadRoom(id: string, quiet = false) {
     // A background refresh failure is transient; only the first load replaces the view with an error.
     if (quiet) return;
     const kept = await readRoom(id);
-    if (get().selectedRoom !== id) return;
+    if (get().selectedRoom !== id || superseded()) return;
     if (kept) noteRoomMembers(kept);
     if (kept) return set({ roomView: kept, roomStale: true, roomMissing: false, roomError: null, rooms: get().rooms[id] ? { ...get().rooms, [id]: summaryPatch(kept, get().rooms[id]) } : get().rooms });
     set({ roomMissing: true, roomError: error instanceof Error ? error.message : "Couldn't load the room" });

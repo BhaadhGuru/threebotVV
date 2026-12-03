@@ -3,6 +3,7 @@ let source: EventSource | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let backoffMs = 1_000;
 let hadConnection = false;
+let connect: (() => void) | null = null;
 
 export type GatewayEventHandlers = {
   onBots: () => void;
@@ -12,9 +13,9 @@ export type GatewayEventHandlers = {
 };
 
 export function startGatewayEvents(handlers: GatewayEventHandlers) {
-  if (source || typeof EventSource === "undefined") return;
+  if (source || connect || typeof EventSource === "undefined") return;
 
-  const connect = () => {
+  const open = () => {
     if (source || typeof EventSource === "undefined") return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     const es = new EventSource("/api/events");
@@ -37,11 +38,23 @@ export function startGatewayEvents(handlers: GatewayEventHandlers) {
       backoffMs = Math.min(30_000, backoffMs * 2);
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
-        connect();
+        open();
       }, delay);
     };
   };
 
+  connect = open;
+  open();
+}
+
+/** Back online: a retry that fired while offline gave up, so reopen the stream now if it is closed. */
+export function resumeGatewayEvents() {
+  if (!connect || source) return;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  backoffMs = 1_000;
   connect();
 }
 
@@ -54,6 +67,7 @@ export function stopGatewayEvents() {
     source.close();
     source = null;
   }
+  connect = null;
   hadConnection = false;
   backoffMs = 1_000;
 }
