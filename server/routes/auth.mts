@@ -1,13 +1,19 @@
 // Authentication routes: /api/login, /api/logout, /api/session.
 import type { IncomingMessage } from "node:http";
+import { randomBytes } from "node:crypto";
+import { safeEqual } from "../safe-equal.mts";
 import { createRouter, type SendFn } from "./router.mts";
 
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 10_000;
+const DEVICE_COOKIE = "bot_device";
+const DEVICE_MAX_AGE_S = 365 * 24 * 3600;
+const LOOPBACK = /^(127\.|::1$|::ffff:127\.)/;
 
 export function createAuthRoutes({
   cookieName,
   makeSession,
+  sign,
   passwordRequired,
   passwordMatches,
   authed,
@@ -18,6 +24,7 @@ export function createAuthRoutes({
 }: {
   cookieName: string;
   makeSession: () => string;
+  sign: (value: string) => string;
   passwordRequired: () => Promise<boolean>;
   passwordMatches: (password: string) => Promise<boolean>;
   authed: (req: IncomingMessage) => Promise<boolean>;
@@ -42,8 +49,27 @@ export function createAuthRoutes({
   }
 
   function clientIp(req: IncomingMessage) {
-    // The last hop is the one our proxy (Tailscale Funnel) added; earlier entries come from the client.
-    return String(req.headers["x-forwarded-for"] ?? "").split(",").pop()!.trim() || req.socket.remoteAddress || "?";
+    const peer = req.socket.remoteAddress ?? "?";
+    // Only a proxy on this machine (cloudflared, tailscale serve) is trusted to say who the client is.
+    // It appends the client it saw as the last hop; earlier entries come from the client and can be anything.
+    if (!LOOPBACK.test(peer)) return peer;
+    return String(req.headers["x-forwarded-for"] ?? "").split(",").pop()!.trim() || peer;
+  }
+
+  // A browser that has signed in before carries a signed device cookie, and its attempts are counted
+  // on that device instead of the address. So someone sharing its address (behind the same proxy or
+  // NAT) cannot lock it out, and the cookie can only be had by signing in.
+  function deviceKey(req: IncomingMessage) {
+    const raw = /(?:^|;\s*)bot_device=([^;]*)/.exec(req.headers.cookie ?? "")?.[1] ?? "";
+    const i = raw.lastIndexOf(".");
+    if (i < 0 || !raw.startsWith("d1.") || !safeEqual(raw.slice(i + 1), sign(`device.${raw.slice(0, i)}`))) return null;
+    return `device:${raw.slice(0, i)}`;
+  }
+
+  function newDeviceCookie(secure: string) {
+    const v = `d1.${randomBytes(16).toString("hex")}`;
+    // Signed under its own prefix, so a device cookie never passes as a session (signed bare) or back.
+    return `${DEVICE_COOKIE}=${v}.${sign(`device.${v}`)}; HttpOnly; SameSite=Lax; Path=/api/login; Max-Age=${DEVICE_MAX_AGE_S}${secure}`;
   }
 
   function loginBlocked(ip: string) {
@@ -68,17 +94,20 @@ export function createAuthRoutes({
 
   router.post("/api/login", async ({ req, res }) => {
     const ip = clientIp(req);
-    if (loginBlocked(ip)) return send(res, 429, { error: "Too many attempts. Try again in 15 minutes." });
+    const device = deviceKey(req);
+    const key = device ?? ip;
+    if (loginBlocked(key)) return send(res, 429, { error: "Too many attempts. Try again in 15 minutes." });
     const { password } = await readBody(req, 4096);
     const ok = !(await passwordRequired()) || (await passwordMatches(password));
     if (!ok) {
-      loginFailed(ip);
-      console.warn(`failed login from ${ip}`);
+      loginFailed(key);
+      console.warn(`failed login from ${ip}${device ? " (known device)" : ""}`);
       return send(res, 401, { error: "wrong password" });
     }
-    attempts.delete(ip);
+    attempts.delete(key);
     const secure = isHttps(req) ? "; Secure" : "";
-    return send(res, 200, { ok: true }, { "set-cookie": `${cookieName}=${makeSession()}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 3600}${secure}` });
+    const session = `${cookieName}=${makeSession()}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 3600}${secure}`;
+    return send(res, 200, { ok: true }, { "set-cookie": device ? session : [session, newDeviceCookie(secure)] });
   });
 
   router.any("/api/session", async ({ req, res }) => {

@@ -1441,6 +1441,7 @@ async function serveStatic(req: IncomingMessage, res: ServerResponse, urlPath: s
 const authRoutes = createAuthRoutes({
   cookieName: COOKIE,
   makeSession,
+  sign,
   passwordRequired,
   passwordMatches,
   authed,
