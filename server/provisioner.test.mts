@@ -260,6 +260,16 @@ test("a failed launch whose thread T3 can read keeps its IDs however long it fai
   }
 });
 
+test("a thread check that times out after a failed launch ends the tick and keeps the launch's IDs (#164)", async () => {
+  const { T3TimeoutError } = await import("./t3rpc.mts");
+  const t3 = fakeT3();
+  let current = bot({ projectId: "project-1" });
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+  const stalled = { ...t3.client, call: async (tag: string) => Promise.reject(tag === "orchestration.launchThread" ? new Error("socket closed") : new T3TimeoutError("no answer")) };
+  await assert.rejects(launchMain(stalled, current, {}, undefined, saveBot), { name: "T3TimeoutError" });
+  assert.ok(current.provisioningMain, "the IDs stay reserved for the replay");
+});
+
 test("a thread that shows up after T3 first missed it keeps its IDs", async () => {
   let current = bot({ projectId: "project-1", provisioningMain: { projectId: "project-1", threadId: "T", commandId: "C" } });
   const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
@@ -287,4 +297,65 @@ test("the grace minute starts when T3 says the thread is gone, and a name in a m
   assert.equal((current.provisioningMain as any).goneSince, undefined, "only an error class name counts");
   await assert.rejects(launchMain(client(() => Promise.reject(projectionNotFound("T"))), current, {}, undefined, saveBot, () => time));
   assert.equal((current.provisioningMain as any).goneSince, 2 * MAIN_GONE_AFTER_MS);
+});
+
+// A stub T3: answers the HTTP routes and pings, and answers each RPC unless `hang` says to leave it unanswered.
+async function stubT3(hang: (tag: string, payload: any) => boolean) {
+  const { createServer } = await import("node:http");
+  const { WebSocketServer } = await import("ws");
+  const requests: { tag: string; payload: any }[] = [];
+  const projects: { id: string; workspaceRoot: string; title: string }[] = [];
+  let connections = 0;
+  const http = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/api/auth/websocket-ticket/rpc") res.end(JSON.stringify({ ticket: "t" }));
+    else if (req.url === "/api/projects") res.end(JSON.stringify({ projects }));
+    else { res.statusCode = 404; res.end("{}"); }
+  });
+  const wss = new WebSocketServer({ server: http });
+  wss.on("connection", (ws) => {
+    connections++;
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
+      if (msg._tag !== "Request") return;
+      requests.push({ tag: msg.tag, payload: msg.payload });
+      if (msg.payload?.type === "project.create") projects.push({ id: msg.payload.projectId, workspaceRoot: msg.payload.workspaceRoot, title: msg.payload.title });
+      if (!hang(msg.tag, msg.payload)) ws.send(JSON.stringify({ _tag: "Exit", requestId: msg.id, exit: { _tag: "Success", value: {} } }));
+    });
+  });
+  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const { port } = http.address() as { port: number };
+  return {
+    url: `http://127.0.0.1:${port}`, requests, connections: () => connections,
+    close: async () => { for (const ws of wss.clients) ws.terminate(); wss.close(); http.closeAllConnections(); await new Promise((resolve) => http.close(resolve)); },
+  };
+}
+
+test("a T3 call that never answers times out, and the next tick reconnects and replays the same launch (#164)", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { startProvisioner } = await import("./provisioner.mts");
+  const root = await mkdtemp(`${tmpdir()}/threebot-provisioner-`);
+  // T3 takes the first launch but never answers it, like a T3 that stalls while its socket stays healthy.
+  let launches = 0;
+  const t3 = await stubT3((tag) => tag === "orchestration.launchThread" && ++launches === 1);
+  let current = bot({ workspaceRoot: root, instructions: undefined });
+  const provisioner = startProvisioner({
+    t3Url: t3.url, token: "x", intervalMs: 60_000, callTimeoutMs: 300,
+    listBots: async () => [current],
+    saveBot: async (_slug, patch) => { current = { ...current, ...patch } as Bot; },
+    getSettings: async () => ({}),
+  });
+  t.after(async () => { provisioner.stop(); await t3.close(); await rm(root, { recursive: true, force: true }); });
+
+  // runNow waits out the first tick (which T3 never answers) and then runs one more.
+  const bounded = (p: Promise<void>) => Promise.race([p.then(() => "done"), new Promise((resolve) => setTimeout(resolve, 3000, "hung").unref())]);
+  assert.equal(await bounded(provisioner.runNow()), "done", "runNow must not wait on a call T3 never answers");
+  assert.ok(t3.connections() >= 2, "the next tick opens a new connection");
+  const sent = t3.requests.filter((r) => r.tag === "orchestration.launchThread").map((r) => `${r.payload.threadId}/${r.payload.commandId}`);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0], sent[1], "the retry replays the same thread and command IDs, so T3 cannot make a second main thread");
+  assert.ok(!t3.requests.some((r) => r.tag === "orchestration.getThreadProjection"), "a timeout does not ask about the thread on a socket that stopped answering");
+  assert.equal(current.mainThreadId, t3.requests.find((r) => r.tag === "orchestration.launchThread")!.payload.threadId);
 });
