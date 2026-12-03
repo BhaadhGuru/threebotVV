@@ -106,30 +106,43 @@ test("interrupted saves replay the same launch and brief command", async () => {
   assert.equal(current.provisioningBrief, null);
 });
 
-test("a refused command or a replaced thread gets a fresh command id", async () => {
-  let current = bot({ projectId: "project-1", brief: "Review this project" });
+test("only a replayed refusal or thread conflict drops the saved command id", async () => {
+  let current = bot({ projectId: "project-1" });
   const ids: { tag: string; commandId: string; threadId: string }[] = [];
-  const refused = new Set<string>();
+  const failures: unknown[] = [];
   const client = {
     call: async (tag: string, payload: any) => {
       ids.push({ tag, commandId: payload.commandId, threadId: payload.threadId });
-      if (!refused.has(tag)) { refused.add(tag); throw Object.assign(new Error("rejected"), { cause: [{ _tag: "Fail" }] }); }
+      if (failures.length) throw failures.shift();
     },
     dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
   } as any;
   const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+  const t3Error = (_tag: string) => Object.assign(new Error(_tag), { cause: [{ _tag: "Fail", error: { _tag } }] });
 
-  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /rejected/u);
+  // A dropped connection (no cause) and a T3 error that can follow a commit both keep the id.
+  for (const error of [new Error("socket closed"), t3Error("OrchestratorDispatchError")]) {
+    failures.push(error);
+    await assert.rejects(launchMain(client, current, {}, undefined, saveBot));
+    assert.ok(current.provisioningMain);
+  }
+  assert.equal(new Set(ids.map(({ commandId }) => commandId)).size, 1);
+
+  // A replayed refusal drops it, so the next attempt is a fresh command.
+  failures.push(t3Error("OrchestratorCommandPreviouslyRejectedError"));
+  await assert.rejects(launchMain(client, current, {}, undefined, saveBot));
   assert.equal(current.provisioningMain, null);
-  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /rejected/u);
-  assert.equal(current.provisioningBrief, null);
-  await deliverBrief(client, current, saveBot);
-  assert.equal(new Set(ids.map(({ commandId }) => commandId)).size, 4);
+  await launchMain(client, current, {}, undefined, saveBot);
+  assert.equal(new Set(ids.map(({ commandId }) => commandId)).size, 2);
 
-  // Brief accepted by thread A but not cleared; the Bot then gets thread B.
-  current = bot({ projectId: "project-1", mainThreadId: "A", brief: "Hi", provisioningBrief: { threadId: "A", text: "Hi", commandId: "old" } });
+  // Same for a brief, and one saved for thread A is not reused on thread B.
+  current = bot({ projectId: "project-1", mainThreadId: "A", brief: "Hi" });
   ids.length = 0;
+  failures.push(t3Error("OrchestratorCommandIdConflictError"));
+  await assert.rejects(deliverBrief(client, current, saveBot));
+  assert.equal(current.provisioningBrief, null);
+  current = bot({ projectId: "project-1", mainThreadId: "A", brief: "Hi", provisioningBrief: { threadId: "A", text: "Hi", commandId: "old" } });
   await deliverBrief(client, { ...current, mainThreadId: "B" }, saveBot);
-  assert.equal(ids[0].threadId, "B");
-  assert.notEqual(ids[0].commandId, "old");
+  assert.equal(ids.at(-1)!.threadId, "B");
+  assert.notEqual(ids.at(-1)!.commandId, "old");
 });

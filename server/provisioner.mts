@@ -22,10 +22,10 @@ export type SeedDeps = {
   error?: (message: string) => void;
 };
 
-// T3 answers a refused command with an error (`cause`) and keeps the refusal against its id, so the next try needs a fresh one.
-// A dropped connection has no `cause`: that retry reuses the id, because T3 may have run the command.
+// T3 keeps a refusal against its command id and replays it for every retry. Only that replay, or an id reused on another
+// thread, proves the saved id can never work; any other T3 error can follow a commit, so the id is kept (T3 replays the result).
 const forgetIfRefused = (saveBot: SeedDeps["saveBot"], slug: string, field: string) => async (error: any) => {
-  if (error?.cause) await saveBot(slug, { [field]: null });
+  if (/OrchestratorCommand(PreviouslyRejected|IdConflict)Error/u.test(JSON.stringify(error?.cause ?? null))) await saveBot(slug, { [field]: null });
   throw error;
 };
 
