@@ -118,7 +118,10 @@ test("only a replayed refusal or thread conflict drops the saved command id", as
     dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
   } as any;
   const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
-  const t3Error = (_tag: string) => Object.assign(new Error(_tag), { cause: [{ _tag: "Fail", error: { _tag } }] });
+  // The real wire shape: T3 wraps the failure, and Schema.Defect keeps each inner error's class `name`.
+  const t3Error = (name: string) => Object.assign(new Error(name), {
+    cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2ThreadLaunchError", cause: { name: "ThreadLaunchError", cause: { name } } } }],
+  });
 
   // A dropped connection (no cause) and a T3 error that can follow a commit both keep the id.
   for (const error of [new Error("socket closed"), t3Error("OrchestratorDispatchError")]) {
