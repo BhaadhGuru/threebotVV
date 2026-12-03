@@ -260,6 +260,16 @@ test("a failed launch whose thread T3 can read keeps its IDs however long it fai
   }
 });
 
+test("a thread check that times out after a failed launch ends the tick and keeps the launch's IDs (#164)", async () => {
+  const { T3TimeoutError } = await import("./t3rpc.mts");
+  const t3 = fakeT3();
+  let current = bot({ projectId: "project-1" });
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+  const stalled = { ...t3.client, call: async (tag: string) => Promise.reject(tag === "orchestration.launchThread" ? new Error("socket closed") : new T3TimeoutError("no answer")) };
+  await assert.rejects(launchMain(stalled, current, {}, undefined, saveBot), { name: "T3TimeoutError" });
+  assert.ok(current.provisioningMain, "the IDs stay reserved for the replay");
+});
+
 test("a thread that shows up after T3 first missed it keeps its IDs", async () => {
   let current = bot({ projectId: "project-1", provisioningMain: { projectId: "project-1", threadId: "T", commandId: "C" } });
   const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
@@ -340,11 +350,12 @@ test("a T3 call that never answers times out, and the next tick reconnects and r
   t.after(async () => { provisioner.stop(); await t3.close(); await rm(root, { recursive: true, force: true }); });
 
   // runNow waits out the first tick (which T3 never answers) and then runs one more.
-  const bounded = (p: Promise<void>) => Promise.race([p.then(() => "done"), new Promise((resolve) => setTimeout(resolve, 3000, "hung"))]);
+  const bounded = (p: Promise<void>) => Promise.race([p.then(() => "done"), new Promise((resolve) => setTimeout(resolve, 3000, "hung").unref())]);
   assert.equal(await bounded(provisioner.runNow()), "done", "runNow must not wait on a call T3 never answers");
   assert.ok(t3.connections() >= 2, "the next tick opens a new connection");
   const sent = t3.requests.filter((r) => r.tag === "orchestration.launchThread").map((r) => `${r.payload.threadId}/${r.payload.commandId}`);
   assert.equal(sent.length, 2);
   assert.equal(sent[0], sent[1], "the retry replays the same thread and command IDs, so T3 cannot make a second main thread");
+  assert.ok(!t3.requests.some((r) => r.tag === "orchestration.getThreadProjection"), "a timeout does not ask about the thread on a socket that stopped answering");
   assert.equal(current.mainThreadId, t3.requests.find((r) => r.tag === "orchestration.launchThread")!.payload.threadId);
 });

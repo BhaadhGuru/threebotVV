@@ -95,6 +95,8 @@ async function checkMainThread(c: T3Client, bot: Bot, operation: MainOperation, 
   try {
     await c.call("orchestration.getThreadProjection", { threadId: operation.threadId });
   } catch (error) {
+    // T3 stopped answering: let the tick end and reconnect rather than move on to the next Bot.
+    if (isT3Timeout(error)) throw error;
     if (!threadNotFound(error)) return;
     const now = clock();
     if (!Number.isFinite(operation.goneSince)) {
@@ -133,7 +135,7 @@ export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSet
     if (refused(error)) await saveBot(bot.slug, { provisioningMain: null });
     // A timeout keeps the IDs, so the next tick replays the launch T3 may have run; asking about the thread
     // on a socket that just stopped answering would only wait out another timeout.
-    else if (!isT3Timeout(error)) await checkMainThread(c, bot, operation, saveBot, clock).catch(() => {});
+    else if (!isT3Timeout(error)) await checkMainThread(c, bot, operation, saveBot, clock).catch((checkError) => { if (isT3Timeout(checkError)) throw checkError; });
     throw error;
   }
   // Reserve the brief in the same write that records the thread, so it is never left unowed.
