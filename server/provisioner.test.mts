@@ -224,20 +224,20 @@ test("a main thread deleted after T3 accepted its launch and the local save fail
     current = { ...current, ...patch };
   };
   // T3 accepts the launch; the local save that records it fails.
-  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, 0), /disk busy/u);
+  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 0), /disk busy/u);
   const first = current.provisioningMain as { threadId: string; commandId: string };
   assert.ok(first && !current.mainThreadId);
   // Someone deletes that thread in T3 before the next tick; every replay now fails.
   t3.remove(first.threadId);
-  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, 5_000), /Project identity changed/u);
+  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 5_000), /Project identity changed/u);
   assert.equal((current.provisioningMain as any).commandId, first.commandId, "one answer is not enough: a launch still running looks the same");
   assert.equal((current.provisioningMain as any).goneSince, 5_000);
-  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, 5_000 + MAIN_GONE_AFTER_MS - 1));
+  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 5_000 + MAIN_GONE_AFTER_MS - 1));
   assert.equal((current.provisioningMain as any).commandId, first.commandId);
   // Still gone a minute later: the IDs are dropped, and the next tick launches a new main thread.
-  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, 5_000 + MAIN_GONE_AFTER_MS));
+  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 5_000 + MAIN_GONE_AFTER_MS));
   assert.equal(current.provisioningMain, null);
-  await launchMain(t3.client, current, {}, undefined, saveBot, 5_000 + MAIN_GONE_AFTER_MS + 5_000);
+  await launchMain(t3.client, current, {}, undefined, saveBot, () => 5_000 + MAIN_GONE_AFTER_MS + 5_000);
   assert.ok(current.mainThreadId && current.mainThreadId !== first.threadId);
   assert.deepEqual([...t3.live], [current.mainThreadId], "exactly one live main thread");
   assert.equal(current.brief, null, "the brief went to the new thread");
@@ -250,27 +250,41 @@ test("a failed launch whose thread T3 can read keeps its IDs however long it fai
     if (patch.mainThreadId) throw new Error("disk busy");
     current = { ...current, ...patch };
   };
-  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, 0));
+  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 0));
   const first = current.provisioningMain as { commandId: string };
   // A launch that committed but failed to read back: the thread is live, so a new launch would be a second main thread.
   const failing = { ...t3.client, call: async (tag: string, payload: any) => tag === "orchestration.launchThread" ? Promise.reject(launchGone()) : t3.client.call(tag, payload) };
   for (const now of [5_000, 5_000 + MAIN_GONE_AFTER_MS, 10 * MAIN_GONE_AFTER_MS]) {
-    await assert.rejects(launchMain(failing, current, {}, undefined, saveBot, now));
+    await assert.rejects(launchMain(failing, current, {}, undefined, saveBot, () => now));
     assert.deepEqual(current.provisioningMain, first);
   }
 });
 
 test("a thread that shows up after T3 first missed it keeps its IDs", async () => {
-  const t3 = fakeT3();
   let current = bot({ projectId: "project-1", provisioningMain: { projectId: "project-1", threadId: "T", commandId: "C" } });
   const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
   // The launch is still running in T3, so its thread is not there yet, and a reading error proves nothing.
   const failing = (read: () => Promise<unknown>) => ({ call: async (tag: string) => tag === "orchestration.launchThread" ? Promise.reject(new Error("socket closed")) : read() }) as any;
-  await assert.rejects(launchMain(failing(() => Promise.reject(projectionNotFound("T"))), current, {}, undefined, saveBot, 0));
+  await assert.rejects(launchMain(failing(() => Promise.reject(projectionNotFound("T"))), current, {}, undefined, saveBot, () => 0));
   assert.equal((current.provisioningMain as any).goneSince, 0);
-  await assert.rejects(launchMain(failing(() => Promise.reject(new Error("socket closed"))), current, {}, undefined, saveBot, MAIN_GONE_AFTER_MS));
+  await assert.rejects(launchMain(failing(() => Promise.reject(new Error("socket closed"))), current, {}, undefined, saveBot, () => MAIN_GONE_AFTER_MS));
   assert.equal((current.provisioningMain as any).commandId, "C", "an unreadable answer is not \"gone\"");
-  t3.live.add("T");
-  await assert.rejects(launchMain(failing(() => Promise.resolve({})), current, {}, undefined, saveBot, 2 * MAIN_GONE_AFTER_MS));
+  await assert.rejects(launchMain(failing(() => Promise.resolve({})), current, {}, undefined, saveBot, () => 2 * MAIN_GONE_AFTER_MS));
   assert.deepEqual(current.provisioningMain, { projectId: "project-1", threadId: "T", commandId: "C" });
+});
+
+test("the grace minute starts when T3 says the thread is gone, and a name in a message is not that answer", async () => {
+  let current = bot({ projectId: "project-1", provisioningMain: { projectId: "project-1", threadId: "T", commandId: "C" } });
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+  let time = 0;
+  // The launch takes a while to fail; the clock is read after the projection answers, not when the launch started.
+  const client = (read: () => Promise<unknown>) => ({ call: async (tag: string) => {
+    if (tag === "orchestration.launchThread") { time += MAIN_GONE_AFTER_MS; throw launchGone(); }
+    return read();
+  } }) as any;
+  const mentioned = Object.assign(new Error("x"), { cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2GetThreadProjectionError", message: "ProjectionStoreThreadNotFoundError" } }] });
+  await assert.rejects(launchMain(client(() => Promise.reject(mentioned)), current, {}, undefined, saveBot, () => time));
+  assert.equal((current.provisioningMain as any).goneSince, undefined, "only an error class name counts");
+  await assert.rejects(launchMain(client(() => Promise.reject(projectionNotFound("T"))), current, {}, undefined, saveBot, () => time));
+  assert.equal((current.provisioningMain as any).goneSince, 2 * MAIN_GONE_AFTER_MS);
 });
