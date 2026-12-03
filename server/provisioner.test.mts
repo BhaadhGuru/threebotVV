@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { seedInstructions } from "./provisioner.mts";
+import { deliverBrief, launchMain, seedInstructions } from "./provisioner.mts";
 import type { Bot } from "./main-bot.mts";
 
 const bot = (extra: Partial<Bot> = {}) => ({
@@ -64,4 +64,43 @@ test("a transient write failure keeps the seed for the next tick", async () => {
   assert.deepEqual(rec.saves, []);
   assert.match(rec.errors.join(" "), /disk busy/u);
   assert.doesNotMatch(rec.errors.join(" "), /dropped/u);
+});
+
+test("interrupted saves replay the same launch and brief command", async () => {
+  let current = bot({ projectId: "project-1", brief: "Review this project" });
+  let failMainSave = true;
+  let failBriefSave = true;
+  const receipts = new Set<string>();
+  const effects: { tag: string; payload: any }[] = [];
+  const attempts: { tag: string; payload: any }[] = [];
+  const client = {
+    call: async (tag: string, payload: any) => {
+      attempts.push({ tag, payload });
+      if (!receipts.has(payload.commandId)) {
+        receipts.add(payload.commandId);
+        effects.push({ tag, payload });
+      }
+    },
+  } as any;
+  const saveBot = async (_slug: string, patch: any) => {
+    if (patch.mainThreadId && failMainSave) { failMainSave = false; throw new Error("interrupted main save"); }
+    if (patch.brief === null && failBriefSave) { failBriefSave = false; throw new Error("interrupted brief save"); }
+    current = { ...current, ...patch };
+  };
+
+  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /interrupted main save/u);
+  const reservedThread = (current.provisioningMain as { threadId: string }).threadId;
+  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /interrupted brief save/u);
+  assert.equal(current.mainThreadId, reservedThread);
+  await deliverBrief(client, current, saveBot);
+
+  assert.equal(attempts.filter(({ tag }) => tag === "orchestration.launchThread").length, 2);
+  assert.equal(effects.filter(({ tag }) => tag === "orchestration.launchThread").length, 1);
+  assert.equal(attempts.filter(({ payload }) => payload.type === "message.dispatch").length, 2);
+  assert.equal(effects.filter(({ payload }) => payload.type === "message.dispatch").length, 1);
+  assert.equal(attempts[0].payload.commandId, attempts[1].payload.commandId);
+  const briefAttempts = attempts.filter(({ payload }) => payload.type === "message.dispatch");
+  assert.equal(briefAttempts[0].payload.commandId, briefAttempts[1].payload.commandId);
+  assert.equal(current.brief, null);
+  assert.equal(current.provisioningBrief, null);
 });

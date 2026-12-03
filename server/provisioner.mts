@@ -22,6 +22,50 @@ export type SeedDeps = {
   error?: (message: string) => void;
 };
 
+export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSettings, model: unknown, saveBot: SeedDeps["saveBot"]) {
+  const pending = bot.provisioningMain as { projectId: string; threadId: string; commandId: string } | undefined;
+  const operation = pending?.projectId === bot.projectId ? pending : {
+    projectId: bot.projectId!, threadId: randomUUID(), commandId: randomUUID(),
+  };
+  if (operation !== pending) await saveBot(bot.slug, { provisioningMain: operation });
+  const { threadId, commandId } = operation;
+  await c.call("orchestration.launchThread", {
+    commandId,
+    threadId,
+    projectId: bot.projectId,
+    title: bot.name,
+    modelSelection: model ?? settings.defaultModel ?? DEFAULT_MODEL,
+    runtimeMode: settings.autoReview === false ? "full-access" : "auto",
+    interactionMode: "default",
+    workspaceStrategy: { type: "root" },
+  });
+  await saveBot(bot.slug, { mainThreadId: threadId, provisioningMain: null, model: null });
+  console.log(`[provisioner] started main thread for ${bot.slug}`);
+  if (bot.brief || bot.pendingBrief) await deliverBrief(c, { ...bot, mainThreadId: threadId }, saveBot);
+}
+
+export async function deliverBrief(c: T3Client, bot: Bot, saveBot: SeedDeps["saveBot"]) {
+  const brief = bot.pendingBrief ?? bot.brief;
+  if (!brief) return;
+  const from = bot.createdBy ? `From ${bot.createdBy}: ` : "";
+  const text = from + brief;
+  const pending = bot.provisioningBrief as { text: string; commandId: string } | undefined;
+  const operation = pending?.text === text ? pending : { text, commandId: randomUUID() };
+  if (operation !== pending) await saveBot(bot.slug, { provisioningBrief: operation });
+  await c.call("orchestration.dispatchCommand", {
+    commandId: operation.commandId,
+    type: "message.dispatch",
+    threadId: bot.mainThreadId,
+    messageId: operation.commandId,
+    text,
+    attachments: [],
+    createdBy: "agent",
+    creationSource: "server",
+    dispatchMode: { type: "queue_after_active" },
+  });
+  await saveBot(bot.slug, { brief: null, pendingBrief: null, provisioningBrief: null });
+}
+
 /**
  * Writes the standing instructions a helper Bot brought in its bot.json, before T3 starts it.
  * A permanent 400 drops the field and lets the Bot start without them. Anything else is
@@ -84,8 +128,8 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
             const p = byId.get(bot.projectId)!;
             // A project the Bot was made from keeps its own title and icon.
             if (!bot.adopted) await syncBotProject(c, bot, p);
-            if (!bot.mainThreadId) await launchMain(c, bot, settings, p.defaultModelSelection);
-            else if (bot.pendingBrief) await deliverBrief(c, bot);
+            if (!bot.mainThreadId) await launchMain(c, bot, settings, p.defaultModelSelection, saveBot);
+            else if (bot.pendingBrief || bot.brief) await deliverBrief(c, bot, saveBot);
           }
         } catch (error) {
           console.error(`[provisioner] ${bot.slug}:`, (error as Error).message ?? error);
@@ -117,41 +161,7 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
     }
     await saveBot(bot.slug, { projectId });
     if (!bot.adopted) await syncBotProject(c, bot, { ...existing, id: projectId });
-    await launchMain(c, { ...bot, projectId }, settings, model);
-  }
-
-  async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSettings, model: unknown) {
-    const threadId = randomUUID();
-    await c.call("orchestration.launchThread", {
-      commandId: randomUUID(),
-      threadId,
-      projectId: bot.projectId,
-      title: bot.name,
-      modelSelection: model ?? settings.defaultModel ?? DEFAULT_MODEL,
-      runtimeMode: settings.autoReview === false ? "full-access" : "auto",
-      interactionMode: "default",
-      workspaceStrategy: { type: "root" },
-    });
-    await saveBot(bot.slug, { mainThreadId: threadId, model: null });
-    console.log(`[provisioner] started main thread for ${bot.slug}`);
-    if (bot.brief || bot.pendingBrief) await deliverBrief(c, { ...bot, mainThreadId: threadId });
-  }
-
-  async function deliverBrief(c: T3Client, bot: Bot) {
-    const brief = bot.pendingBrief ?? bot.brief;
-    if (!brief) return;
-    const from = bot.createdBy ? `From ${bot.createdBy}: ` : "";
-    await c.dispatch({
-      type: "message.dispatch",
-      threadId: bot.mainThreadId,
-      messageId: randomUUID(),
-      text: from + brief,
-      attachments: [],
-      createdBy: "agent",
-      creationSource: "server",
-      dispatchMode: { type: "queue_after_active" },
-    });
-    await saveBot(bot.slug, { brief: null, pendingBrief: null });
+    await launchMain(c, { ...bot, projectId }, settings, model, saveBot);
   }
 
   function runTick() {
