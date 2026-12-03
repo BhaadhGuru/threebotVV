@@ -22,8 +22,11 @@ export type SeedDeps = {
   error?: (message: string) => void;
 };
 
-/** A main-thread launch reserved in bot.json before it is sent, so a retry reuses its IDs. */
-type MainOperation = { projectId: string; threadId: string; commandId: string };
+/**
+ * A main-thread launch reserved in bot.json before it is sent, so a retry reuses its IDs.
+ * goneSince: when T3 first said, after a failed launch, that the thread was not there.
+ */
+type MainOperation = { projectId: string; threadId: string; commandId: string; goneSince?: number };
 /** A first-brief dispatch reserved in bot.json before it is sent, so a retry reuses its ID. */
 type BriefOperation = { threadId: string; text: string; commandId: string };
 
@@ -38,11 +41,26 @@ const briefOperation = (value: unknown): BriefOperation | null => {
 };
 // T3 keeps a refusal against its command ID and replays it for every retry. Only that replay, or an ID reused on another
 // thread, proves the saved ID can never work; any other T3 error can follow a commit, so the ID is kept (T3 replays the result).
-const refused = (error: unknown) => {
-  let cause = "";
-  try { cause = JSON.stringify((error as { cause?: unknown })?.cause ?? null); } catch {}
-  return /OrchestratorCommand(PreviouslyRejected|IdConflict)Error/u.test(cause);
+// Both checks read the error class names (`name` or `_tag`) T3 keeps in the wire cause, never its message text.
+const causeHas = (error: unknown, names: string[]) => {
+  const seen = new Set<unknown>();
+  const has = (value: unknown): boolean => {
+    if (!value || typeof value !== "object" || seen.has(value)) return false;
+    seen.add(value);
+    const { name, _tag } = value as { name?: unknown; _tag?: unknown };
+    return names.includes(name as string) || names.includes(_tag as string) || Object.values(value).some(has);
+  };
+  return has((error as { cause?: unknown })?.cause);
 };
+const refused = (error: unknown) => causeHas(error, ["OrchestratorCommandPreviouslyRejectedError", "OrchestratorCommandIdConflictError"]);
+// T3 answers this for a thread that was never created and for one that was deleted (it hides deleted threads).
+const threadNotFound = (error: unknown) => causeHas(error, ["ProjectionStoreThreadNotFoundError"]);
+
+/**
+ * How long T3 must keep saying a reserved thread is not there before its launch is given up. A launch
+ * still running in T3 (say, after a dropped socket) shows its thread within seconds; a deleted one never does.
+ */
+export const MAIN_GONE_AFTER_MS = 60_000;
 
 /** The first message a Bot's brief becomes, or null when it has none. */
 function briefText(bot: Bot): string | null {
@@ -60,7 +78,33 @@ function briefFor(bot: Bot, threadId: string, text: string): BriefOperation {
 /** A Bot with a main thread still owes its brief while one is pending, or while a reserved dispatch is unconfirmed. */
 export const owesBrief = (bot: Bot) => isString(bot.pendingBrief) || (isString(bot.brief) && briefOperation(bot.provisioningBrief) !== null);
 
-export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSettings, model: unknown, saveBot: SeedDeps["saveBot"]) {
+/**
+ * After a launch fails with an error that can follow a commit, decides whether its saved IDs can still work.
+ * A thread T3 can read keeps them (T3 replays the launch). A thread T3 keeps reporting as not there, a minute
+ * apart, was deleted or never launched; nothing will ever replay those IDs, so the next tick reserves new ones.
+ * See https://github.com/swk-tools/threebot/issues/162.
+ */
+async function checkMainThread(c: T3Client, bot: Bot, operation: MainOperation, saveBot: SeedDeps["saveBot"], clock: () => number) {
+  try {
+    await c.call("orchestration.getThreadProjection", { threadId: operation.threadId });
+  } catch (error) {
+    if (!threadNotFound(error)) return;
+    const now = clock();
+    if (!Number.isFinite(operation.goneSince)) {
+      await saveBot(bot.slug, { provisioningMain: { ...operation, goneSince: now } });
+    } else if (now - operation.goneSince! >= MAIN_GONE_AFTER_MS) {
+      await saveBot(bot.slug, { provisioningMain: null });
+      console.error(`[provisioner] ${bot.slug}: its main thread ${operation.threadId} is gone from T3 (deleted, or never launched); launching a new one`);
+    }
+    return;
+  }
+  if (operation.goneSince !== undefined) {
+    const { goneSince: _, ...live } = operation;
+    await saveBot(bot.slug, { provisioningMain: live });
+  }
+}
+
+export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSettings, model: unknown, saveBot: SeedDeps["saveBot"], clock: () => number = Date.now) {
   const reserved = mainOperation(bot.provisioningMain);
   const pending = reserved?.projectId === bot.projectId ? reserved : null;
   const operation = pending ?? { projectId: bot.projectId!, threadId: randomUUID(), commandId: randomUUID() };
@@ -80,6 +124,7 @@ export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSet
   } catch (error) {
     // Nothing was launched under these IDs; the next tick reserves new ones.
     if (refused(error)) await saveBot(bot.slug, { provisioningMain: null });
+    else await checkMainThread(c, bot, operation, saveBot, clock).catch(() => {});
     throw error;
   }
   // Reserve the brief in the same write that records the thread, so it is never left unowed.

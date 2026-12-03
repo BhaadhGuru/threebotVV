@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deliverBrief, launchMain, owesBrief, seedInstructions } from "./provisioner.mts";
+import { deliverBrief, launchMain, MAIN_GONE_AFTER_MS, owesBrief, seedInstructions } from "./provisioner.mts";
 import type { Bot } from "./main-bot.mts";
 
 const bot = (extra: Partial<Bot> = {}) => ({
@@ -112,6 +112,7 @@ test("only a replayed refusal or thread conflict drops the saved command id", as
   const failures: unknown[] = [];
   const client = {
     call: async (tag: string, payload: any) => {
+      if (tag === "orchestration.getThreadProjection") return {};
       ids.push({ tag, commandId: payload.commandId, threadId: payload.threadId });
       if (failures.length) throw failures.shift();
     },
@@ -179,4 +180,111 @@ test("a reservation with the wrong shape is replaced", async () => {
   await launchMain(client, current, {}, undefined, saveBot);
   assert.notEqual(calls[0].commandId, "old");
   assert.equal(current.mainThreadId, calls[0].threadId);
+});
+
+// The wire shapes T3 sends (checked against the bundled T3 server): a replayed launch whose thread is gone fails in
+// ThreadLaunchService with a bare message, and orchestration.getThreadProjection wraps ProjectionStoreThreadNotFoundError
+// (its answer for a deleted thread and for one never created) in two Schema.Defect layers that keep each class name.
+const launchGone = () => Object.assign(new Error("Project identity changed."), {
+  cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2ThreadLaunchError", cause: { name: "ThreadLaunchError", message: "Project identity changed." } } }],
+});
+const projectionNotFound = (threadId: string) => Object.assign(new Error("not found"), {
+  cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2GetThreadProjectionError", threadId, message: `Failed to load orchestration V2 thread ${threadId}`,
+    cause: { name: "OrchestratorProjectionError", message: "Failed to load", cause: { name: "ProjectionStoreThreadNotFoundError", message: "An error has occurred" } } } }],
+});
+
+/** A fake T3 that keeps launch receipts and lets a test delete a thread, as T3 does. */
+const fakeT3 = () => {
+  const receipts = new Map<string, string>();
+  const live = new Set<string>();
+  const deleted = new Set<string>();
+  const launches: { commandId: string; threadId: string }[] = [];
+  const client = {
+    call: async (tag: string, payload: any) => {
+      if (tag === "orchestration.getThreadProjection") {
+        if (!live.has(payload.threadId)) throw projectionNotFound(payload.threadId);
+        return { thread: { id: payload.threadId } };
+      }
+      launches.push({ commandId: payload.commandId, threadId: payload.threadId });
+      if (!receipts.has(payload.commandId)) { receipts.set(payload.commandId, payload.threadId); live.add(payload.threadId); return; }
+      // A replay: T3 reads the committed thread back, and a deleted one is not there.
+      if (deleted.has(payload.threadId)) throw launchGone();
+    },
+    dispatch: async () => {},
+  } as any;
+  return { client, live, deleted, launches, remove: (threadId: string) => { live.delete(threadId); deleted.add(threadId); } };
+};
+
+test("a main thread deleted after T3 accepted its launch and the local save failed is relaunched", async () => {
+  const t3 = fakeT3();
+  let current = bot({ projectId: "project-1", brief: "First task" });
+  let failMainSave = true;
+  const saveBot = async (_slug: string, patch: any) => {
+    if (patch.mainThreadId && failMainSave) { failMainSave = false; throw new Error("disk busy"); }
+    current = { ...current, ...patch };
+  };
+  // T3 accepts the launch; the local save that records it fails.
+  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 0), /disk busy/u);
+  const first = current.provisioningMain as { threadId: string; commandId: string };
+  assert.ok(first && !current.mainThreadId);
+  // Someone deletes that thread in T3 before the next tick; every replay now fails.
+  t3.remove(first.threadId);
+  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 5_000), /Project identity changed/u);
+  assert.equal((current.provisioningMain as any).commandId, first.commandId, "one answer is not enough: a launch still running looks the same");
+  assert.equal((current.provisioningMain as any).goneSince, 5_000);
+  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 5_000 + MAIN_GONE_AFTER_MS - 1));
+  assert.equal((current.provisioningMain as any).commandId, first.commandId);
+  // Still gone a minute later: the IDs are dropped, and the next tick launches a new main thread.
+  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 5_000 + MAIN_GONE_AFTER_MS));
+  assert.equal(current.provisioningMain, null);
+  await launchMain(t3.client, current, {}, undefined, saveBot, () => 5_000 + MAIN_GONE_AFTER_MS + 5_000);
+  assert.ok(current.mainThreadId && current.mainThreadId !== first.threadId);
+  assert.deepEqual([...t3.live], [current.mainThreadId], "exactly one live main thread");
+  assert.equal(current.brief, null, "the brief went to the new thread");
+});
+
+test("a failed launch whose thread T3 can read keeps its IDs however long it fails", async () => {
+  const t3 = fakeT3();
+  let current = bot({ projectId: "project-1" });
+  const saveBot = async (_slug: string, patch: any) => {
+    if (patch.mainThreadId) throw new Error("disk busy");
+    current = { ...current, ...patch };
+  };
+  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 0));
+  const first = current.provisioningMain as { commandId: string };
+  // A launch that committed but failed to read back: the thread is live, so a new launch would be a second main thread.
+  const failing = { ...t3.client, call: async (tag: string, payload: any) => tag === "orchestration.launchThread" ? Promise.reject(launchGone()) : t3.client.call(tag, payload) };
+  for (const now of [5_000, 5_000 + MAIN_GONE_AFTER_MS, 10 * MAIN_GONE_AFTER_MS]) {
+    await assert.rejects(launchMain(failing, current, {}, undefined, saveBot, () => now));
+    assert.deepEqual(current.provisioningMain, first);
+  }
+});
+
+test("a thread that shows up after T3 first missed it keeps its IDs", async () => {
+  let current = bot({ projectId: "project-1", provisioningMain: { projectId: "project-1", threadId: "T", commandId: "C" } });
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+  // The launch is still running in T3, so its thread is not there yet, and a reading error proves nothing.
+  const failing = (read: () => Promise<unknown>) => ({ call: async (tag: string) => tag === "orchestration.launchThread" ? Promise.reject(new Error("socket closed")) : read() }) as any;
+  await assert.rejects(launchMain(failing(() => Promise.reject(projectionNotFound("T"))), current, {}, undefined, saveBot, () => 0));
+  assert.equal((current.provisioningMain as any).goneSince, 0);
+  await assert.rejects(launchMain(failing(() => Promise.reject(new Error("socket closed"))), current, {}, undefined, saveBot, () => MAIN_GONE_AFTER_MS));
+  assert.equal((current.provisioningMain as any).commandId, "C", "an unreadable answer is not \"gone\"");
+  await assert.rejects(launchMain(failing(() => Promise.resolve({})), current, {}, undefined, saveBot, () => 2 * MAIN_GONE_AFTER_MS));
+  assert.deepEqual(current.provisioningMain, { projectId: "project-1", threadId: "T", commandId: "C" });
+});
+
+test("the grace minute starts when T3 says the thread is gone, and a name in a message is not that answer", async () => {
+  let current = bot({ projectId: "project-1", provisioningMain: { projectId: "project-1", threadId: "T", commandId: "C" } });
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+  let time = 0;
+  // The launch takes a while to fail; the clock is read after the projection answers, not when the launch started.
+  const client = (read: () => Promise<unknown>) => ({ call: async (tag: string) => {
+    if (tag === "orchestration.launchThread") { time += MAIN_GONE_AFTER_MS; throw launchGone(); }
+    return read();
+  } }) as any;
+  const mentioned = Object.assign(new Error("x"), { cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2GetThreadProjectionError", message: "ProjectionStoreThreadNotFoundError" } }] });
+  await assert.rejects(launchMain(client(() => Promise.reject(mentioned)), current, {}, undefined, saveBot, () => time));
+  assert.equal((current.provisioningMain as any).goneSince, undefined, "only an error class name counts");
+  await assert.rejects(launchMain(client(() => Promise.reject(projectionNotFound("T"))), current, {}, undefined, saveBot, () => time));
+  assert.equal((current.provisioningMain as any).goneSince, 2 * MAIN_GONE_AFTER_MS);
 });

@@ -98,6 +98,8 @@ export class T3Client {
 
   /** Unary RPC. */
   call(tag: string, payload: object = {}): Promise<RpcValue> {
+    // A closed socket drops what is sent without an error, so the answer would never come.
+    if (this.ws?.readyState !== WebSocket.OPEN) return Promise.reject(new Error("socket not open"));
     const id = String(this.nextId++);
     return new Promise<RpcValue>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
