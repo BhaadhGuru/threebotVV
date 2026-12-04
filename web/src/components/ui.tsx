@@ -150,6 +150,9 @@ export function HoldButton({ onMenu, onClick, ...props }: ButtonHTMLAttributes<H
 export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () => void; x: number; y: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const [submenu, setSubmenu] = useState<{ label: string; items: MenuItem[] } | null>(null);
+  const [flyout, setFlyout] = useState<{ items: MenuItem[]; x: number; y: number } | null>(null);
+  const hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(hover.current), []);
   const [placement, setPlacement] = useState({ left: x, top: y });
   const shown = submenu?.items ?? items;
   useLayoutEffect(() => {
@@ -165,7 +168,7 @@ export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () 
     return () => window.removeEventListener("resize", place);
   }, [x, y, shown]);
   useEffect(() => {
-    const close = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && onClose();
+    const close = (e: PointerEvent) => !(e.target instanceof Element && e.target.closest(".app-menu")) && onClose();
     const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("pointerdown", close);
     window.addEventListener("keydown", key);
@@ -174,7 +177,11 @@ export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () 
       window.removeEventListener("keydown", key);
     };
   }, [onClose]);
-  return (
+  const fly = (target: HTMLElement, items?: MenuItem[]) => {
+    const rect = target.getBoundingClientRect();
+    setFlyout(items ? { items, x: rect.right, y: rect.top - 5 } : null);
+  };
+  return <>
     <div ref={ref} role="menu" className="app-menu pop-in fixed z-[60] w-max min-w-[210px] rounded-xl border border-line bg-elevated p-1 shadow-[var(--shadow-pop)]" style={placement}>
       {submenu && <button role="menuitem" onClick={() => setSubmenu(null)} className="app-menu-item flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-muted hover:bg-hover"><span className="grid w-4 place-items-center opacity-80"><ChevronLeft size={14} /></span>{submenu.label}</button>}
       {shown.map((it, i) =>
@@ -185,7 +192,11 @@ export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () 
             key={i}
             role="menuitem"
             disabled={it.disabled}
-            onClick={() => {
+            // A short wait lets the pointer cross other items on its way to the open submenu.
+            onPointerEnter={(e) => { const target = e.currentTarget; if (e.pointerType === "mouse") hover.current = setTimeout(() => fly(target, it.items), 100); }}
+            onPointerLeave={() => clearTimeout(hover.current)}
+            onClick={(e) => {
+              if (it.items && "pointerType" in e.nativeEvent && e.nativeEvent.pointerType === "mouse") return fly(e.currentTarget, it.items);
               if (it.items) return setSubmenu({ label: it.label, items: it.items });
               onClose();
               it.onSelect?.();
@@ -200,7 +211,8 @@ export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () 
         ),
       )}
     </div>
-  );
+    {flyout && <Menu {...flyout} onClose={onClose} />}
+  </>;
 }
 
 export function Spinner({ size = 14 }: { size?: number }) {

@@ -138,10 +138,13 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
     const sections = availableSections(settings?.sections, bots, useApp.getState().rooms);
     const thread = mainThread(bot);
     const report = (operation: Promise<unknown>) => operation.catch((error: unknown) => toast(error instanceof Error ? error.message : "Couldn't update the Bot"));
-    const organizationItems: MenuItem[] = bot.primary ? [] : [
-      { label: bot.pinned ? "Unpin" : "Pin", icon: bot.pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => report(updateBot(bot.slug, { pinned: !bot.pinned })) },
+    const pinItem: MenuItem = { label: bot.pinned ? "Unpin" : "Pin", icon: bot.pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => report(updateBot(bot.slug, { pinned: !bot.pinned })) };
+    const moveItem: MenuItem = { label: "Move to", icon: <Folder size={14} />, items: [
+      ...sections
+        .map((s) => ({ label: s, icon: bot.section === s ? <Check size={14} /> : <FolderInput size={14} />, onSelect: () => report(updateBot(bot.slug, { section: s, pinned: false })) })),
+      ...(bot.section ? [{ label: "Unassigned", icon: <FolderInput size={14} />, onSelect: () => report(updateBot(bot.slug, { section: null })) }] : []),
       {
-        label: "Move to new section",
+        label: "New section…",
         icon: <FolderPlus size={14} />,
         onSelect: () => {
           const name = prompt("Section name")?.trim();
@@ -152,10 +155,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
           })());
         },
       },
-      ...sections
-        .map((s) => ({ label: `Move to ${s}`, icon: bot.section === s ? <Check size={14} /> : <FolderInput size={14} />, onSelect: () => report(updateBot(bot.slug, { section: s, pinned: false })) })),
-      ...(bot.section ? [{ label: "Move to Unassigned", icon: <FolderInput size={14} />, onSelect: () => report(updateBot(bot.slug, { section: null })) }] : []),
-    ];
+    ] };
     const mainBotItem: MenuItem = bot.primary
       ? { label: wide ? "Replace Primary Bot…" : "Replace with different Bot", icon: <ArrowLeftRight size={14} />, onSelect: () => openDialog({ kind: "main-bot", intent: { kind: "replace" } }) }
       : { label: "Replace with different Bot", icon: <Star size={14} />, onSelect: () => openDialog({ kind: "main-bot", intent: { kind: "replace" }, initialSlug: bot.slug }) };
@@ -185,29 +185,24 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
       : { label: wide ? "Hide" : "Hide from sidebar", danger: wide, icon: <EyeOff size={14} />, onSelect: () => bot.primary ? openDialog({ kind: "main-bot", intent: { kind: "hide", slug: bot.slug } }) : report(updateBot(bot.slug, { hidden: true, pinned: false })) };
     const deleteItem: MenuItem = { label: bot.adopted ? "Turn back into a plain project" : "Delete", icon: bot.adopted ? <FolderInput size={14} /> : <Trash2 size={14} />, danger: true, onSelect: () => bot.primary && Object.keys(bots).length > 1 ? openDialog({ kind: "main-bot", intent: { kind: "delete", slug: bot.slug } }) : openDialog({ kind: "delete-bot", slug: bot.slug }) };
     if (wide) {
-      const [pinItem, ...moveItems] = organizationItems;
       const pinned = isPinnedBot(bot);
       const items: MenuItem[] = [
         ...(!pinned ? lifecycleItems(thread) : []),
         unreadItem,
-        ...(pinItem ? [pinItem] : []),
-        ...(bot.primary ? [mainBotItem] : []),
-        ...(moveItems.length ? [{ label: "Move to", icon: <Folder size={14} />, items: moveItems }] : []),
+        ...(bot.primary ? [mainBotItem] : [pinItem, moveItem]),
         hideItem,
         { label: "More", icon: <Ellipsis size={14} />, items: [...(pinned ? lifecycleItems(thread) : []), ...(bot.primary ? [] : [mainBotItem, creatorItem]), renameItem, copyIdItem, deleteItem] },
       ];
       setMenu({ x: e.clientX, y: e.clientY, items });
       return;
     }
+    const [finishItem, ...archiveItems] = lifecycleItems(thread);
     const items: MenuItem[] = [
-      ...lifecycleItems(thread),
-      mainBotItem,
-      creatorItem,
-      ...organizationItems,
+      ...(finishItem ? [finishItem] : []),
       unreadItem,
+      ...(bot.primary ? [] : [pinItem, moveItem]),
       renameItem,
-      copyIdItem,
-      hideItem,
+      { label: "More", icon: <Ellipsis size={14} />, items: [...archiveItems, mainBotItem, creatorItem, copyIdItem, hideItem] },
       "divider",
       deleteItem,
     ];
@@ -378,10 +373,11 @@ function Dot({ status, className }: { status: BotStatus; className?: string }) {
 function BotRow({ bot, selected, onMenu, large }: { large: boolean; bot: Bot; selected: boolean; onMenu: (e: MenuPoint, b: Bot) => void }) {
   useApp((s) => s.threads[bot.mainThreadId ?? ""]);
   const st = botStatus(bot);
+  const marked = st === "working" || st === "waiting" || st === "unread";
   useApp((s) => s.previews[bot.mainThreadId ?? ""]);
   const p = preview(bot, st);
   return (
-    <div className="relative" data-status={st}>
+    <div className="roster-row relative" data-status={st}>
     <RosterButton
       aria-label={`Chat with ${bot.name}${st === "unread" ? ", unread" : st === "waiting" ? ", waiting for you" : ""}`}
       onClick={() => select(bot.slug)}
@@ -389,13 +385,13 @@ function BotRow({ bot, selected, onMenu, large }: { large: boolean; bot: Bot; se
       className={clsx("bot-row flex w-full items-center gap-3 rounded-[10px] px-2 py-[9px] text-left transition-colors", selected ? "bg-active" : "hover:bg-hover")}
     >
       <ActivityAvatar threadId={bot.mainThreadId} status={st} quietWaiting={large} shape={bot.shape} color={bot.color} material={bot.material} picture={bot.avatarImage} size={large ? 44 : 36} />
-      <span className="min-w-0 flex-1 pr-7">
+      <span className={clsx("min-w-0 flex-1", !marked && "pr-7")}>
         <span className="flex items-baseline gap-2"><span className="bot-row-name block min-w-0 flex-1 truncate text-[13.5px] leading-5 text-fg">{bot.name}</span><span className="bot-row-time hidden shrink-0 text-[12px] text-faint">{messageDate(p.at ?? undefined)}</span></span>
         <span className={clsx("bot-row-preview flex min-w-0 items-center gap-1.5 text-[12.5px] leading-[18px]", p.tone === "attention" ? "text-attention" : "text-muted")}>{p.icon && <PreviewIcon>{p.icon}</PreviewIcon>}<span className="min-w-0 truncate">{p.text}</span></span>
       </span>
-      {(st === "waiting" || st === "unread") && <span className={clsx("size-2 shrink-0 rounded-full", st === "waiting" ? "bg-attention" : "bg-accent")} />}
+      {st === "working" ? <span className="working-dots row-status" aria-hidden="true"><i /><i /><i /></span> : marked && <span className={clsx("row-status size-2 shrink-0 rounded-full", st === "waiting" ? "bg-attention" : "bg-accent")} />}
     </RosterButton>
-    <button aria-label={`Options for ${bot.name}`} title={`Options for ${bot.name}`} onClick={(event) => onMenu(event, bot)} className="absolute top-1/2 right-1 grid size-7 -translate-y-1/2 place-items-center rounded-full text-muted hover:bg-hover"><Ellipsis size={16} /></button>
+    <button aria-label={`Options for ${bot.name}`} title={`Options for ${bot.name}`} onClick={(event) => onMenu(event, bot)} className="row-options absolute top-1/2 right-1 grid size-7 -translate-y-1/2 place-items-center rounded-full text-muted hover:bg-hover"><Ellipsis size={16} /></button>
     </div>
   );
 }

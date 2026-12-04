@@ -947,12 +947,13 @@ test("New Bot saves chosen and new sections, and the sidebar menu toggles Bot Cr
   ]);
 
   await render(h(Sidebar));
-  await click(labeled("Options for Alpha"));
+  await click(labeled("Options for Alpha")); await click(button("More"));
   assert.equal(button("Make Bot Creator")?.disabled, true);
-  await click(labeled("Options for Beta"));
+  await act(async () => window.dispatchEvent(new Event("pointerdown")));
+  await click(labeled("Options for Beta")); await click(button("More"));
   await click(button("Make Bot Creator"));
   assert.deepEqual(Array.from(document.querySelectorAll(".pinned-bot .pinned-name"), (label) => label.textContent), ["AlphaMain Bot", "BetaBot Creator", "Gamma"]);
-  await click(labeled("Options for Beta"));
+  await click(labeled("Options for Beta")); await click(button("More"));
   await click(button("Remove Bot Creator"));
   assert.equal(host.querySelectorAll(".pinned-bot").length, 2);
   assert.deepEqual(requests.filter(({ url }) => url === "/api/bots/beta").map(({ body }) => JSON.parse(body)), [{ creator: true }, { creator: false }]);
