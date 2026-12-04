@@ -39,13 +39,13 @@ export const SubagentRow = memo(function SubagentRow({ bot, parentThreadId, item
   </div>;
 }, (previous, next) => previous.item === next.item && previous.parentThreadId === next.parentThreadId && sameTaskBot(previous.bot, next.bot));
 
-function ThreadRow({ bot, target, shape, color, avatarImage, title, status, current = false, description }: {
-  bot: Bot; target: ThreadTarget | null; shape: string; color: string; avatarImage?: string | null; title: string; status: string; current?: boolean; description?: string;
+function ThreadRow({ bot, target, shape, color, avatarImage, avatarPetdex, title, status, current = false, description }: {
+  bot: Bot; target: ThreadTarget | null; shape: string; color: string; avatarImage?: string | null; avatarPetdex?: string | null; title: string; status: string; current?: boolean; description?: string;
 }) {
   const working = ["pending", "preparing", "starting", "running", "queued"].includes(status);
   const machine = useApp((s) => target?.kind === "remote" ? s.machines?.find((candidate) => candidate.environmentId === target.environmentId) : undefined);
   const content = <>
-    <ActivityAvatar threadId={target?.kind === "local" ? target.threadId : null} status={status} shape={shape} color={color} picture={avatarImage} size={24} />
+    <ActivityAvatar threadId={target?.kind === "local" ? target.threadId : null} status={status} shape={shape} color={color} picture={avatarImage} petdex={avatarPetdex} size={24} />
     <span className="min-w-0 flex-1">
       <span className="block truncate text-[14px] leading-5" title={title}>{title}</span>
       {description && <span className="block truncate text-[12px] leading-4 text-muted" title={description}>{description}</span>}

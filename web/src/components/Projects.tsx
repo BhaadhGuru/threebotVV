@@ -361,7 +361,7 @@ function RunningNow({ items }: { items: BoardItem[] }) {
           const extra = helpers(thread.id);
           return (
             <li key={thread.id} className="projects-row">
-              {owner ? <ActivityAvatar threadId={thread.id} status={state === "waiting" ? "waiting" : "running"} shape={owner.shape} color={owner.color} picture={owner.avatarImage} size={20} /> : <span className={clsx("projects-dot", state === "waiting" ? "projects-dot-wait" : "projects-dot-ok", "projects-live-dot")} aria-hidden="true" />}
+              {owner ? <ActivityAvatar threadId={thread.id} status={state === "waiting" ? "waiting" : "running"} shape={owner.shape} color={owner.color} picture={owner.avatarImage} petdex={owner.avatarPetdex} size={20} /> : <span className={clsx("projects-dot", state === "waiting" ? "projects-dot-wait" : "projects-dot-ok", "projects-live-dot")} aria-hidden="true" />}
               <button className="flex min-w-0 flex-1 flex-col text-left" disabled={!owner} onClick={() => owner && selectThread(owner, thread.id)}>
                 <span className="min-w-0 truncate text-[13.5px]">{thread.title || "Untitled thread"}</span>
                 <span className="truncate text-[12px] text-muted">{[owner?.name ?? projects[thread.projectId]?.title, extra ? `${extra} helper${extra === 1 ? "" : "s"}` : null, thread.latestRunStartedAt ? `started ${timeAgo(thread.latestRunStartedAt, now)}` : null].filter(Boolean).join(" · ")}</span>
@@ -480,7 +480,7 @@ function EmptyBoard({ onAdd }: { onAdd: (kind: Kind) => void }) {
   const main = Object.values(bots).find((bot) => bot.primary && !bot.hidden) ?? Object.values(bots).find((bot) => !bot.hidden);
   return (
     <div className="mx-auto flex max-w-[460px] flex-col items-center px-6 pt-16 pb-10 text-center">
-      {main ? <Avatar shape={main.shape} color={main.color} material={main.material} picture={main.avatarImage} size={64} state="happy" /> : <FolderKanban size={40} className="text-muted" />}
+      {main ? <Avatar shape={main.shape} color={main.color} material={main.material} picture={main.avatarImage} petdex={main.avatarPetdex} size={64} state="happy" /> : <FolderKanban size={40} className="text-muted" />}
       <h2 className="mt-5 text-[20px] font-semibold tracking-tight">One place for everything you're on</h2>
       <p className="mt-2 text-[14px] text-muted">Projects, to-dos, your machines and what runs on each, repos and links. You and your Bots keep it up to date together, and every change shows up here as it happens.</p>
       {main && <Pill className="mt-6 h-10 px-5 text-[14px]" onClick={() => askBot(main, SETUP_REQUEST)}><Sparkles size={15} />Ask {main.name} to set it up</Pill>}
@@ -540,7 +540,7 @@ function ItemPanel({ item, itemsById, narrow }: { item: BoardItem; itemsById: Re
     try { await navigator.clipboard.writeText(itemUrl(item.id)); toast("Link copied"); } catch { toast(itemUrl(item.id)); }
   };
   const visibleBots = Object.values(bots).filter((bot) => !bot.hidden).sort((a, b) => Number(b.primary) - Number(a.primary) || a.name.localeCompare(b.name));
-  const askMenu = (x: number, y: number) => setMenu({ x, y, items: visibleBots.map((bot) => ({ label: bot.name, icon: <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} size={16} />, onSelect: () => askBot(bot, askAboutText(item)) })) });
+  const askMenu = (x: number, y: number) => setMenu({ x, y, items: visibleBots.map((bot) => ({ label: bot.name, icon: <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={16} />, onSelect: () => askBot(bot, askAboutText(item)) })) });
   const moreMenu = (x: number, y: number) => setMenu({ x, y, items: [
     { label: item.pinned ? "Unpin" : "Pin to top", icon: item.pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => void save({ id: item.id, pinned: !item.pinned }) },
     { label: "Copy link", icon: <Copy size={14} />, onSelect: () => void copy() },
@@ -794,7 +794,7 @@ function LinkRow({ link, itemsById, onRemove }: { link: BoardLink; itemsById: Re
     const owner = thread ? Object.values(bots).find((bot) => bot.projectId === thread.projectId) : undefined;
     const bot = Object.values(bots).find((b) => b.mainThreadId === link.threadId);
     const state = threadState(thread);
-    icon = bot || owner ? <ActivityAvatar threadId={thread?.id} status={state} shape={(bot ?? owner)!.shape} color={(bot ?? owner)!.color} picture={(bot ?? owner)!.avatarImage} size={18} /> : <MessageSquare size={14} className="text-muted" />;
+    icon = bot || owner ? <ActivityAvatar threadId={thread?.id} status={state} shape={(bot ?? owner)!.shape} color={(bot ?? owner)!.color} picture={(bot ?? owner)!.avatarImage} petdex={(bot ?? owner)!.avatarPetdex} size={18} /> : <MessageSquare size={14} className="text-muted" />;
     label ||= bot ? `${bot.name}'s chat` : thread?.title || "T3 thread";
     detail = link.environmentId ? "On another machine" : state === "running" ? "Working now" : state === "waiting" ? "Needs you" : thread ? (projects[thread.projectId]?.title ?? "") : "Thread";
     if (bot) action = () => select(bot.slug);
@@ -802,7 +802,7 @@ function LinkRow({ link, itemsById, onRemove }: { link: BoardLink; itemsById: Re
     else if (link.environmentId) href = `/api/thread-link?environmentId=${encodeURIComponent(link.environmentId)}&threadId=${encodeURIComponent(link.threadId)}`;
   } else if (link.type === "bot") {
     const bot = bots[link.slug];
-    icon = bot ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} size={18} /> : <BotIcon size={14} className="text-muted" />;
+    icon = bot ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={18} /> : <BotIcon size={14} className="text-muted" />;
     label ||= bot?.name ?? link.slug;
     detail = "Bot";
     if (bot) action = () => select(bot.slug);
@@ -824,7 +824,7 @@ function LinkRow({ link, itemsById, onRemove }: { link: BoardLink; itemsById: Re
     const bot = link.environmentId ? undefined : Object.values(bots).find((b) => b.projectId === link.projectId);
     label ||= bot?.name ?? projects[link.projectId]?.title ?? "T3 project";
     detail = link.environmentId ? "T3 project on another machine" : bot ? "Bot" : "T3 project";
-    icon = bot ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} size={18} /> : <FolderGit2 size={14} className="text-muted" />;
+    icon = bot ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={18} /> : <FolderGit2 size={14} className="text-muted" />;
     if (bot) action = () => select(bot.slug);
   }
   const content = <><span className="grid size-5 shrink-0 place-items-center">{icon}</span><span className="min-w-0 flex-1 truncate text-[13.5px]">{label}</span>{detail && <span className="max-w-[45%] shrink-0 truncate text-[12px] text-muted">{detail}</span>}</>;

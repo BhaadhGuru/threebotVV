@@ -11,6 +11,7 @@ export type Bot = {
   color: string;
   material?: AvatarMaterialName;
   avatarImage?: string | null;
+  avatarPetdex?: string | null;
   /** The Bot's own object look, for `shape: "object:<its id>"`. Unvalidated until read through objectAvatars. */
   avatarDefinition?: unknown;
   section: string | null;

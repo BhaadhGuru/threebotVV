@@ -41,7 +41,7 @@ function WorkItem({ row, now }: { row: WorkRow; now: number }) {
         selectThread(bot, id);
       }
     }}>
-      <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} size={32} />
+      <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={32} />
       <span className="min-w-0 flex-1">
         <span className="block break-words text-[14px] leading-5">{title}</span>
         <span className="block truncate text-[12.5px] leading-[18px] text-muted">{bot.name}</span>

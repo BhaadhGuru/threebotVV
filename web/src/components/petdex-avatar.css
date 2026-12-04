@@ -1,0 +1,5 @@
+.petdex-avatar { position: relative; display: block; overflow: hidden; }
+.petdex-sprites { position: absolute; inset: 0; display: block; background-repeat: no-repeat; animation: petdex-frames 900ms steps(8, jump-none) infinite; }
+.petdex-still { animation: none; }
+@keyframes petdex-frames { from { background-position-x: 0%; } to { background-position-x: 100%; } }
+@media (prefers-reduced-motion: reduce) { .petdex-sprites { animation: none; } }

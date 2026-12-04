@@ -94,6 +94,7 @@ import { withTimeout } from "./timeout.mts";
 import { createUsagePass, usageBotRoster } from "./usage-pass.mts";
 import { accountsFromBuckets, usageDays } from "./bot-usage.mts";
 import { AVATAR_BODY_LIMIT, avatarImagePatch, decodeAvatarImage, storeAvatarImage, readAvatarImage } from "./avatar-images.mts";
+import { avatarPetdexPatch, decodePetdexSheet } from "./avatar-petdex.mts";
 import { APP_BADGE_URL, appBadgePng, botBadgePng, botFace, roomIdentity } from "./bot-icons.mts";
 import { desktopPatch } from "./desktop.mts";
 import { createEventStream } from "./routes/events.mts";
@@ -117,7 +118,7 @@ import { addLocalProfile, createProfileT3Guard, editProfile, isLocalProfileReque
 
 /** A new Bot as the app posts it. objectAvatarPatch and decodeAvatarImage check the avatar fields. */
 type NewBot = {
-  name?: string; label?: string; shape?: string; color?: string; material?: unknown; avatarDefinition?: unknown; avatarImage?: unknown;
+  name?: string; label?: string; shape?: string; color?: string; material?: unknown; avatarDefinition?: unknown; avatarImage?: unknown; avatarPetdex?: unknown;
   section?: string | null; pinned?: unknown; primary?: unknown; model?: unknown; instructions?: string; [key: string]: unknown;
 };
 type McpServer = { type: string; url: string | undefined; headers: Record<string, string> };
@@ -797,7 +798,8 @@ const colorPatch = <T extends { color?: unknown }>(patch: T): T => patch && patc
 const saveBot = async (slug: string, patch: BotPatch) => {
   const bot = await getBot(slug);
   if (!bot) throw Object.assign(new Error("Bot not found"), { status: 404 });
-  const saved = await mainBots.save(slug, await avatarImagePatch(bot, objectAvatarPatch(colorPatch(patch))));
+  const normalized = objectAvatarPatch(colorPatch(patch));
+  const saved = await mainBots.save(slug, await avatarPetdexPatch(bot, await avatarImagePatch(bot, normalized)));
   events.emit("bots", { action: "updated", slug });
   return saved;
 };
@@ -1117,6 +1119,8 @@ async function createBotUnlocked(input: NewBot, seed?: (bot: Bot) => Promise<voi
   // Its AGENTS.md is written from the settings: an unreadable settings.json fails here, before the Bot exists.
   await getSettings();
   const picture = input.avatarImage == null ? null : await decodeAvatarImage(input.avatarImage);
+  const petdex = input.avatarPetdex == null ? null : await decodePetdexSheet(input.avatarPetdex);
+  if (petdex && !picture) throw Object.assign(new Error("A Petdex pet needs its still picture"), { status: 400 });
   const slug = await freeSlug(input.name ?? "bot");
   const dir = botDir(slug);
   if (seed) { await fs.mkdir(dir); importingSlugs.add(slug); } // Reserve the destination before exposing metadata.
@@ -1136,6 +1140,7 @@ async function createBotUnlocked(input: NewBot, seed?: (bot: Bot) => Promise<voi
       color: input.color ?? "teal",
       ...(input.material !== undefined ? { material: input.material } : {}),
       ...(input.avatarDefinition ? { avatarDefinition: input.avatarDefinition } : {}),
+      ...(petdex ? { avatarPetdex: await storeAvatarImage({ workspaceRoot: dir, slug }, petdex) } : {}),
       ...(picture ? { avatarImage: await storeAvatarImage({ workspaceRoot: dir, slug }, picture) } : {}),
       section: input.section ?? null,
       pinned: Boolean(input.pinned),
@@ -1228,6 +1233,8 @@ async function adoptProject(input: AdoptRequest) {
   if (requestedEnv && requestedEnv !== "local" && requestedEnv !== localId) {
     input = objectAvatarPatch(colorPatch(input));
     const picture = input.avatarImage == null ? null : await decodeAvatarImage(input.avatarImage);
+    const petdex = input.avatarPetdex == null ? null : await decodePetdexSheet(input.avatarPetdex);
+    if (petdex && !picture) throw Object.assign(new Error("A Petdex pet needs its still picture"), { status: 400 });
     const [{ machines: list }, bots, settings] = await Promise.all([machines.list({ maxAge: 5_000 }), listBots(), settingsOrDefaults()]);
     const runtimeMode = settings.autoReview === false ? "full-access" : "auto";
     return adoptRemoteProject({
@@ -1253,6 +1260,7 @@ async function adoptProject(input: AdoptRequest) {
           color: input.color ?? "teal",
           ...(input.material !== undefined ? { material: input.material } : {}),
           ...(input.avatarDefinition ? { avatarDefinition: input.avatarDefinition } : {}),
+          ...(petdex ? { avatarPetdex: await storeAvatarImage({ workspaceRoot: dir, slug }, petdex) } : {}),
           ...(picture ? { avatarImage: await storeAvatarImage({ workspaceRoot: dir, slug }, picture) } : {}),
           section: input.section ?? null,
           pinned: Boolean(input.pinned),
@@ -1283,6 +1291,8 @@ async function adoptProject(input: AdoptRequest) {
   }
   input = objectAvatarPatch(colorPatch(input));
   const picture = input.avatarImage == null ? null : await decodeAvatarImage(input.avatarImage);
+  const petdex = input.avatarPetdex == null ? null : await decodePetdexSheet(input.avatarPetdex);
+  if (petdex && !picture) throw Object.assign(new Error("A Petdex pet needs its still picture"), { status: 400 });
   const name = typeof input.name === "string" && input.name.trim() ? input.name.trim() : (project.title ?? path.basename(dir));
   const slug = await freeSlug(name);
   const git = await gitRepo(dir);
@@ -1306,6 +1316,7 @@ async function adoptProject(input: AdoptRequest) {
       color: input.color ?? "teal",
       ...(input.material !== undefined ? { material: input.material } : {}),
       ...(input.avatarDefinition ? { avatarDefinition: input.avatarDefinition } : {}),
+      ...(petdex ? { avatarPetdex: await storeAvatarImage({ workspaceRoot: dir, slug }, petdex) } : {}),
       ...(picture ? { avatarImage: await storeAvatarImage({ workspaceRoot: dir, slug }, picture) } : {}),
       section: input.section ?? null,
       pinned: Boolean(input.pinned),
@@ -1471,6 +1482,7 @@ const roomRoutes = createRoomRoutes({
     color: bot.color,
     shape: bot.shape,
     avatarImage: (bot.avatarImage as string | null | undefined) ?? null,
+    avatarPetdex: (bot.avatarPetdex as string | null | undefined) ?? null,
     projectId: bot.projectId,
     mainThreadId: bot.mainThreadId,
     model: bot.model,

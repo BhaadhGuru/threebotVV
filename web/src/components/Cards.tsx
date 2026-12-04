@@ -54,7 +54,7 @@ export function EventLine({ entry }: { entry: Extract<Entry, { kind: "event" }> 
   return (
     <div className="fade-up flex items-center justify-center gap-1.5 py-2 text-[13px] text-muted">
       <span>{entry.text}</span>
-      {entry.bot ? <Avatar shape={entry.bot.shape} color={entry.bot.color} picture={entry.bot.avatarImage} size={14} /> : entry.icon && entry.icon !== "send" && <span className="opacity-80">{EVENT_ICON[entry.icon]}</span>}
+      {entry.bot ? <Avatar shape={entry.bot.shape} color={entry.bot.color} picture={entry.bot.avatarImage} petdex={entry.bot.avatarPetdex} size={14} /> : entry.icon && entry.icon !== "send" && <span className="opacity-80">{EVENT_ICON[entry.icon]}</span>}
       {entry.strong && <span className="text-fg">{entry.strong}</span>}
     </div>
   );
@@ -76,7 +76,7 @@ export function RoutineReportLine({ entry, bot }: { entry: Extract<Entry, { kind
   return (
     <div role="group" aria-label={`${bot.name}, routine ${entry.title}: ${state}`} className="fade-up flex flex-wrap items-center justify-start gap-x-2 gap-y-1 py-2 text-left text-[13px] text-muted sm:justify-center sm:text-center">
       <Clock size={13} className="shrink-0 opacity-80" aria-hidden="true" />
-      <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} size={14} />
+      <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={14} />
       <span className="sr-only">{bot.name}</span>
       <span className="break-words text-fg">{entry.title}</span>
       <span className={clsx("shrink-0", entry.state === "failed" ? "text-danger" : entry.state === "waiting" ? "text-attention" : entry.state === "running" || entry.state === "passed" ? "text-muted" : "text-fg")}>{state}</span>
@@ -91,7 +91,7 @@ export function AutomatedCard({ entry }: { entry: Extract<Entry, { kind: "automa
   const { message, fromBot } = entry;
   return <div className="automated-card fade-up">
     <div className="automated-head">
-      {fromBot ? <Avatar shape={fromBot.shape} color={fromBot.color} picture={fromBot.avatarImage} size={20} /> : <Clock size={15} aria-hidden="true" />}
+      {fromBot ? <Avatar shape={fromBot.shape} color={fromBot.color} picture={fromBot.avatarImage} petdex={fromBot.avatarPetdex} size={20} /> : <Clock size={15} aria-hidden="true" />}
       <span className="automated-title">{message.summary}</span>
       <span className="automated-from">From {message.from}</span>
     </div>

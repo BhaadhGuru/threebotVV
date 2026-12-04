@@ -9,6 +9,7 @@ export type MemberView = {
   color: string;
   shape: string;
   avatarImage: string | null;
+  avatarPetdex?: string | null;
   threadId: string | null;
   status: "pending" | "ready" | "unavailable";
   model: unknown;

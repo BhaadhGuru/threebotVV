@@ -924,6 +924,8 @@ test('Settings › Usage routes count Bot turns into a 0600 ledger of numbers, a
   } finally { await fixture.close(); }
 });
 
+const pngData = async (width: number, height: number) => `data:image/png;base64,${(await createRequire(new URL('../server/package.json', import.meta.url))('sharp')({ create: { width, height, channels: 4, background: '#33aa77' } }).png().toBuffer()).toString('base64')}`;
+
 test('a T3 project in a git repo becomes a Bot in place, keeps git status clean, and turns back without losing anything', { timeout: 60000 }, async () => {
   const fixture = await createFixture({ scenario: 'adopt' });
   try {
@@ -1027,9 +1029,18 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     assert.equal(projectsAfter.find((p: Json) => p.id === 'project-app').title, 'Sample App', 'the T3 project stays');
     assert.ok(!(await readFile(path.join(fixture.root, 'codex', 'config.toml'), 'utf8').catch(() => '')).includes(repo), 'Codex trust adoption added is taken back');
 
-    // Again, with a new main conversation instead of an existing thread.
-    const fresh = await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', threadId: null, name: 'App Keeper', shape: 'sphere', color: 'teal' });
+    // Again, with a new main conversation instead of an existing thread, and a Petdex avatar: a bad sheet refuses the adoption, a good one is stored in the project's own Bot folder.
+    const still = await pngData(256, 256);
+    for (const body of [{ avatarImage: still, avatarPetdex: await pngData(768, 96) }, { avatarPetdex: await pngData(768, 672) }]) {
+      assert.equal((await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', threadId: null, name: 'App Keeper', ...body })).status, 400);
+      assert.equal(status(), '', 'a refused pet leaves nothing behind');
+    }
+    const fresh = await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', threadId: null, name: 'App Keeper', shape: 'sphere', color: 'teal', avatarImage: still, avatarPetdex: await pngData(768, 672) });
     assert.equal(fresh.status, 200, JSON.stringify(fresh.body));
+    for (const key of ['avatarImage', 'avatarPetdex']) assert.match(fresh.body[key], new RegExp(`^/api/bots/${fresh.body.slug}/avatar/[a-f0-9]{64}\\.png$`));
+    const petSheet = await fetch(fixture.url + fresh.body.avatarPetdex);
+    assert.equal(petSheet.status, 200); assert.equal(petSheet.headers.get('content-type'), 'image/png');
+    assert.equal((await fixture.request('/api/bots')).body.bots.find((b: Json) => b.slug === fresh.body.slug).avatarPetdex, fresh.body.avatarPetdex, 'and it is still there after a reload');
     assert.ok(fresh.body.mainThreadId && !['thread-app-1', 'thread-app-2'].includes(fresh.body.mainThreadId), 'a new main thread');
     assert.equal(status(), '');
     assert.equal((await fixture.request(`/api/bots/${fresh.body.slug}/release`, 'POST', {})).status, 200);
@@ -1351,5 +1362,35 @@ test('mcp: an older T3 without MCP settings shows nothing to manage', { timeout:
     assert.deepEqual((await fixture.request('/api/mcp')).body, { supported: false, servers: {}, projects: {} });
     assert.equal((await fixture.request('/api/mcp/servers/docs', 'PUT', { url: 'https://docs.example.invalid' })).status, 409);
     assert.deepEqual((await fixture.request('/api/mcp/projects/project-alpha/effective')).body, { servers: null });
+  } finally { await fixture.close(); }
+});
+
+test('a Petdex avatar survives saving and reloading, and clearing removes it and its still', { timeout: 30000 }, async () => {
+  const fixture = await createFixture();
+  try {
+    const sharp = createRequire(new URL('../server/package.json', import.meta.url))('sharp');
+    const bot = (await fixture.request('/api/bots')).body.bots[0].slug;
+    const saved = (await fixture.request(`/api/bots/${bot}`, 'PUT', { avatarImage: await pngData(256, 256), avatarPetdex: await pngData(768, 672) })).body;
+    for (const key of ['avatarImage', 'avatarPetdex']) assert.match(saved[key], new RegExp(`^/api/bots/${bot}/avatar/[a-f0-9]{64}\\.png$`));
+    const reloaded = (await fixture.request('/api/bots')).body.bots.find((b: Json) => b.slug === bot);
+    assert.deepEqual([reloaded.avatarImage, reloaded.avatarPetdex], [saved.avatarImage, saved.avatarPetdex]);
+    const sheet = await fetch(fixture.url + saved.avatarPetdex);
+    assert.equal(sheet.status, 200); assert.equal(sheet.headers.get('content-type'), 'image/png');
+    assert.equal((await sharp(Buffer.from(await sheet.arrayBuffer())).metadata()).width, 768);
+    assert.equal((await fixture.request(`/api/bots/${bot}`, 'PUT', { avatarPetdex: await pngData(768, 672) })).status, 400, 'a new sheet comes with its still');
+    assert.equal((await fixture.request(`/api/bots/${bot}`, 'PUT', { avatarImage: await pngData(256, 256), avatarPetdex: 'boba' })).status, 400, 'a catalog slug is not a saved pet');
+    assert.equal((await fixture.request(`/api/bots/${bot}`, 'PUT', { avatarImage: await pngData(256, 256), avatarPetdex: await pngData(768, 96) })).status, 400, 'nor is a sheet of another layout');
+    // A new Bot can start with a pet; a bad sheet refuses the whole Bot.
+    const before = (await fixture.request('/api/bots')).body.bots.length;
+    assert.equal((await fixture.request('/api/bots', 'POST', { name: 'Pet Bot', shape: 'sphere', color: 'teal', avatarPetdex: await pngData(768, 96) })).status, 400);
+    assert.equal((await fixture.request('/api/bots')).body.bots.length, before, 'nothing was created');
+    assert.equal((await fixture.request('/api/bots', 'POST', { name: 'Pet Bot', shape: 'sphere', color: 'teal', avatarPetdex: await pngData(768, 672) })).status, 400, 'a pet needs its still');
+    const created = (await fixture.request('/api/bots', 'POST', { name: 'Pet Bot', shape: 'sphere', color: 'teal', avatarImage: await pngData(256, 256), avatarPetdex: await pngData(768, 672) })).body;
+    assert.match(created.avatarPetdex, /^\/api\/bots\/pet-bot\/avatar\/[a-f0-9]{64}\.png$/);
+    const replaced = (await fixture.request(`/api/bots/${bot}`, 'PUT', { avatarImage: await pngData(128, 128) })).body;
+    assert.equal(replaced.avatarPetdex ?? null, null, 'a new still alone drops the old pet');
+    await fixture.request(`/api/bots/${bot}`, 'PUT', { avatarImage: null, avatarPetdex: null });
+    const cleared = (await fixture.request('/api/bots')).body.bots.find((b: Json) => b.slug === bot);
+    assert.deepEqual([cleared.avatarImage, cleared.avatarPetdex], [null, null]);
   } finally { await fixture.close(); }
 });

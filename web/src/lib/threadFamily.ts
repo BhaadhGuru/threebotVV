@@ -11,7 +11,7 @@ export function isProjectEnrichment(item: { resolvedRepositoryIdentityRoots?: un
 }
 
 export function sameTaskBot(a: Bot, b: Bot) {
-  return a.slug === b.slug && a.mainThreadId === b.mainThreadId && a.name === b.name && a.shape === b.shape && a.color === b.color && a.material === b.material && a.avatarImage === b.avatarImage;
+  return a.slug === b.slug && a.mainThreadId === b.mainThreadId && a.name === b.name && a.shape === b.shape && a.color === b.color && a.material === b.material && a.avatarImage === b.avatarImage && a.avatarPetdex === b.avatarPetdex;
 }
 
 /** A run's ordinal, from the projection's runs or the T3 run id ("…:ordinal:N"). */
@@ -136,7 +136,7 @@ export function variantShape(parent: string, id: string) {
   return shapes[hash % shapes.length];
 }
 
-export function threadIdentity(bot: Bot, threadId: string, threads: Record<string, ThreadShell>): Pick<Bot, "name" | "shape" | "color" | "avatarImage" | "material"> {
+export function threadIdentity(bot: Bot, threadId: string, threads: Record<string, ThreadShell>): Pick<Bot, "name" | "shape" | "color" | "avatarImage" | "avatarPetdex" | "material"> {
   const ancestors: string[] = [];
   const seen = new Set<string>();
   let current: string | null = threadId;
@@ -147,7 +147,7 @@ export function threadIdentity(bot: Bot, threadId: string, threads: Record<strin
   }
   let shape = bot.shape;
   for (const id of ancestors) shape = variantShape(shape, id);
-  return { name: threadId === bot.mainThreadId ? bot.name : threads[threadId]?.title || "Subagent", shape, color: bot.color, material: bot.material, ...(threadId === bot.mainThreadId && bot.avatarImage ? { avatarImage: bot.avatarImage } : {}) };
+  return { name: threadId === bot.mainThreadId ? bot.name : threads[threadId]?.title || "Subagent", shape, color: bot.color, material: bot.material, ...(threadId === bot.mainThreadId && bot.avatarImage ? { avatarImage: bot.avatarImage } : {}), ...(threadId === bot.mainThreadId && bot.avatarPetdex ? { avatarPetdex: bot.avatarPetdex } : {}) };
 }
 
 export function localAncestors(threadId: string, threads: Record<string, ThreadShell>) {

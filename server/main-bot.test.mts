@@ -244,3 +244,13 @@ test('hiding, archiving or deleting the Bot Creator clears its role', async (t) 
   assert.equal(historical.creator, false);
   assert.equal((await registry.save('beta', { name: 'New Beta' }, { create: true })).creator, false);
 });
+
+test('a new still without a new sheet drops the pet, decided against the stored Bot', async (t) => {
+  const pet = '/api/bots/alpha/avatar/' + 'b'.repeat(64) + '.png';
+  const { registry } = await fixture(t, { alpha: { avatarImage: 'x', avatarPetdex: pet } });
+  assert.equal((await registry.save('alpha', { avatarImage: 'x' })).avatarPetdex, pet, 'the same still keeps it');
+  assert.equal((await registry.save('alpha', { color: 'blue' })).avatarPetdex, pet);
+  // A slow photo-only save read the Bot before this pet existed; it lands after the pet was saved.
+  assert.equal((await registry.save('alpha', { avatarImage: 'y' })).avatarPetdex ?? null, null);
+  assert.equal((await registry.save('alpha', { avatarImage: 'z', avatarPetdex: pet })).avatarPetdex, pet, 'a new sheet saved with its still stays');
+});
