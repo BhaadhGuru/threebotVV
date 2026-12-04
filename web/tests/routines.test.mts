@@ -26,6 +26,7 @@ const click=async(el)=>{assert.ok(el);await act(async()=>el.click());};
 // What the app does: the open routine follows the store, so a move changes its own view.
 const LiveRoutine=({bot:b,task:t})=>{const tasks=useApp(s=>s.tasks);return h(RoutineDetail,{bot:b,task:tasks.find(x=>x.id===t.id)??t,onBack(){},onEdit(){}});};
 const button=text=>[...document.querySelectorAll('button')].find(el=>el.textContent.trim()===text);
+const modelRow=(name: string)=>[...document.querySelectorAll<HTMLElement>('[role="radio"]')].find(el=>el.textContent?.includes(name));
 const render=async(el)=>act(async()=>root.render(el));
 
 test('edit keeps identity, paused state, runtime, model and workspace; history is never sent as an input',()=>{
@@ -232,28 +233,98 @@ test('the chat routine shows its chat model and the sheet explains what picking 
  assert.match(dialog.textContent,/A model of its own means a conversation of its own\. Lab’s chat keeps its model\./);
  assert.equal(calls.some(c=>c.tag==='orchestration.launchThread'),false,'opening the sheet moves nothing');
 });
-test('picking a model for a chat routine asks before moving it to its own conversation',async()=>{
+test('picking a model for a chat routine asks inside the sheet before moving it',async()=>{
  const chatModel={instanceId:'pi',model:'chat-model',options:[]};
  useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel}},providers:[{instanceId:'pi',driver:'pi',displayName:'Pi',enabled:true,status:'ready',models:[{slug:'chat-model',name:'Chat model'},{slug:'cheap',name:'Cheap'}]}]});
  const task={...original,threadId:'thread',threadMode:'continue',modelSelection:chatModel};
  transport=async(tag,payload)=>tag==='orchestration.launchThread'?{threadId:'routine-thread'}:{task:{...task,...payload}};
  await render(h(RoutineDetail,{bot,task,onBack(){},onEdit(){}}));
  await click(button('Use its own model…'));
- const cheap=[...document.querySelectorAll('[role="radio"]')].find(el=>el.textContent?.includes('Cheap'));
- assert.ok(cheap);
- await act(async()=>(cheap as HTMLElement).click());
- assert.match(host.textContent,/Move it to its own conversation on Cheap\?/,'the confirmation names the model as the picker does');
+ await act(async()=>modelRow('Cheap').click());
+ const dialog=document.querySelector('[role="dialog"]');
+ assert.ok(dialog,'the sheet stays open to ask');
+ assert.match(dialog.textContent,/Move this routine to its own conversation\?/,'the confirmation is where the pick was made');
+ assert.match(dialog.textContent,/Future runs answer in the routine’s own conversation\. Lab’s chat gets a one-line summary and keeps its model\./);
+ assert.match(dialog.textContent,/Cheap/,'the step names the model as the picker does');
+ assert.match(host.textContent,/Runs with the model of Lab’s chat/,'the current model is still the one shown until the move works');
  assert.equal(calls.some(c=>c.tag==='orchestration.launchThread'),false,'the move waits for the confirmation');
- await click(button('Move it'));
+ await click(button('Move routine'));
  const launch=calls.find(c=>c.tag==='orchestration.launchThread');
  assert.deepEqual(launch.payload.modelSelection,{instanceId:'pi',model:'cheap',options:[]});
  assert.ok(launch.payload.threadId.startsWith('threebot-routine:'),'the conversation is marked as the routine\u2019s own');
  const saved=calls.find(c=>c.tag==='scheduledTasks.upsert');
  assert.equal(saved.payload.threadId,'routine-thread');
+ assert.equal(document.querySelector('[role="dialog"]'),null,'the sheet closes when the move worked');
  assert.equal(useApp.getState().tasks.find(t=>t.id===task.id).threadId,'routine-thread');
 });
-test('a routine with its own conversation changes that model and can move back to the chat',async()=>{
- const chatModel={instanceId:'pi',model:'chat-model',options:[]};const own={instanceId:'pi',model:'cheap',options:[]};
+test('a failed move keeps the sheet open with the pick and the error beside it',async()=>{
+ const chatModel={instanceId:'pi',model:'chat-model',options:[]};
+ useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel}},providers:[{instanceId:'pi',driver:'pi',displayName:'Pi',enabled:true,status:'ready',models:[{slug:'chat-model',name:'Chat model'},{slug:'cheap',name:'Cheap'}]}]});
+ const task={...original,threadId:'thread',threadMode:'continue',modelSelection:chatModel};
+ let attempts=0;
+ transport=async(tag,payload)=>{if(tag==='orchestration.launchThread')return{threadId:'routine-thread'};if(tag==='scheduledTasks.upsert'){attempts++;if(attempts===1)throw new Error('T3 is busy');return{task:{...task,...payload}};}return{};};
+ await render(h(RoutineDetail,{bot,task,onBack(){},onEdit(){}}));
+ await click(button('Use its own model…'));
+ await act(async()=>modelRow('Cheap').click());
+ await click(button('Move routine'));
+ const dialog=document.querySelector('[role="dialog"]');
+ assert.ok(dialog,'a failed move does not close the sheet');
+ const alert=dialog.querySelector('[role="alert"]');
+ assert.ok(alert,'the error is announced where the action is');
+ assert.match(alert.textContent,/T3 is busy/);
+ assert.match(dialog.textContent,/Cheap/,'the pick survives the failure');
+ assert.equal(button('Move routine')?.disabled,false,'the failed move can be retried');
+ assert.ok(calls.some(c=>c.tag==='dispatch'&&c.payload.type==='thread.archive'),'the conversation it created is kept out of the way');
+ await click(button('Move routine'));
+ assert.equal(attempts,2);
+ assert.equal(document.querySelector('[role="dialog"]'),null);
+});
+test('the pick goes back to the list without moving anything',async()=>{
+ const chatModel={instanceId:'pi',model:'chat-model',options:[]};
+ useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel}},providers:[{instanceId:'pi',driver:'pi',displayName:'Pi',enabled:true,status:'ready',models:[{slug:'chat-model',name:'Chat model'},{slug:'cheap',name:'Cheap'}]}]});
+ const task={...original,threadId:'thread',threadMode:'continue',modelSelection:chatModel};
+ await render(h(RoutineDetail,{bot,task,onBack(){},onEdit(){}}));
+ await click(button('Use its own model…'));
+ await act(async()=>modelRow('Cheap').click());
+ await click(button('Back'));
+ const dialog=document.querySelector('[role="dialog"]');
+ assert.ok(dialog,'going back keeps the sheet open');
+ assert.ok(modelRow('Cheap'),'the list is back to pick again');
+ assert.equal(document.activeElement?.getAttribute('aria-label'),'Search models','focus returns to the list');
+ assert.equal(calls.some(c=>c.tag==='scheduledTasks.upsert'||c.tag==='orchestration.launchThread'),false,'nothing was moved');
+ await click(document.querySelector('.bot-modal-dismiss'));
+ assert.match(host.textContent,/Runs with the model of Lab’s chat/,'the routine still runs on the chat model');
+});
+test('picking the model the chat already runs closes the sheet without asking',async()=>{
+ const chatModel={instanceId:'pi',model:'chat-model',options:[]};
+ useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel}},providers:[{instanceId:'pi',driver:'pi',displayName:'Pi',enabled:true,status:'ready',models:[{slug:'chat-model',name:'Chat model'},{slug:'cheap',name:'Cheap'}]}]});
+ const task={...original,threadId:'thread',threadMode:'continue',modelSelection:chatModel};
+ await render(h(RoutineDetail,{bot,task,onBack(){},onEdit(){}}));
+ await click(button('Use its own model…'));
+ await act(async()=>modelRow('Chat model').click());
+ assert.equal(document.querySelector('[role="dialog"]'),null);
+ assert.equal(calls.some(c=>c.tag==='scheduledTasks.upsert'||c.tag==='orchestration.launchThread'),false);
+});
+test('dismissing the sheet is ignored while moving a routine is in flight',async()=>{
+ const chatModel={instanceId:'pi',model:'chat-model',options:[]};
+ const task={...original,threadId:'thread',threadMode:'continue',modelSelection:chatModel};
+ useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel}},tasks:[structuredClone(task)],providers:[{instanceId:'pi',driver:'pi',displayName:'Pi',enabled:true,status:'ready',models:[{slug:'chat-model',name:'Chat model'},{slug:'cheap',name:'Cheap'}]}]});
+ let finishMove:()=>void=()=>{};
+ transport=async(tag,payload)=>{
+  if(tag==='orchestration.launchThread'){await new Promise<void>(r=>{finishMove=r;});return {threadId:'routine-thread'};}
+  if(tag==='scheduledTasks.upsert')return {task:{...task,...payload}};
+  return {};
+ };
+ await render(h(LiveRoutine,{bot,task}));
+ await click(button('Use its own model…'));
+ await act(async()=>modelRow('Cheap').click());
+ await click(button('Move routine'));
+ await click(document.querySelector('.bot-modal-dismiss'));
+ assert.ok(document.querySelector('[role="dialog"]'),'sheet stays open while the move is saving');
+ await act(async()=>{finishMove();await new Promise(r=>setTimeout(r,0));});
+ assert.equal(document.querySelector('[role="dialog"]'),null,'sheet closes once the move succeeds');
+});
+test('a routine with its own conversation changes that model and can move back to the chat',async()=>{ const chatModel={instanceId:'pi',model:'chat-model',options:[]};const own={instanceId:'pi',model:'cheap',options:[]};
  const task={...original,threadId:'routine',threadMode:'continue',modelSelection:own,runCount:2,lastRunAt:'2026-11-19T03:30:00Z',lastRunStatus:'succeeded'};
  useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel},routine:{id:'routine',modelSelection:own,latestRunId:'run-1'}},tasks:[structuredClone(task)],providers:[]});
  transport=async(tag,payload)=>({task:{...task,...payload}});
@@ -278,17 +349,19 @@ test('a conversation the routine was just moved to offers nothing to open until 
  assert.match(host.textContent,/Nothing there until the first run/);
  assert.equal(button('Open conversation'),undefined);
 });
-test('cancelling the move keeps the routine in the chat and moves no focus or data',async()=>{
- const chatModel={instanceId:'pi',model:'chat-model',options:[]};
- useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel}},providers:[{instanceId:'pi',driver:'pi',displayName:'Pi',enabled:true,status:'ready',models:[{slug:'chat-model',name:'Chat model'},{slug:'cheap',name:'Cheap'}]}]});
- const task={...original,threadId:'thread',threadMode:'continue',modelSelection:chatModel};
- await render(h(RoutineDetail,{bot,task,onBack(){},onEdit(){}}));
- await click(button('Use its own model…'));
- const cheap=[...document.querySelectorAll('[role="radio"]')].find(el=>el.textContent?.includes('Cheap'));
- await act(async()=>(cheap as HTMLElement).click());
- await click(button('Keep it here'));
- assert.equal(calls.some(c=>c.tag==='scheduledTasks.upsert'),false);
- assert.equal(document.activeElement?.textContent?.trim(),'Use its own model…');
+test('a failed model change for the routine’s own conversation reports it beside the control',async()=>{
+ const chatModel={instanceId:'pi',model:'chat-model',options:[]};const own={instanceId:'pi',model:'cheap',options:[]};
+ const task={...original,threadId:'routine',threadMode:'continue',modelSelection:own,runCount:2,lastRunAt:'2026-11-19T03:30:00Z',lastRunStatus:'succeeded'};
+ useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel},routine:{id:'routine',modelSelection:own,latestRunId:'run-1'}},tasks:[structuredClone(task)],providers:[{instanceId:'pi',driver:'pi',displayName:'Pi',enabled:true,status:'ready',models:[{slug:'chat-model',name:'Chat model'},{slug:'cheap',name:'Cheap'}]}]});
+ transport=async(tag)=>{if(tag==='scheduledTasks.upsert')throw new Error('T3 is busy');return {};};
+ await render(h(LiveRoutine,{bot,task}));
+ await click(document.querySelector('.model-trigger'));
+ await act(async()=>modelRow('Chat model').click());
+ const alert=document.querySelector('[role="alert"]');
+ assert.ok(alert,'the failure is reported');
+ assert.match(alert.textContent,/T3 is busy/);
+ assert.ok(alert.closest('[aria-label="Where it runs"]'),'the error sits beside the control that can retry it, not at the top of the page');
+ assert.equal(calls.filter(c=>c.tag==='scheduledTasks.upsert').length,1);
 });
 const R='threebot-routine:';
 const own=(id,extra={})=>({id,title:'Check example',status:'completed',latestRunId:`${id}-run`,latestRunCompletedAt:'2026-11-19T03:31:00Z',pendingRuntimeRequest:null,archivedAt:null,lineage:{parentThreadId:null,relationshipToParent:null,rootThreadId:id},...extra});
