@@ -15,13 +15,19 @@ export type MentionQuery = {
   query: string;
 };
 
+/** Lowercase without Latin accents, so "mon" finds "Mónica". Only the combining accents block is dropped,
+ * so kana voicing marks and other scripts keep telling names apart. */
+function foldDiacritics(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
 /**
  * Suggestions for an @ query. Only non-hidden bots with names.
- * Ranked: case-insensitive `startsWith` first, then `includes`, sorted alphabetically, capped at 8.
+ * Ranked: case- and diacritic-insensitive `startsWith` first, then `includes`, sorted alphabetically, capped at 8.
  */
 export function mentionSuggestions(query: string, bots: MentionBot[]): MentionBot[] {
   const visible = bots.filter((b) => !b.hidden && b.name.trim().length > 0);
-  const q = query.toLowerCase();
+  const q = foldDiacritics(query);
 
   if (q.trim() === "") {
     return [...visible].sort((a, b) => a.name.localeCompare(b.name)).slice(0, 8);
@@ -31,10 +37,10 @@ export function mentionSuggestions(query: string, bots: MentionBot[]): MentionBo
   const includesList: MentionBot[] = [];
 
   for (const b of visible) {
-    const nameLower = b.name.toLowerCase();
-    if (nameLower.startsWith(q)) {
+    const nameFolded = foldDiacritics(b.name);
+    if (nameFolded.startsWith(q)) {
       startsWithList.push(b);
-    } else if (nameLower.includes(q)) {
+    } else if (nameFolded.includes(q)) {
       includesList.push(b);
     }
   }
@@ -71,6 +77,20 @@ export function activeMentionQuery(text: string, cursor: number, bots: MentionBo
   }
 
   return q;
+}
+
+/**
+ * The caret to read an @ query at. Outside IME composition it is `selectionStart`. While composing,
+ * Android keyboards can leave `selectionStart` (and sometimes `selectionEnd`) before the underlined
+ * word that is already in the value, so take the later end and step over the composed text when it
+ * sits right after that caret rather than right before it.
+ */
+export function mentionCaret(value: string, start: number | null, end: number | null, composing: string | null): number | null {
+  if (composing === null) return start;
+  if (start === null && end === null) return null;
+  const caret = Math.max(start ?? 0, end ?? 0);
+  if (composing && !value.endsWith(composing, caret) && value.startsWith(composing, caret)) return caret + composing.length;
+  return caret;
 }
 
 /** The edit that puts `@Name ` in place of the query before `cursor` (and one space after it). */
