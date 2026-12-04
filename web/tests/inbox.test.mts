@@ -177,6 +177,26 @@ for (const wide of [false, true]) test(`archived and snoozed main Bots stay in t
  assert.deepEqual(commands,[]);
 });
 
+test('a Bot row shows dots while it works, and Move to opens beside its menu on hover',async()=>{
+ useApp.setState({settings:{sections:['Work','Home']},threads:{main:{...original,status:'running',activityRunStatus:'running'}}});
+ await act(async()=>root.render(h(Sidebar,{wide:false})));
+ assert.ok(host.querySelector('.working-dots'));
+ await click('Options for Sample');
+ const item=(name)=>[...document.querySelectorAll('.app-menu-item')].find(el=>el.textContent===name);
+ const hover=(name)=>act(async()=>{item(name).dispatchEvent(Object.assign(new Event('pointerover',{bubbles:true}),{pointerType:'mouse'}));await new Promise(r=>setTimeout(r,150));});
+ assert.equal(item('Work'),undefined);
+ await hover('Move to');
+ assert.ok(item('Rename Bot')); assert.ok(item('Work')); assert.ok(item('New section…'));
+ await act(async()=>item('Work').dispatchEvent(new Event('pointerdown',{bubbles:true})));
+ assert.ok(item('Work'),'pressing a submenu item keeps the menu open for its click');
+ await hover('Rename Bot');
+ assert.equal(item('Work'),undefined);
+ await hover('Move to');
+ await act(async()=>item('Move to').dispatchEvent(new MouseEvent('click',{bubbles:true})));
+ assert.equal(document.querySelectorAll('.app-menu').length,1,'opening Move to in place closes the flyout');
+ assert.ok(item('Work'));
+});
+
 test('existing search reaches historical Bot identities after removing the Archived view',async()=>{
  const historical={...bot,slug:'retired',name:'Retired fixture Bot',mainThreadId:'old-main'};
  useApp.setState({historicalBots:{'archived:old-main':historical}});
