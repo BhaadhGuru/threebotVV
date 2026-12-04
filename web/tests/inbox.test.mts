@@ -191,6 +191,10 @@ test('a Bot row shows dots while it works, and Move to opens beside its menu on 
  assert.ok(item('Work'),'pressing a submenu item keeps the menu open for its click');
  await hover('Rename Bot');
  assert.equal(item('Work'),undefined);
+ await hover('Move to');
+ await act(async()=>item('Move to').dispatchEvent(new MouseEvent('click',{bubbles:true})));
+ assert.equal(document.querySelectorAll('.app-menu').length,1,'opening Move to in place closes the flyout');
+ assert.ok(item('Work'));
 });
 
 test('existing search reaches historical Bot identities after removing the Archived view',async()=>{

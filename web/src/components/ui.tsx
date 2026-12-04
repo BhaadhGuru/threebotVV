@@ -147,10 +147,10 @@ export function HoldButton({ onMenu, onClick, ...props }: ButtonHTMLAttributes<H
   />;
 }
 
-export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () => void; x: number; y: number }) {
+export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClose: () => void; x: number; y: number; flipX?: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const [submenu, setSubmenu] = useState<{ label: string; items: MenuItem[] } | null>(null);
-  const [flyout, setFlyout] = useState<{ items: MenuItem[]; x: number; y: number } | null>(null);
+  const [flyout, setFlyout] = useState<{ items: MenuItem[]; x: number; y: number; flipX: number } | null>(null);
   const hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(hover.current), []);
   const [placement, setPlacement] = useState({ left: x, top: y });
@@ -160,13 +160,14 @@ export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () 
     if (!box) return;
     // Measure the layout box before the pop-in transform.
     const place = () => setPlacement({
-      left: Math.max(8, Math.min(x, window.innerWidth - box.offsetWidth - 8)),
+      // A flyout that doesn't fit on the right opens on its parent menu's left instead.
+      left: Math.max(8, flipX !== undefined && x + box.offsetWidth + 8 > window.innerWidth ? flipX - box.offsetWidth : Math.min(x, window.innerWidth - box.offsetWidth - 8)),
       top: Math.max(8, Math.min(y, window.innerHeight - box.offsetHeight - 8)),
     });
     place();
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
-  }, [x, y, shown]);
+  }, [x, y, flipX, shown]);
   useEffect(() => {
     const close = (e: PointerEvent) => !(e.target instanceof Element && e.target.closest(".app-menu")) && onClose();
     const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -179,7 +180,7 @@ export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () 
   }, [onClose]);
   const fly = (target: HTMLElement, items?: MenuItem[]) => {
     const rect = target.getBoundingClientRect();
-    setFlyout(items ? { items, x: rect.right, y: rect.top - 5 } : null);
+    setFlyout(items ? { items, x: rect.right, y: rect.top - 5, flipX: rect.left } : null);
   };
   return <>
     <div ref={ref} role="menu" className="app-menu pop-in fixed z-[60] w-max min-w-[210px] rounded-xl border border-line bg-elevated p-1 shadow-[var(--shadow-pop)]" style={placement}>
@@ -197,7 +198,7 @@ export function Menu({ items, onClose, x, y }: { items: MenuItem[]; onClose: () 
             onPointerLeave={() => clearTimeout(hover.current)}
             onClick={(e) => {
               if (it.items && "pointerType" in e.nativeEvent && e.nativeEvent.pointerType === "mouse") return fly(e.currentTarget, it.items);
-              if (it.items) return setSubmenu({ label: it.label, items: it.items });
+              if (it.items) { clearTimeout(hover.current); setFlyout(null); return setSubmenu({ label: it.label, items: it.items }); }
               onClose();
               it.onSelect?.();
             }}

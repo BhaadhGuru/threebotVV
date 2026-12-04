@@ -48,9 +48,11 @@
 .row-options:focus-visible { opacity: 1; }
 .roster-row:has(.row-options:focus-visible) .row-status { opacity: 0; }
 @media (hover: hover) {
-  .roster-row:hover .row-options { opacity: 1; }
-  .roster-row:hover .row-status { opacity: 0; }
+  .bot-sidebar:not(.mobile-home) .roster-row:hover .row-options { opacity: 1; }
+  .bot-sidebar:not(.mobile-home) .roster-row:hover .row-status { opacity: 0; }
 }
+/* Without hover, a tap on the status opens the chat; a long press opens the menu. */
+@media (hover: none) { .row-options:not(:focus-visible) { pointer-events: none; } }
 .working-dots { position: relative; flex: none; width: 16px; height: 16px; margin-right: -4px; opacity: .5; }
 .working-dots i { --turn: 0deg; position: absolute; inset: 5.75px; border-radius: 50%; background: var(--accent); transform: rotate(var(--turn)) translateY(-5.5px); }
 .working-dots i:nth-child(2) { --turn: 120deg; }
