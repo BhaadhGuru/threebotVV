@@ -1614,6 +1614,8 @@ const server = http.createServer(async (req, res) => {
           return send(res, 200, directory(), { "cache-control": "no-store" });
         }
         if (id && !subAction && req.method === "DELETE") {
+          // Only an archived profile can go, and its gateway is already stopping; never stop a running one here.
+          if (!readProfileList().some(profile => profile.id === id && profile.archived)) return send(res, 400, { error: "Archive this profile before deleting it" });
           await managedProfiles?.stopAndWait(id);
           try {
             await removeProfile(profileRoot, cfg.port, id);
@@ -2100,7 +2102,8 @@ function stopGateway() {
   events.closeAll();
   remoteAccess.stop();
   try { db.close(); } catch {}
-  if (!secondaryProfile) { try { unlinkSync(pidFile); } catch {} }
+  // Only our own PID: a newer gateway may already have written its own.
+  if (!secondaryProfile) { try { if (readFileSync(pidFile, "utf8").trim() === String(process.pid)) unlinkSync(pidFile); } catch {} }
   process.exit(0);
 }
 for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, stopGateway);
@@ -2122,6 +2125,8 @@ if (!secondaryProfile) {
 server.listen(cfg.port, cfg.host, () => {
   console.log(`bot gateway on http://${cfg.host}:${cfg.port} → T3 ${cfg.t3Url}, bots in ${cfg.botsRoot}`);
   syncProfileGateways().catch((error) => console.error("Could not start Threebot profiles:", error));
+  // Windows restarts the gateway by PID (it has no service manager to ask), and `threebot profile`
+  // finds it here to send SIGHUP elsewhere. A read-only home only costs those, so a failed write stays quiet.
   if (!secondaryProfile) {
     try { writeFileSync(pidFile, String(process.pid)); } catch { /* best effort */ }
   }

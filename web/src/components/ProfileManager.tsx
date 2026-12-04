@@ -277,7 +277,7 @@ function ProfileForm({ profile, busy, onSave, onCancel, onRenew }: {
       <label className="grid gap-1 text-[13px]">T3 secrets directory (optional)
         <input className="settings-input w-full" type="text" placeholder="/path/to/.t3-extra/userdata/secrets/files" value={form.t3SecretsDir} disabled={busy} onChange={event => set("t3SecretsDir", event.target.value)} />
       </label>
-      <label className="grid gap-1 text-[13px]">New T3 Code access token (optional)
+      <label className="grid gap-1 text-[13px]">New T3 Code access token (needed to change the URL)
         <input className="settings-input w-full" type="password" autoComplete="off" value={form.t3Token} disabled={busy} onChange={event => set("t3Token", event.target.value)} />
       </label>
     </div>}

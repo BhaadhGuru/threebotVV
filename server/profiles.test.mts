@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -389,15 +389,28 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal(cliRenew.code, 0, cliRenew.output);
     assert.equal((await readFile(path.join(root, "profiles", "work", "t3-token"), "utf8")).trim(), "fixture-renewed");
 
+    // Windows has no SIGHUP: the CLI says to restart, and here the API's sync stands in for that restart.
+    const applyOnWindows = async (archived: boolean) => {
+      if (process.platform !== "win32") return;
+      assert.equal((await http(personalUrl + "/api/profiles/work", "PATCH", { archived }, { origin: personalUrl })).status, 200);
+    };
     const cliArchive = await command("profile", "archive", "work");
     assert.equal(cliArchive.code, 0, cliArchive.output);
-    await waitFor(async () => !(await http(workUrl + "/api/health").catch(() => null)), "CLI archive did not stop Work via SIGHUP");
+    await applyOnWindows(true);
+    await waitFor(async () => !(await http(workUrl + "/api/health").catch(() => null)), "CLI archive did not stop Work");
     const cliRestore = await command("profile", "restore", "work");
     assert.equal(cliRestore.code, 0, cliRestore.output);
-    await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "CLI restore did not restart Work via SIGHUP");
+    await applyOnWindows(false);
+    await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "CLI restore did not restart Work");
+
+    // Archived on disk but the running gateway never heard: its folder is still open, so it stays.
+    await editProfile(root, personal.port, "work", { archived: true });
+    await assert.rejects(removeProfile(root, personal.port, "work"), /still running/);
+    assert.ok(existsSync(path.join(root, "profiles", "work")));
 
     assert.equal((await command("profile", "archive", "work")).code, 0);
-    await waitFor(async () => !(await http(workUrl + "/api/health").catch(() => null)), "CLI re-archive did not stop Work via SIGHUP");
+    await applyOnWindows(true);
+    await waitFor(async () => !(await http(workUrl + "/api/health").catch(() => null)), "CLI re-archive did not stop Work");
     const cliRemove = await command("profile", "remove", "work");
     assert.equal(cliRemove.code, 0, cliRemove.output);
     assert.equal(readProfiles(root, personal.port).length, 0);
@@ -421,15 +434,8 @@ test("editProfile updates t3Token alongside name, supports t3Url changes, and en
   const t3Alt = await startFakeT3(root, 0, { environmentId: "env-alt", tokens: ["tok-alt"] });
   t.after(async () => { await Promise.all([t3Primary.close(), t3Work.close(), t3Alt.close()]); });
 
-  const portRes = await reservePort();
-  const primaryPort = portRes.port;
-  await portRes.close();
-  const workPortRes = await reservePort();
-  const workPort = workPortRes.port;
-  await workPortRes.close();
-  const otherPortRes = await reservePort();
-  const otherPort = otherPortRes.port;
-  await otherPortRes.close();
+  // editProfile never binds these; they only need to differ (primary + 1 is the reserved tailnet port).
+  const primaryPort = 41_000, workPort = 41_010, otherPort = 41_020;
 
   const otherSecrets = path.join(root, "other-secrets");
   await addProfile({
@@ -468,6 +474,24 @@ test("editProfile updates t3Token alongside name, supports t3Url changes, and en
   assert.equal(updated?.t3Url, `http://127.0.0.1:${t3Work.port}`);
   assert.equal((await readFile(path.join(root, "profiles", "work", "t3-token"), "utf8")).trim(), "tok-new");
 
+  // A new T3 URL needs that environment's own token: the old one is never sent there.
+  const seenByNext: string[] = [];
+  const t3Next = await startFakeT3(root, 0, { environmentId: "env-next", tokens: ["tok-next"], observeRequest: request => {
+    if (request.authorization) seenByNext.push(request.authorization);
+  } });
+  t.after(() => t3Next.close());
+  const nextUrl = `http://127.0.0.1:${t3Next.port}`;
+  const edit = { primaryT3Url: `http://127.0.0.1:${t3Primary.port}`, primaryToken: "tok-p" };
+  await assert.rejects(editProfile(root, primaryPort, "work", { t3Url: nextUrl }, edit), /access token to change its URL/);
+  assert.equal(seenByNext.length, 0);
+  // The same address is no connection change and needs no token.
+  await editProfile(root, primaryPort, "work", { t3Url: `http://127.0.0.1:${t3Work.port}/` }, edit);
+  const moved = await editProfile(root, primaryPort, "work", { t3Url: nextUrl, t3Token: "tok-next" }, edit);
+  assert.equal(moved?.t3Url, nextUrl);
+  assert.equal(moved?.environmentId, "env-next");
+  assert.equal((await readFile(path.join(root, "profiles", "work", "t3-token"), "utf8")).trim(), "tok-next");
+  assert.ok(!seenByNext.some(value => value.includes("tok-new")), "the old token reached the new environment");
+
   // Cannot edit connection settings on personal profile.
   await assert.rejects(
     editProfile(root, primaryPort, "personal", { port: workPort + 1 }),
@@ -485,6 +509,13 @@ test("editProfile updates t3Token alongside name, supports t3Url changes, and en
   await editProfile(root, primaryPort, "work", { archived: true });
   await removeProfile(root, primaryPort, "work");
   assert.equal(existsSync(path.join(root, "profiles", "work")), false);
+  // Only that profile's own folder goes: the other profile and its custom secrets directory stay.
+  await mkdir(otherSecrets, { recursive: true });
+  assert.ok(existsSync(path.join(root, "profiles", "other")));
+  assert.ok(existsSync(otherSecrets));
+  assert.deepEqual((await readdir(path.join(root, "profiles"))).filter(name => name.startsWith(".removed-")), []);
+  await assert.rejects(removeProfile(root, primaryPort, "personal"), /default profile cannot be removed/);
+  await assert.rejects(removeProfile(root, primaryPort, "../other"), /Profile not found/);
 });
 
 test("startProfileGateways records backoff crash diagnostics, supports restart, and resolves stopAndWait cleanly", async t => {

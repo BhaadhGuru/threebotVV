@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { get, type IncomingMessage } from "node:http";
@@ -431,6 +432,15 @@ export async function editProfile(
     if (id === primary.id) throw new Error("Cannot edit connection settings on the default profile");
     if (typeof patch.t3Url !== "string" || !patch.t3Url.trim()) throw new Error("Enter a valid T3 Code URL");
     nextT3Url = normalizeT3Url(patch.t3Url.trim());
+    const existing = readProfiles(home, primaryPort).find(p => p.id === id);
+    if (!existing) throw new Error("Choose an additional profile to edit");
+    checkedExistingConnection = { t3Url: existing.t3Url, environmentId: existing.environmentId };
+    // The same address is no connection change.
+    if (nextT3Url === existing.t3Url) nextT3Url = undefined;
+    // A token belongs to one environment: never send the old one to a new address.
+    else if (!nextToken) throw new Error("Enter this environment's T3 Code access token to change its URL");
+  }
+  if (nextT3Url) {
     if (primaryT3Url && nextT3Url === normalizeT3Url(primaryT3Url)) {
       throw new Error("Choose a different T3 Code environment for this profile");
     }
@@ -443,17 +453,15 @@ export async function editProfile(
     }
     nextEnvironmentId = targetEnv;
 
-    if (nextToken) {
-      const client = new T3Client({
-        baseUrl: nextT3Url,
-        token: nextToken,
-        clientLabel: "threebot profile edit",
-        beforeRequest: createProfileT3Guard(nextT3Url, nextEnvironmentId),
-      });
-      try { await client.connect(); }
-      catch { throw new Error("Could not sign in to the T3 Code environment. Check its URL and token"); }
-      finally { client.close(); }
-    }
+    const client = new T3Client({
+      baseUrl: nextT3Url,
+      token: nextToken!,
+      clientLabel: "threebot profile edit",
+      beforeRequest: createProfileT3Guard(nextT3Url, nextEnvironmentId),
+    });
+    try { await client.connect(); }
+    catch { throw new Error("Could not sign in to the T3 Code environment. Check its URL and token"); }
+    finally { client.close(); }
   } else if (nextToken) {
     const existing = readProfiles(home, primaryPort).find(p => p.id === id);
     if (!existing) throw new Error("Choose an additional profile to edit");
@@ -513,6 +521,7 @@ export async function editProfile(
     if (patch.t3SecretsDir !== undefined) {
       if (patch.t3SecretsDir === null || patch.t3SecretsDir === "") {
         nextSecretsDir = undefined;
+        assertNoSecretsOverlap(home, effectiveSecretsDir(home, { id }), primaryT3SecretsDir, profiles, id);
       } else {
         if (typeof patch.t3SecretsDir !== "string" || !path.isAbsolute(patch.t3SecretsDir)) {
           throw new Error("T3 secrets directory must be an absolute path");
@@ -542,16 +551,36 @@ export async function editProfile(
   });
 }
 
+/**
+ * Forget an archived additional profile and delete its own folder (profiles/<id>), nothing else: a
+ * custom T3 secrets directory belongs to that profile's T3 Code environment and stays.
+ */
 export async function removeProfile(home: string, primaryPort: number, id: string): Promise<Profile> {
   if (id === primary.id) throw new Error("The default profile cannot be removed");
+  if (!ID.test(id)) throw new Error("Profile not found");
+  let doomed: string | undefined;
   const removed = await updateProfiles(home, primaryPort, async (profiles, save) => {
     const target = profiles.find(p => p.id === id);
     if (!target) throw new Error("Profile not found");
     if (!target.archived) throw new Error("Archive this profile before deleting it");
-    await save(profiles.filter(p => p.id !== id));
+    // A gateway that never heard of the archive (Windows has no SIGHUP) still has the folder open.
+    if (await profileGatewayAvailable(target)) throw new Error("This profile's gateway is still running. Restart Threebot, then delete it");
+    // Move the folder aside while the lock is held, so a profile added again under this ID right
+    // after can't lose its new folder to the delete below.
+    const dir = profileHome(home, id);
+    if (existsSync(dir)) {
+      doomed = path.join(home, "profiles", `.removed-${id}-${randomBytes(6).toString("hex")}`);
+      await rename(dir, doomed);
+    }
+    try { await save(profiles.filter(p => p.id !== id)); }
+    catch (error) {
+      if (doomed) await rename(doomed, dir).catch(() => {});
+      doomed = undefined;
+      throw error;
+    }
     return target;
   });
-  await rm(profileHome(home, id), { recursive: true, force: true });
+  if (doomed) await rm(doomed, { recursive: true, force: true });
   return removed;
 }
 

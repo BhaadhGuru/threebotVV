@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // The `threebot` command: set up, run, update and reach Threebot, the way `t3` does for T3 Code.
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
@@ -234,6 +235,12 @@ function notifyGatewayProfileReload(): boolean {
   if (!existsSync(pidPath)) return false;
   const pid = Number(readFileSync(pidPath, "utf8").trim());
   if (!Number.isInteger(pid) || pid <= 0) return false;
+  // A gateway that crashed leaves its PID behind, and the system may have reused it: SIGHUP ends most
+  // programs, so only signal a process that is running Threebot's gateway.
+  try {
+    const command = execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    if (!/server[\\/](?:gateway|cli)\.m[jt]s\b/.test(command)) return false;
+  } catch { return false; }
   try {
     process.kill(pid, "SIGHUP");
     return true;
@@ -271,21 +278,21 @@ async function profilesCommand(args: string[], flags: Flags) {
     if (!id) fail("Usage: threebot profile archive <id>");
     await editProfile(home, port, id, { archived: true });
     const reloaded = notifyGatewayProfileReload();
-    say(`Archived profile ${id}.${reloaded ? " Reloaded running gateway." : ""}`);
+    say(`Archived profile ${id}.${reloaded ? " Reloaded running gateway." : " Restart Threebot if it's running to apply."}`);
     return;
   }
   if (action === "restore") {
     if (!id) fail("Usage: threebot profile restore <id>");
     await editProfile(home, port, id, { archived: false });
     const reloaded = notifyGatewayProfileReload();
-    say(`Restored profile ${id}.${reloaded ? " Reloaded running gateway." : ""}`);
+    say(`Restored profile ${id}.${reloaded ? " Reloaded running gateway." : " Restart Threebot if it's running to apply."}`);
     return;
   }
   if (action === "remove") {
     if (!id) fail("Usage: threebot profile remove <id>");
     await removeProfile(home, port, id);
     const reloaded = notifyGatewayProfileReload();
-    say(`Removed profile ${id}.${reloaded ? " Reloaded running gateway." : ""}`);
+    say(`Removed profile ${id}.${reloaded ? " Reloaded running gateway." : " Restart Threebot if it's running to apply."}`);
     return;
   }
   if (action === "renew-token") {

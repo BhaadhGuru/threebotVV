@@ -656,7 +656,7 @@ test("ProfileManager submits new t3Token alongside style edits without changing 
 
   await click(document.querySelector('button[aria-label="Edit Work"]'));
   await setInput(inputByLabel("Profile name"), "Work Reauthed");
-  await setInput(inputByLabel("New T3 Code access token (optional)"), "  tok-refreshed-42  ");
+  await setInput(inputByLabel("New T3 Code access token (needed to change the URL)"), "  tok-refreshed-42  ");
   await click(findButton("Save"));
 
   const patchCall = calls.find((c) => c.url === "/api/profiles/work" && c.method === "PATCH");
