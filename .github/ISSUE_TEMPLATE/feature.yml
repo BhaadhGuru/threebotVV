@@ -1,0 +1,10 @@
+name: Feature request
+description: Something small you'd like Threebot to do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What you'd like
+      description: What you want to do and why. Check ROADMAP.md first, it may already be planned.
+    validations: {required: true}
