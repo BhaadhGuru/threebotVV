@@ -274,14 +274,44 @@ button {
   .md-code-block pre { min-height: 48px; }
   .code-copy-button { width: 40px; height: 40px; top: 4px; right: 4px; opacity: 1; }
 }
+.md-table {
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.md-table-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+/* On a desktop a hidden overlay bar leaves no way to drag: draw a thin one. */
+@media (hover: hover) {
+  .md-table-scroll::-webkit-scrollbar { height: 8px; }
+  .md-table-scroll::-webkit-scrollbar-track { background: transparent; }
+  .md-table-scroll::-webkit-scrollbar-thumb { border-radius: 999px; background: var(--border-strong); }
+}
+/* While columns sit out of view the right edge fades; the hint below the table says so in words. */
+.md-table[data-scrollable="true"]:not([data-at-end="true"]) .md-table-scroll {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+}
+/* Once a table scrolls anyway, its last column (usually the prose one) keeps room for a phrase
+   instead of shrinking to its longest word and stacking every row several lines tall. */
+.md-table[data-scrollable="true"] td:last-child { min-width: min(16em, 80vw); }
+.md-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.md-table-hint { margin: 0; padding: 6px 12px 8px; font-size: 12px; line-height: 16px; color: var(--fg-muted); }
 .md table {
   border-collapse: collapse;
   margin: 0;
   padding-top: 2px;
+  width: 100%;
   font-size: 13px;
   line-height: 18px;
-  display: block;
-  overflow-x: auto;
 }
 .md th,
 .md td {
@@ -289,6 +319,9 @@ button {
   padding: 8px;
   text-align: start;
   vertical-align: top;
+  /* Keep columns at whole words: `anywhere` from the bubble would shrink the
+     min-content width to one character and break "Precio" into "Prec/io". */
+  overflow-wrap: break-word;
 }
 .md th { font-weight: 500; }
 .md tbody tr:last-child td { border-bottom: 0; }
@@ -994,10 +1027,7 @@ input.settings-input { height: 34px; }
 
 /* Rich transcript comparison: native code leading and bordered table overflow. */
 .md-code-block[data-code-language]:not([data-code-language=""]) pre { line-height: 21px; }
-.md table { max-width: 100%; font-size: 14px; line-height: 21px; }
-.md table { border: 1px solid var(--border-strong); border-radius: 16px; }
-.md th, .md td { border-bottom: 1px solid var(--border-strong); min-width: 92px; }
-.md td:last-child { min-width: 220px; }
+.md-table table { font-size: 14px; line-height: 21px; }
 
 .question-answer-summary { display: none; }
 .question-step-label { color: var(--fg-muted); font-size: 12px; }
@@ -1015,7 +1045,15 @@ input.settings-input { height: 34px; }
 }
 
 .dark .md-code-block pre { background: var(--bg-elevated); border-color: transparent; }
-.md.bubble:has(> table:only-child) { padding: 0; background: transparent; }
+.chat-view .md.bubble:has(> .md-table:only-child) { padding: 0; background: transparent; box-shadow: none; }
+/* A table reads better across the chat column than inside the 560px bubble; its prose stays narrow. */
+/* A flex item cannot shrink below its table's min-content width; without this the table
+   pushes the bubble, and the page, past a phone's width instead of scrolling inside. */
+.md.bubble:has(> .md-table) { min-width: 0; }
+@media (width > 760px) and (not (pointer: coarse)), (width > 1024px) {
+  .md.bubble:has(> .md-table) { max-width: min(90%, 740px); }
+  .md.bubble:has(> .md-table) > p, .md.bubble:has(> .md-table) > :is(h1, h2, h3, h4, h5, h6) { max-width: 62ch; }
+}
 
 /* ===== Colour themes. The T3 palettes follow T3 Code's (MIT); AMOLED and Midnight are ours. ===== */
 .dark[data-palette="amoled"] {

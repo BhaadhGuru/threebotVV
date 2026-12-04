@@ -168,6 +168,89 @@ test("code, GFM, Bot references and caller navigation survive the math extension
   assert.equal(clicked, "bot:beta");
 });
 
+test("only a table that overflows becomes a focusable group with a visible hint", async () => {
+  const observers: Array<() => void> = [];
+  const previous = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { constructor(callback: () => void) { observers.push(callback); } observe() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  try {
+    await render("| Name | Value |\n| --- | --- |\n| sample | yes |");
+    const box = document.querySelector<HTMLElement>(".md-table");
+    assert.ok(box);
+    const scroll = box.querySelector<HTMLElement>(".md-table-scroll");
+    assert.ok(scroll);
+    assert.equal(box.querySelector("table").parentElement, scroll, "the table scrolls inside its own box");
+    assert.equal(scroll.hasAttribute("tabindex"), false, "a table that fits adds no tab stop");
+    assert.equal(box.querySelector(".md-table-hint"), null);
+    // jsdom has no layout: report the numbers a browser would, then wake the observer.
+    Object.defineProperty(scroll, "clientWidth", { configurable: true, value: 300 });
+    Object.defineProperty(scroll, "scrollWidth", { configurable: true, value: 520 });
+    await act(async () => { for (const notify of observers) notify(); });
+    assert.equal(scroll.getAttribute("tabindex"), "0");
+    assert.equal(scroll.getAttribute("role"), "group");
+    assert.equal(scroll.getAttribute("aria-label"), "Table");
+    const hint = document.getElementById(scroll.getAttribute("aria-describedby") ?? "");
+    assert.ok(hint);
+    assert.equal(hint.textContent, "Scroll horizontally for more columns.");
+    assert.equal(box.dataset.scrollable, "true");
+    assert.equal(box.dataset.atEnd, "false");
+    scroll.scrollLeft = 220;
+    await act(async () => { scroll.dispatchEvent(new window.Event("scroll", { bubbles: true })); });
+    assert.equal(box.dataset.atEnd, "true", "the edge fade stops once the last column shows");
+    assert.equal(hint.isConnected, true, "the hint stays for screen readers");
+  } finally { globalThis.ResizeObserver = previous; }
+});
+
+test("interactive tables keep filtering, sorting and overflow scrolling when growing past three rows", async () => {
+  const observed: Array<Element> = [];
+  const callbacks: Array<() => void> = [];
+  const previous = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback: () => void) { callbacks.push(callback); }
+    observe(target: Element) { observed.push(target); }
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  try {
+    const shortTable = "| Item | Price |\n| --- | --- |\n| Pear | $30 |\n| Apple | $10 |\n| Plum | $20 |";
+    await render(shortTable);
+    assert.equal(document.querySelector(".md-table-toolbar"), null, "short tables stay compact");
+
+    const longTable = `${shortTable}\n| Fig | $5 |`;
+    await render(longTable);
+    const box = document.querySelector<HTMLElement>(".md-table");
+    const scroll = box?.querySelector<HTMLElement>(".md-table-scroll");
+    const nextTable = box?.querySelector("table");
+    assert.ok(box && scroll && nextTable);
+    assert.ok(box.querySelector(".md-table-toolbar"), "tables over three rows get the filter bar");
+    assert.match(box.querySelector(".md-table-toolbar")!.textContent ?? "", /4 \/ 4/);
+    assert.ok(observed.includes(nextTable), "ResizeObserver attaches to the interactive table");
+
+    // Sort by Price ascending, then descending.
+    const priceHeader = box.querySelectorAll("thead th")[1];
+    await click(priceHeader);
+    assert.deepEqual([...box.querySelectorAll("tbody tr td:first-child")].map((td) => td.textContent), ["Fig", "Apple", "Plum", "Pear"]);
+    await click(priceHeader);
+    assert.deepEqual([...box.querySelectorAll("tbody tr td:first-child")].map((td) => td.textContent), ["Pear", "Plum", "Apple", "Fig"]);
+
+    // Filter rows via the toolbar input.
+    const input = box.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(input, "apple");
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    assert.deepEqual([...box.querySelectorAll("tbody tr td:first-child")].map((td) => td.textContent), ["Apple"]);
+    assert.match(box.querySelector(".md-table-toolbar")!.textContent ?? "", /1 \/ 4/);
+
+    // Overflow still activates accessible scroll attributes on the interactive table.
+    Object.defineProperty(scroll, "clientWidth", { configurable: true, value: 260 });
+    Object.defineProperty(scroll, "scrollWidth", { configurable: true, value: 480 });
+    await act(async () => { callbacks[callbacks.length - 1](); });
+    assert.equal(scroll.getAttribute("tabindex"), "0");
+    assert.equal(box.dataset.scrollable, "true");
+    assert.ok(box.querySelector(".md-table-hint"));
+  } finally { globalThis.ResizeObserver = previous; }
+});
+
 test("untrusted math cannot create links, remote images or HTML and malformed math remains readable", async () => {
   await render("$\\href{javascript:alert(1)}{click}$\n\n$\\includegraphics{https://example.invalid/private}$\n\n$\\htmlClass{injected}{x}$\n\n$\\frac{$");
   assert.equal(document.querySelector("a,img,.injected,script"), null);
