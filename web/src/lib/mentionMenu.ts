@@ -15,13 +15,17 @@ export type MentionQuery = {
   query: string;
 };
 
+function foldDiacritics(value: string): string {
+  return value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+}
+
 /**
  * Suggestions for an @ query. Only non-hidden bots with names.
- * Ranked: case-insensitive `startsWith` first, then `includes`, sorted alphabetically, capped at 8.
+ * Ranked: case- and diacritic-insensitive `startsWith` first, then `includes`, sorted alphabetically, capped at 8.
  */
 export function mentionSuggestions(query: string, bots: MentionBot[]): MentionBot[] {
   const visible = bots.filter((b) => !b.hidden && b.name.trim().length > 0);
-  const q = query.toLowerCase();
+  const q = foldDiacritics(query);
 
   if (q.trim() === "") {
     return [...visible].sort((a, b) => a.name.localeCompare(b.name)).slice(0, 8);
@@ -31,10 +35,10 @@ export function mentionSuggestions(query: string, bots: MentionBot[]): MentionBo
   const includesList: MentionBot[] = [];
 
   for (const b of visible) {
-    const nameLower = b.name.toLowerCase();
-    if (nameLower.startsWith(q)) {
+    const nameFolded = foldDiacritics(b.name);
+    if (nameFolded.startsWith(q)) {
       startsWithList.push(b);
-    } else if (nameLower.includes(q)) {
+    } else if (nameFolded.includes(q)) {
       includesList.push(b);
     }
   }

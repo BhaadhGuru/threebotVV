@@ -73,3 +73,13 @@ test("activeMentionQuery closes once the mention is complete and prose follows",
   assert.deepEqual(activeMentionQuery("@Max P", 6, bots), { start: 0, query: "Max P" });
   assert.deepEqual(activeMentionQuery("@Max ", 5, bots), { start: 0, query: "Max " }, "the space after Max keeps Max Power on offer");
 });
+
+test("mentionSuggestions matches names regardless of diacritics", () => {
+  const bots: MentionBot[] = [
+    { slug: "sofia", name: "Sofía", label: "Design" },
+    { slug: "monica", name: "Mónica", label: "Ops" },
+  ];
+  assert.deepEqual(mentionSuggestions("sof", bots).map((b) => b.slug), ["sofia"]);
+  assert.deepEqual(mentionSuggestions("món", bots).map((b) => b.slug), ["monica"]);
+  assert.deepEqual(mentionSuggestions("mon", bots).map((b) => b.slug), ["monica"]);
+});

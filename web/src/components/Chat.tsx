@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
 import { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import { ArrowDown, ArrowUp, AudioLines, ChevronLeft, Eraser, Globe, MessageCircle, Mic, Monitor, PanelRight, Square, X } from "lucide-react";
@@ -566,13 +566,15 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
   }, [availableBots, allBots, bot.slug]);
   const archived = useApp((s) => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId || (threadId ? !!s.threads[threadId]?.archivedAt : false));
   const isComposing = useRef(false);
+  const composingData = useRef("");
+  const mentionListId = useId();
   const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
   /** The exact text the menu was dismissed for with Escape; cleared on the next edit. */
   const mentionDismissed = useRef<string | null>(null);
   const suggestions = useMemo(() => (mention ? mentionSuggestions(mention.query, mentionCandidates) : []), [mention, mentionCandidates]);
 
   const recomputeMention = useCallback((value: string, cursor: number | null) => {
-    if (archived || isComposing.current || cursor === null || value === mentionDismissed.current) {
+    if (archived || cursor === null || value === mentionDismissed.current) {
       setMention(null);
       return;
     }
@@ -588,11 +590,36 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
     });
   }, [archived, mentionCandidates]);
 
+  const mentionCursor = (el: HTMLTextAreaElement, composing: boolean): number | null => {
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    if (start === null && end === null) return null;
+    // During mobile IME composition, selectionStart (and sometimes selectionEnd) can stay at the
+    // start of the underlined word right after '@' while the browser has already inserted the
+    // composing text into el.value.
+    const base = composing ? Math.max(start ?? 0, end ?? 0) : start;
+    if (composing && base !== null && composingData.current && el.value.startsWith(composingData.current, base)) {
+      return base + composingData.current.length;
+    }
+    return base;
+  };
+
   const pickMention = useCallback((picked: MentionBot) => {
     const el = ta.current;
     if (!el) return;
     el.focus({ preventScroll: true });
-    replaceText(el, mentionEdit(el.value, el.selectionStart, picked), setText);
+    const cursor = mentionCursor(el, isComposing.current) ?? el.selectionStart;
+    const edit = mentionEdit(el.value, cursor, picked);
+    if (isComposing.current) {
+      // Mobile soft keyboards keep an active IME composition for the word after `@`:
+      // execCommand("insertText") can collide with the underlined composition and duplicate it.
+      isComposing.current = false;
+      composingData.current = "";
+      el.setRangeText(edit.insert, edit.from, edit.to, "end");
+      setText(el.value);
+    } else {
+      replaceText(el, edit, setText);
+    }
     setMention(null);
   }, [setText]);
   useEffect(() => {
@@ -788,6 +815,7 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
         <div ref={shellRef} className="composer-shell relative rounded-[22px] border border-line bg-elevated focus-within:border-line-strong">
           {mention && !archived && suggestions.length > 0 && (
             <MentionMenu
+              id={mentionListId}
               bots={suggestions}
               query={mention.query}
               activeIndex={mention.index}
@@ -821,28 +849,49 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
               ref={ta}
               readOnly={mobile}
               enterKeyHint={mobile ? "enter" : undefined}
+              aria-autocomplete="list"
+              aria-controls={mention && suggestions.length > 0 ? mentionListId : undefined}
+              aria-expanded={mention && suggestions.length > 0 ? true : undefined}
+              aria-activedescendant={mention && suggestions.length > 0 ? `${mentionListId}-opt-${mention.index}` : undefined}
               onPointerDown={(e) => focus.onPointerDown(e.currentTarget)}
               onPointerCancel={(e) => focus.onPointerCancel(e.currentTarget)}
               onClick={(e) => focus.onClick(e.currentTarget)}
               onFocus={(e) => focus.onFocus(e.currentTarget)}
-              onBlur={(e) => focus.onBlur(e.currentTarget)}
+              onBlur={(e) => {
+                focus.onBlur(e.currentTarget);
+                setMention(null);
+              }}
               value={text}
               rows={1}
               onCompositionStart={() => {
                 isComposing.current = true;
-                setMention(null);
+                composingData.current = "";
+              }}
+              onCompositionUpdate={(e) => {
+                composingData.current = e.data ?? "";
+                const target = e.currentTarget;
+                recomputeMention(target.value, mentionCursor(target, true));
+                queueMicrotask(() => {
+                  if (ta.current) recomputeMention(ta.current.value, mentionCursor(ta.current, isComposing.current));
+                });
               }}
               onCompositionEnd={(e) => {
                 isComposing.current = false;
-                recomputeMention(e.currentTarget.value, e.currentTarget.selectionStart);
+                composingData.current = "";
+                recomputeMention(e.currentTarget.value, mentionCursor(e.currentTarget, false));
               }}
-              onSelect={(e) => recomputeMention(e.currentTarget.value, e.currentTarget.selectionStart)}
+              onSelect={(e) => recomputeMention(e.currentTarget.value, mentionCursor(e.currentTarget, isComposing.current))}
+              onInput={(e) => {
+                const target = e.currentTarget;
+                mentionDismissed.current = null;
+                recomputeMention(target.value, mentionCursor(target, isComposing.current));
+              }}
               onChange={(e) => {
                 const target = e.currentTarget;
                 // Typing ends the Escape dismissal.
                 mentionDismissed.current = null;
                 setText(target.value);
-                recomputeMention(target.value, target.selectionStart);
+                recomputeMention(target.value, mentionCursor(target, isComposing.current));
               }}
               onPaste={(e) => {
                 const files = Array.from(e.clipboardData.files);
@@ -857,7 +906,7 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
                   submit();
                   return;
                 }
-                if (mention && suggestions.length > 0) {
+                if (mention && suggestions.length > 0 && !isComposing.current && !e.nativeEvent.isComposing) {
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
                     setMention((current) => current ? { ...current, index: (current.index + 1) % suggestions.length } : null);
@@ -882,7 +931,7 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
                   }
                 }
                 // A new line in a list item continues the list: Shift+Enter on desktop, Enter on mobile.
-                if (e.key === "Enter" && (mobile || e.shiftKey) && !e.nativeEvent.isComposing) {
+                if (e.key === "Enter" && (mobile || e.shiftKey) && !isComposing.current && !e.nativeEvent.isComposing) {
                   const el = e.currentTarget;
                   const edit = listNewline(el.value, el.selectionStart, el.selectionEnd);
                   if (edit) {
@@ -891,7 +940,7 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
                     return;
                   }
                 }
-                if (!mobile && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (!mobile && e.key === "Enter" && !e.shiftKey && !isComposing.current && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   submit();
                 }

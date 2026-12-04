@@ -250,3 +250,79 @@ test("a query no Bot matches shows nothing and Enter still sends", async () => {
   await keyDown("Enter");
   assert.equal(sends.length, 1);
 });
+
+test("mobile IME composition keeps filtering mentions live and picks cleanly without duplicating text", async () => {
+  await render();
+  await type("Hi @");
+  assert.equal(options().length, 2, "all bots shown on @");
+
+  // Mobile soft keyboards start a composition session when typing letters after @,
+  // and Android Chrome can keep selectionStart right after @ while selectionEnd or
+  // compositionupdate.data reflects the underlined text.
+  await runtime.act(async () => {
+    const el = textarea();
+    el.dispatchEvent(new window.Event("compositionstart", { bubbles: true }));
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set.call(el, "Hi @Al");
+    el.setSelectionRange(4, 6);
+    el.dispatchEvent(new window.Event("input", { bubbles: true }));
+    const update = new window.Event("compositionupdate", { bubbles: true });
+    Object.defineProperty(update, "data", { value: "Al" });
+    el.dispatchEvent(update);
+  });
+
+  assert.ok(menu(), "menu stays open during IME composition");
+  assert.equal(options().length, 1, "menu filters live while composing");
+  assert.equal(options()[0].getAttribute("aria-label"), "Alpha");
+
+  // Even when both selectionStart and selectionEnd lag at '@', composition data still filters.
+  await runtime.act(async () => {
+    const el = textarea();
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set.call(el, "Hi @Be");
+    el.setSelectionRange(4, 4);
+    el.dispatchEvent(new window.Event("input", { bubbles: true }));
+    const update = new window.Event("compositionupdate", { bubbles: true });
+    Object.defineProperty(update, "data", { value: "Be" });
+    el.dispatchEvent(update);
+  });
+  assert.equal(options().length, 1);
+  assert.equal(options()[0].getAttribute("aria-label"), "Beta");
+
+  // Switch back to @Al for Enter and pick assertions.
+  await runtime.act(async () => {
+    const el = textarea();
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set.call(el, "Hi @Al");
+    el.setSelectionRange(4, 6);
+    el.dispatchEvent(new window.Event("input", { bubbles: true }));
+    const update = new window.Event("compositionupdate", { bubbles: true });
+    Object.defineProperty(update, "data", { value: "Al" });
+    el.dispatchEvent(update);
+  });
+
+  // Enter during active IME composition must not hijack the IME.
+  await keyDown("Enter");
+  assert.ok(menu(), "Enter during composition does not pick or close");
+  assert.equal(textarea().value, "Hi @Al");
+
+  // Tapping an option during active composition replaces cleanly via setRangeText.
+  await runtime.act(async () => {
+    options()[0].dispatchEvent(new (window as any).MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  });
+  assertNoMenu("menu closes after picking");
+  assert.equal(textarea().value, "Hi @Alpha ");
+});
+
+test("blurring the composer closes the mention menu and listbox ARIA tracks the active option", async () => {
+  await render();
+  await type("@");
+  const list = menu();
+  assert.ok(list && list.id, "menu exposes an id for aria-controls");
+  assert.equal(textarea().getAttribute("aria-controls"), list.id);
+  assert.equal(textarea().getAttribute("aria-expanded"), "true");
+  assert.equal(textarea().getAttribute("aria-activedescendant"), `${list.id}-opt-0`);
+
+  await runtime.act(async () => {
+    textarea().blur();
+  });
+  assertNoMenu("blur closes mention menu");
+  assert.equal(textarea().getAttribute("aria-expanded"), null);
+});

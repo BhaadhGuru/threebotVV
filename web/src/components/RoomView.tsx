@@ -430,6 +430,8 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
   const plus = useRef<HTMLButtonElement>(null);
   const resetGroup = useRef<HTMLDivElement>(null);
   const dismissed = useRef<string | null>(null);
+  const isComposing = useRef(false);
+  const composingData = useRef("");
   const ta = useRef<HTMLTextAreaElement>(null);
   const listId = useId();
 
@@ -493,11 +495,31 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
     });
   };
 
+  const mentionCursor = (element: HTMLTextAreaElement, composing: boolean): number | null => {
+    const start = element.selectionStart;
+    const end = element.selectionEnd;
+    if (start === null && end === null) return null;
+    const base = composing ? Math.max(start ?? 0, end ?? 0) : start;
+    if (composing && base !== null && composingData.current && element.value.startsWith(composingData.current, base)) {
+      return base + composingData.current.length;
+    }
+    return base;
+  };
+
   const pick = (picked: MentionBot) => {
     const element = ta.current;
     if (!element) return;
     element.focus({ preventScroll: true });
-    replaceText(element, mentionEdit(element.value, element.selectionStart, picked), setText);
+    const cursor = mentionCursor(element, isComposing.current) ?? element.selectionStart;
+    const edit = mentionEdit(element.value, cursor, picked);
+    if (isComposing.current) {
+      isComposing.current = false;
+      composingData.current = "";
+      element.setRangeText(edit.insert, edit.from, edit.to, "end");
+      setText(element.value);
+    } else {
+      replaceText(element, edit, setText);
+    }
     setMention(null);
   };
 
@@ -643,18 +665,39 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
               enterKeyHint={mobile ? "enter" : undefined}
               className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none placeholder:text-faint"
               onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
+              onBlur={() => {
+                setFocused(false);
+                setMention(null);
+              }}
+              onInput={(event) => {
+                dismissed.current = null;
+                const target = event.currentTarget;
+                recompute(target.value, mentionCursor(target, isComposing.current));
+              }}
               onChange={(event) => {
                 dismissed.current = null;
-                const value = event.currentTarget.value;
+                const target = event.currentTarget;
+                const value = target.value;
                 setText(value);
-                recompute(value, event.currentTarget.selectionStart);
+                recompute(value, mentionCursor(target, isComposing.current));
               }}
-              onSelect={(event) => recompute(event.currentTarget.value, event.currentTarget.selectionStart)}
-              onCompositionStart={() => setMention(null)}
-              onCompositionEnd={(event) => recompute(event.currentTarget.value, event.currentTarget.selectionStart)}
+              onSelect={(event) => recompute(event.currentTarget.value, mentionCursor(event.currentTarget, isComposing.current))}
+              onCompositionStart={() => { isComposing.current = true; composingData.current = ""; }}
+              onCompositionUpdate={(event) => {
+                composingData.current = event.data ?? "";
+                const target = event.currentTarget;
+                recompute(target.value, mentionCursor(target, true));
+                queueMicrotask(() => {
+                  if (ta.current) recompute(ta.current.value, mentionCursor(ta.current, isComposing.current));
+                });
+              }}
+              onCompositionEnd={(event) => {
+                isComposing.current = false;
+                composingData.current = "";
+                recompute(event.currentTarget.value, mentionCursor(event.currentTarget, false));
+              }}
               onKeyDown={(event) => {
-                if (mention && suggestions.length > 0) {
+                if (mention && suggestions.length > 0 && !isComposing.current && !event.nativeEvent.isComposing) {
                   if (event.key === "ArrowDown") { event.preventDefault(); setMention((current) => current ? { ...current, index: (current.index + 1) % suggestions.length } : null); return; }
                   if (event.key === "ArrowUp") { event.preventDefault(); setMention((current) => current ? { ...current, index: (current.index - 1 + suggestions.length) % suggestions.length } : null); return; }
                   if (event.key === "Enter" || event.key === "Tab") {
@@ -671,7 +714,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
                   }
                 }
                 // On a phone Enter is the newline key; the send button is the only way to send.
-                if (!mobile && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                if (!mobile && event.key === "Enter" && !event.shiftKey && !isComposing.current && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   void submit();
                 }
