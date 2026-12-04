@@ -69,7 +69,7 @@ export type ModelConfirmStep = {
   onConfirm: (selection: ModelSelection) => Promise<void>;
 };
 
-export function ModelPicker({ value, onChange, trigger, triggerRef, triggerClassName, describedBy, title = "Model", note, closeOnPick = false, confirmStep }: {
+export function ModelPicker({ value, onChange, trigger, triggerRef, triggerClassName, describedBy, title = "Model", note, confirmStep }: {
   value: ModelSelection | null;
   onChange: (selection: ModelSelection) => void;
   /** Replaces the default trigger. Call `open` to show the sheet. */
@@ -79,8 +79,6 @@ export function ModelPicker({ value, onChange, trigger, triggerRef, triggerClass
   describedBy?: string;
   title?: string;
   note?: string;
-  /** Closes the sheet as soon as a model is picked, so the caller can ask what to do next. */
-  closeOnPick?: boolean;
   /** Replaces the list with a confirmation step after a pick; `onChange` is not called. */
   confirmStep?: ModelConfirmStep;
 }) {
@@ -94,7 +92,7 @@ export function ModelPicker({ value, onChange, trigger, triggerRef, triggerClass
         <ChevronRight size={15} className="go" />
       </button>
     )}
-    {open && <ModelSheet providers={providers} value={value} onChange={onChange} onClose={() => setOpen(false)} title={title} note={note} closeOnPick={closeOnPick} confirmStep={confirmStep} />}
+    {open && <ModelSheet providers={providers} value={value} onChange={onChange} onClose={() => setOpen(false)} title={title} note={note} confirmStep={confirmStep} />}
   </>;
 }
 
@@ -105,7 +103,7 @@ type ListedItem = {
   displayName: string;
 };
 
-function ModelSheet({ providers, value, onChange, onClose, title, note, closeOnPick, confirmStep }: { providers: Provider[]; value: ModelSelection | null; onChange: (selection: ModelSelection) => void; onClose: () => void; title: string; note?: string; closeOnPick: boolean; confirmStep?: ModelConfirmStep }) {
+function ModelSheet({ providers, value, onChange, onClose, title, note, confirmStep }: { providers: Provider[]; value: ModelSelection | null; onChange: (selection: ModelSelection) => void; onClose: () => void; title: string; note?: string; confirmStep?: ModelConfirmStep }) {
   const preferences = useApp((s) => s.providerModelPreferences);
   const [activeTab, setActiveTab] = useState<string>(value?.instanceId ?? providers[0]?.instanceId ?? "favorites");
   const [query, setQuery] = useState("");
@@ -185,13 +183,12 @@ function ModelSheet({ providers, value, onChange, onClose, title, note, closeOnP
     if (!targetProvider) return;
     if (targetProvider.instanceId === value?.instanceId && next.slug === value?.model) {
       // Picking what is already set changes nothing, so there is nothing to confirm.
-      if (closeOnPick || confirmStep) onClose();
+      if (confirmStep) onClose();
       return;
     }
     const selection = selectionForModel(targetProvider.instanceId, next, next.slug, targetProvider.instanceId === value?.instanceId ? value?.options : undefined);
     if (confirmStep) { setStepError(""); setStepSelection(selection); return; }
     onChange(selection);
-    if (closeOnPick) onClose();
   };
   const backToModels = () => { returning.current = true; setStepSelection(null); setStepError(""); };
   const runStep = async () => {
