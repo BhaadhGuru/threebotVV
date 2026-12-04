@@ -239,6 +239,9 @@ test("coarse landscape retains content scrolling and bounded Settings/dialog dec
     assert.equal(computed(selector).overflowX, "auto"); assert.equal(computed(selector).maxInlineSize, "100%");
   }
   assert.equal(computed("pre code").whiteSpace, "pre");
+  // A scrolling table keeps its last (prose) column a phrase wide instead of one word per line.
+  const proseColumn = sheets.find(({ name }) => name === "index.css").css.nodes.find((rule): rule is Rule => rule.type === "rule" && rule.selector === '.md-table[data-scrollable="true"] td:last-child');
+  assert.match(proseColumn?.nodes.find((declaration): declaration is Declaration => declaration.type === "decl" && declaration.prop === "min-width")?.value ?? "", /16em/);
   assert.equal(computed(".settings-modal").position, "static"); assert.equal(computed(".settings-modal").maxHeight, "100%");
   // happy-dom cannot compute dvh; inspect that declaration directly.
   const backdrop = sheets.find(({ name }) => name === "mobile-settings.css").css.nodes.find((rule): rule is Rule => rule.type === "rule" && rule.selector === ".bot-modal-backdrop");
