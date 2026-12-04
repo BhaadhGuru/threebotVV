@@ -421,7 +421,12 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     await applyOnWindows(true);
     await waitFor(async () => !(await http(workUrl + "/api/health").catch(() => null)), "CLI re-archive did not stop Work");
     const cliRemove = await command("profile", "remove", "work");
-    assert.equal(cliRemove.code, 0, cliRemove.output);
+    if (process.platform === "win32") {
+      // No SIGHUP: the running gateway could start Work again after the delete, so the CLI defers to the app.
+      assert.equal(cliRemove.code, 1);
+      assert.match(cliRemove.output, /Manage profiles/);
+      assert.equal((await http(personalUrl + "/api/profiles/work", "DELETE", undefined, { origin: personalUrl })).status, 200);
+    } else assert.equal(cliRemove.code, 0, cliRemove.output);
     assert.equal(readProfiles(root, personal.port).length, 0);
     assert.equal(existsSync(path.join(root, "profiles", "work")), false);
 
@@ -485,7 +490,7 @@ test("editProfile updates t3Token alongside name, supports t3Url changes, and en
 
   // A new T3 URL needs that environment's own token: the old one is never sent there.
   const seenByNext: string[] = [];
-  const t3Next = await startFakeT3(root, 0, { environmentId: "env-next", tokens: ["tok-next"], observeRequest: request => {
+  const t3Next = await startFakeT3(root, 0, { environmentId: "env-next", tokens: ["tok-next", "tok-next-2"], observeRequest: request => {
     if (request.authorization) seenByNext.push(request.authorization);
   } });
   t.after(() => t3Next.close());
@@ -518,7 +523,7 @@ test("editProfile updates t3Token alongside name, supports t3Url changes, and en
     /overlap/,
   );
   // A rejected edit keeps the token it had: the new one is written only with the rest.
-  await assert.rejects(editProfile(root, primaryPort, "work", { name: "", t3Token: "tok-next" }, edit), /names must be/);
+  await assert.rejects(editProfile(root, primaryPort, "work", { name: "", t3Token: "tok-next-2" }, edit), /names must be/);
   assert.equal((await readFile(path.join(root, "profiles", "work", "t3-token"), "utf8")).trim(), "tok-next");
   // Another profile's environment is refused before anything is sent to it.
   const seenByAlt: string[] = [];

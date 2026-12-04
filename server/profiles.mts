@@ -78,7 +78,7 @@ function assertNoSecretsOverlap(
   profiles: Profile[],
   excludeId?: string,
 ) {
-  if (sharesSecrets(candidateDir, primaryT3SecretsDir)) {
+  if ([candidateDir, ...(excludeId ? [profileHome(home, excludeId)] : [])].some(dir => sharesSecrets(dir, primaryT3SecretsDir))) {
     throw new Error("Choose the secrets directory of this profile's own T3 Code environment");
   }
   for (const other of profiles) {
