@@ -397,7 +397,8 @@ function RoutineDetail({ bot, task, onBack, onEdit }: { bot: Bot; task: Schedule
   const [pending, setPending] = useState<string | null>(null);
   const busy = useRef(false);
   const [error, setError] = useState("");
-  const [moveTo, setMoveTo] = useState<ModelSelection | null>(null);
+  // A failure from the model control is shown in that card, next to the control that can retry it.
+  const [errorAt, setErrorAt] = useState<"page" | "card">("page");
   const [confirmBack, setConfirmBack] = useState(false);
   const timezone = displayTimezone(useApp((s) => s.settings?.timezone ?? ""));
   // Older T3 versions keep every bound routine in the same conversation and ignore a mode.
@@ -439,36 +440,34 @@ function RoutineDetail({ bot, task, onBack, onEdit }: { bot: Bot; task: Schedule
     (destination === "own" ? picker : modelAction).current?.focus();
   }, [destination]);
   useEffect(() => {
-    if (!moveTo && !confirmBack) return;
+    if (!confirmBack) return;
     confirmBox.current?.querySelector<HTMLButtonElement>("button")?.focus();
-  }, [moveTo, confirmBack]);
+  }, [confirmBack]);
   const action = async (label: string, work: () => Promise<unknown>) => {
     if (busy.current) return;
     busy.current = true;
-    setPending(label); setError("");
+    setPending(label); setError(""); setErrorAt(label === "model" ? "card" : "page");
     try { await work(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't update this routine"); }
     finally { busy.current = false; setPending(null); }
   };
-  // In the chat, the chat owns the model; picking another one starts the move to a conversation of its own.
+  // In the chat, the chat owns the model: the move needs its own step, and the sheet asks for it.
   const chooseModel = (selection: ModelSelection) => {
-    if (destination === "chat") {
-      if (chatModel && selection.instanceId === chatModel.instanceId && selection.model === chatModel.model) { setMoveTo(null); return; }
-      setMoveTo(selection);
-      return;
-    }
+    if (destination === "chat") return;
     void action("model", async () => {
       await setRoutineModel(task, bot, selection);
       announce(`Model set to ${nameOf(selection)}.`);
     });
   };
-  const moveOut = () => {
-    if (!moveTo) return;
-    void action("move", async () => {
-      await setRoutineModel(task, bot, moveTo);
-      setMoveTo(null);
-      announce(`Moved to its own conversation on ${nameOf(moveTo)}.`);
-    });
+  // The sheet owns this step: it stays open, with the pick, until the move really worked.
+  const moveOut = async (selection: ModelSelection) => {
+    if (busy.current) throw new Error("Another change is already in progress.");
+    busy.current = true;
+    setPending("move"); setError("");
+    try {
+      await setRoutineModel(task, bot, selection);
+      announce(`Moved to its own conversation on ${nameOf(selection)}.`);
+    } finally { busy.current = false; setPending(null); }
   };
   const moveBack = () => {
     void action("back", async () => {
@@ -509,7 +508,7 @@ function RoutineDetail({ bot, task, onBack, onEdit }: { bot: Bot; task: Schedule
         else if (destination !== "chat") toast("Test run started in a new thread.");
       })}><Play size={12} fill="currentColor" />{pending === "test" || task.lastRunStatus === "running" ? "Running…" : "Test"}</Pill>}
     </div>
-    {error && <p role="alert" id="routine-error" className="mb-4 break-words text-[13px] text-danger">{error}</p>}
+    {error && errorAt === "page" && <p role="alert" id="routine-error" className="mb-4 break-words text-[13px] text-danger">{error}</p>}
     {task.blockedByPolicy && <p role="status" className="mb-4 break-words rounded-2xl bg-card px-3.5 py-3 text-[13px]">This routine can’t run: {task.blockedByPolicy}</p>}
     {ambiguous && <div className="mb-4 rounded-2xl bg-card px-3.5 py-3 text-[13px]">
       <p className="text-muted">Bot association unavailable. This project is shared, so nothing proves which Bot owns this routine.</p>
@@ -521,9 +520,16 @@ function RoutineDetail({ bot, task, onBack, onEdit }: { bot: Bot; task: Schedule
       {destination === "chat" ? <>
         <div className="flex min-w-0 items-center gap-2"><ModelLabel value={chatModel} wrap /></div>
         <p id="routine-destination-note" className="mt-1 text-[12px] leading-relaxed text-muted">{destinationNote}</p>
-        <ModelPicker value={chatModel} onChange={chooseModel} closeOnPick trigger={(open) => <button ref={modelAction} type="button" onClick={open} disabled={running} aria-describedby={`routine-destination-note${error ? " routine-error" : ""}`} className="mt-1 flex min-h-10 items-center text-[13px] text-fg hover:underline disabled:text-muted disabled:hover:no-underline max-sm:min-h-11">Use its own model…</button>} title="Model for this routine" note={`A model of its own means a conversation of its own. ${bot.name}’s chat keeps its model.`} />
+        <ModelPicker value={chatModel} onChange={chooseModel} trigger={(open) => <button ref={modelAction} type="button" onClick={open} disabled={running} aria-haspopup="dialog" aria-describedby={`routine-destination-note${error && errorAt === "card" ? " routine-error" : ""}`} className="mt-1 flex min-h-10 items-center text-[13px] text-fg hover:underline disabled:text-muted disabled:hover:no-underline max-sm:min-h-11">Use its own model…</button>} title="Model for this routine" note={`A model of its own means a conversation of its own. ${bot.name}’s chat keeps its model.`} confirmStep={{
+          title: "Move this routine to its own conversation?",
+          describe: () => <>Future runs answer in the routine’s own conversation. {bot.name}’s chat gets a one-line summary and keeps its model.</>,
+          actionLabel: "Move routine",
+          busyLabel: "Moving…",
+          unavailable: running ? "A run is in progress. You can move it when the run finishes." : undefined,
+          onConfirm: moveOut,
+        }} />
       </> : <>
-        <ModelPicker value={model} onChange={chooseModel} triggerRef={picker} triggerClassName="min-h-11" describedBy={`routine-destination-note${error ? " routine-error" : ""}`} title="Model for this routine" />
+        <ModelPicker value={model} onChange={chooseModel} triggerRef={picker} triggerClassName="min-h-11" describedBy={`routine-destination-note${error && errorAt === "card" ? " routine-error" : ""}`} title="Model for this routine" />
         <p id="routine-destination-note" className="mt-1 text-[12px] leading-relaxed text-muted">{destinationNote}</p>
       </>}
       {destination === "own" && <div className="mt-1 flex flex-wrap items-center gap-x-4">
@@ -531,13 +537,7 @@ function RoutineDetail({ bot, task, onBack, onEdit }: { bot: Bot; task: Schedule
         <button ref={backAction} type="button" onClick={() => setConfirmBack(true)} disabled={running} className="flex min-h-10 items-center text-[13px] text-fg hover:underline disabled:text-muted disabled:hover:no-underline max-sm:min-h-11">Move it back to the chat</button>
       </div>}
       {running && destination !== "new-thread" && <p className="mt-1 text-[12px] text-muted">A run is in progress. You can move it when the run finishes.</p>}
-      {moveTo && destination === "chat" && <div ref={confirmBox} className="mt-2.5 border-t border-line pt-2.5">
-        <p className="text-[13px]">Move it to its own conversation on <span className="font-medium">{nameOf(moveTo)}</span>? Future runs answer there; {bot.name}’s chat gets a one-line summary.</p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          <Pill variant="soft" disabled={pending === "move" || running} onClick={moveOut}>{pending === "move" ? "Moving…" : "Move it"}</Pill>
-          <Pill variant="soft" disabled={pending === "move"} onClick={() => { setMoveTo(null); modelAction.current?.focus(); }}>Keep it here</Pill>
-        </div>
-      </div>}
+      {error && errorAt === "card" && <p role="alert" id="routine-error" className="mt-2 break-words text-[13px] text-danger">{error}</p>}
       {confirmBack && <div ref={confirmBox} className="mt-2.5 border-t border-line pt-2.5">
         <p className="text-[13px]">Move it back to {bot.name}’s chat? Its old conversation stays open.</p>
         <div className="mt-2 flex flex-wrap gap-2">

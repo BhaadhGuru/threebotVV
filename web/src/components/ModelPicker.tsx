@@ -2,7 +2,7 @@
 // so a choice here is the same choice in T3 Code.
 import clsx from "clsx";
 import { Check, ChevronRight, Star } from "lucide-react";
-import { useState, type ReactNode, type Ref } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { applyModelPreferences, rankModelPickerSearch } from "../lib/modelPicker";
 import {
   buildProviderOptionSelectionsFromDescriptors,
@@ -17,7 +17,7 @@ import {
 import type { ModelSelection, Provider, ProviderModel } from "../lib/types";
 import { useApp } from "../store";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
-import { Modal, Switch } from "./ui";
+import { Modal, Pill, Switch } from "./ui";
 
 const FAVORITES_KEY = "threebot:favorite-models";
 
@@ -57,7 +57,21 @@ export function ModelLabel({ value, fallback = "Choose a model", wrap = false }:
   </>;
 }
 
-export function ModelPicker({ value, onChange, trigger, triggerRef, triggerClassName, describedBy, title = "Model", note, closeOnPick = false }: {
+/**
+ * A second step inside the same sheet: the pick waits for the caller's work to succeed, so the
+ * consequence is explained where the pick was made and a failure is retried without losing it.
+ */
+export type ModelConfirmStep = {
+  title: string;
+  describe: (selection: ModelSelection) => ReactNode;
+  actionLabel: string;
+  busyLabel?: string;
+  /** Why the action can't run right now (it stays disabled, the pick is kept). */
+  unavailable?: string;
+  onConfirm: (selection: ModelSelection) => Promise<void>;
+};
+
+export function ModelPicker({ value, onChange, trigger, triggerRef, triggerClassName, describedBy, title = "Model", note, confirmStep }: {
   value: ModelSelection | null;
   onChange: (selection: ModelSelection) => void;
   /** Replaces the default trigger. Call `open` to show the sheet. */
@@ -67,8 +81,8 @@ export function ModelPicker({ value, onChange, trigger, triggerRef, triggerClass
   describedBy?: string;
   title?: string;
   note?: string;
-  /** Closes the sheet as soon as a model is picked, so the caller can ask what to do next. */
-  closeOnPick?: boolean;
+  /** Replaces the list with a confirmation step after a pick; `onChange` is not called. */
+  confirmStep?: ModelConfirmStep;
 }) {
   const providers = useApp((s) => s.providers);
   const [open, setOpen] = useState(false);
@@ -80,7 +94,7 @@ export function ModelPicker({ value, onChange, trigger, triggerRef, triggerClass
         <ChevronRight size={15} className="go" />
       </button>
     )}
-    {open && <ModelSheet providers={providers} value={value} onChange={onChange} onClose={() => setOpen(false)} title={title} note={note} closeOnPick={closeOnPick} />}
+    {open && <ModelSheet providers={providers} value={value} onChange={onChange} onClose={() => setOpen(false)} title={title} note={note} confirmStep={confirmStep} />}
   </>;
 }
 
@@ -91,11 +105,20 @@ type ListedItem = {
   displayName: string;
 };
 
-function ModelSheet({ providers, value, onChange, onClose, title, note, closeOnPick }: { providers: Provider[]; value: ModelSelection | null; onChange: (selection: ModelSelection) => void; onClose: () => void; title: string; note?: string; closeOnPick: boolean }) {
+function ModelSheet({ providers, value, onChange, onClose, title, note, confirmStep }: { providers: Provider[]; value: ModelSelection | null; onChange: (selection: ModelSelection) => void; onClose: () => void; title: string; note?: string; confirmStep?: ModelConfirmStep }) {
   const preferences = useApp((s) => s.providerModelPreferences);
   const [activeTab, setActiveTab] = useState<string>(value?.instanceId ?? providers[0]?.instanceId ?? "favorites");
   const [query, setQuery] = useState("");
   const [favorites, setFavorites] = useState<Set<string>>(() => readFavoriteKeys());
+  // The step keeps the pick that waits for the caller; leaving it restores the list and its focus.
+  const [stepSelection, setStepSelection] = useState<ModelSelection | null>(null);
+  const [stepBusy, setStepBusy] = useState(false);
+  const [stepError, setStepError] = useState("");
+  const stepTitle = useRef<HTMLHeadingElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const returning = useRef(false);
+  useEffect(() => { if (stepSelection) stepTitle.current?.focus(); }, [stepSelection]);
+  useEffect(() => { if (!stepSelection && returning.current) { returning.current = false; search.current?.focus(); } }, [stepSelection]);
 
   const toggleFavorite = (instId: string, slug: string) => {
     const key = `${instId}:${slug}`;
@@ -161,11 +184,21 @@ function ModelSheet({ providers, value, onChange, onClose, title, note, closeOnP
     const targetProvider = providers.find((p) => p.instanceId === targetInstanceId);
     if (!targetProvider) return;
     if (targetProvider.instanceId === value?.instanceId && next.slug === value?.model) {
-      if (closeOnPick) onClose();
+      // Picking what is already set changes nothing, so there is nothing to confirm.
+      if (confirmStep) onClose();
       return;
     }
-    onChange(selectionForModel(targetProvider.instanceId, next, next.slug, targetProvider.instanceId === value?.instanceId ? value?.options : undefined));
-    if (closeOnPick) onClose();
+    const selection = selectionForModel(targetProvider.instanceId, next, next.slug, targetProvider.instanceId === value?.instanceId ? value?.options : undefined);
+    if (confirmStep) { setStepError(""); setStepSelection(selection); return; }
+    onChange(selection);
+  };
+  const backToModels = () => { returning.current = true; setStepSelection(null); setStepError(""); };
+  const runStep = async () => {
+    if (!stepSelection || !confirmStep || stepBusy || confirmStep.unavailable) return;
+    setStepBusy(true); setStepError("");
+    try { await confirmStep.onConfirm(stepSelection); onClose(); }
+    catch (cause) { setStepError(cause instanceof Error ? cause.message : "Couldn’t apply this change"); }
+    finally { setStepBusy(false); }
   };
 
   const setTrait = (id: string, trait: string | boolean) => {
@@ -177,12 +210,14 @@ function ModelSheet({ providers, value, onChange, onClose, title, note, closeOnP
     }
   };
 
+  const handleClose = () => { if (!stepBusy) onClose(); };
+
   return (
-    <Modal onClose={onClose} title={title} className={clsx("model-sheet w-full max-w-[calc(100vw-2rem)]", hasTraits ? "sm:w-[620px]" : "sm:w-[460px]")}>
-      {note && <p className="shrink-0 border-b border-line px-4 py-2 text-[12px] leading-relaxed text-muted">{note}</p>}
-      <div className="dialog-body flex flex-col sm:flex-row h-[480px] max-h-[75vh] p-0 overflow-hidden">
+    <Modal onClose={handleClose} title={title} className={clsx("model-sheet w-full max-w-[calc(100vw-2rem)]", hasTraits ? "sm:w-[620px]" : "sm:w-[460px]")}>
+      {note && !stepSelection && <p className="shrink-0 border-b border-line px-4 py-2 text-[12px] leading-relaxed text-muted">{note}</p>}
+      <div className={clsx("dialog-body flex flex-col sm:flex-row p-0 overflow-hidden", stepSelection ? "h-auto" : "h-[480px] max-h-[75vh]")}>
         {/* Left vertical sidebar (desktop) */}
-        {providers.length > 0 && (
+        {providers.length > 0 && !stepSelection && (
           <div className="hidden sm:flex flex-col w-12 shrink-0 border-r border-line bg-[var(--bg-card)]/40 p-1.5 gap-1.5 items-center" role="tablist" aria-label="Providers">
             <button
               type="button"
@@ -225,7 +260,7 @@ function ModelSheet({ providers, value, onChange, onClose, title, note, closeOnP
         )}
 
         {/* Mobile top tabs */}
-        {providers.length > 0 && (
+        {providers.length > 0 && !stepSelection && (
           <div className="flex sm:hidden overflow-x-auto p-2 border-b border-line gap-1.5 shrink-0" role="tablist" aria-label="Providers">
             <button
               type="button"
@@ -262,9 +297,21 @@ function ModelSheet({ providers, value, onChange, onClose, title, note, closeOnP
           </div>
         )}
 
-        {/* Center: Search + Models */}
+        {/* Center: Search + Models, or the confirmation step that replaces the list after a pick */}
         <div className="flex-1 min-w-0 flex flex-col p-3 gap-2 overflow-hidden">
+          {stepSelection && confirmStep ? <>
+            <h3 ref={stepTitle} tabIndex={-1} className="shrink-0 text-[14px] font-semibold outline-none">{confirmStep.title}</h3>
+            <div className="flex min-w-0 items-center gap-2 rounded-xl bg-card px-2.5 py-2 text-[13px]"><ModelLabel value={stepSelection} wrap /></div>
+            <p className="shrink-0 text-[13px] leading-relaxed text-muted">{confirmStep.describe(stepSelection)}</p>
+            {confirmStep.unavailable && <p className="shrink-0 text-[13px] text-muted">{confirmStep.unavailable}</p>}
+            {stepError && <p role="alert" className="shrink-0 break-words rounded-xl bg-card px-2.5 py-2 text-[13px] text-danger">{stepError}</p>}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Pill disabled={stepBusy || !!confirmStep.unavailable} onClick={() => void runStep()}>{stepBusy ? (confirmStep.busyLabel ?? "Saving…") : confirmStep.actionLabel}</Pill>
+              <Pill variant="soft" disabled={stepBusy} onClick={backToModels}>Back</Pill>
+            </div>
+          </> : <>
           <input
+            ref={search}
             className="model-search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -364,10 +411,11 @@ function ModelSheet({ providers, value, onChange, onClose, title, note, closeOnP
               ))}
             </div>
           )}
+          </>}
         </div>
 
         {/* Right traits panel (desktop) */}
-        {hasTraits && (
+        {hasTraits && !stepSelection && (
           <div className="model-traits-col hidden sm:flex flex-col w-52 shrink-0 border-l border-line p-3 gap-3 overflow-y-auto bg-[var(--bg-card)]/20">
             <div className="text-xs font-semibold text-muted tracking-wide uppercase px-1">
               {currentModel ? getDisplayModelName(currentModel) : "Options"}
