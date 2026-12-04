@@ -77,9 +77,9 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); as
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(directory, { recursive: true }); });
 const render = async (bot = alpha, threadId = bot.mainThreadId, keyed = false) => act(async () => root.render(h(Chat, { key: keyed ? bot.slug : 'chat', bot, threadId })));
 const scroller = () => host.querySelector('.chat-scroller');
-const position = () => [scroller().scrollTop, host.querySelector('pre').scrollLeft, host.querySelector('table').scrollLeft];
+const position = () => [scroller().scrollTop, host.querySelector('pre').scrollLeft, host.querySelector('.md-table-scroll').scrollLeft];
 async function scroll(target, top, left = target.scrollLeft) { await act(async () => { target.scrollTop = top; target.scrollLeft = left; target.dispatchEvent(new window.Event('scroll')); }); }
-async function readAt(top, code = 110, table = 70) { await scroll(scroller(), top); await scroll(host.querySelector('pre'), 0, code); await scroll(host.querySelector('table'), 0, table); }
+async function readAt(top, code = 110, table = 70) { await scroll(scroller(), top); await scroll(host.querySelector('pre'), 0, code); await scroll(host.querySelector('.md-table-scroll'), 0, table); }
 
 test('opening a large child bounds rendered history and earlier messages remain reachable', async () => {
   const items = Object.fromEntries(Array.from({ length: 750 }, (_, index) => {
