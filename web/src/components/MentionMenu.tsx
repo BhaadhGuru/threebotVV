@@ -55,7 +55,7 @@ export const MentionMenu = memo(function MentionMenu({
             >
               <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} size={22} />
               <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                <span className="max-w-[55%] shrink-0 truncate font-medium">{bot.name}</span>
+                <span className={clsx("truncate font-medium", bot.label && "max-w-[55%] shrink-0")}>{bot.name}</span>
                 {bot.label && <span className="min-w-0 truncate text-[12px] text-muted">{bot.label}</span>}
               </div>
             </div>

@@ -302,6 +302,8 @@ test("mobile IME composition keeps filtering mentions live and picks cleanly wit
   await keyDown("Enter");
   assert.ok(menu(), "Enter during composition does not pick or close");
   assert.equal(textarea().value, "Hi @Al");
+  await keyDown("Enter", { ctrlKey: true });
+  assert.equal(sends.length, 0, "Ctrl+Enter during composition does not send the unfinished draft");
 
   // Tapping an option during active composition replaces cleanly via setRangeText.
   await runtime.act(async () => {

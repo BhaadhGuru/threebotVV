@@ -882,12 +882,14 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
                 }
               }}
               onKeyDown={(e) => {
+                // Keys typed into an IME composition belong to the IME, not to sending or the menu.
+                if (isComposing.current || e.nativeEvent.isComposing) return;
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                   e.preventDefault();
                   submit();
                   return;
                 }
-                if (mention && suggestions.length > 0 && !isComposing.current && !e.nativeEvent.isComposing) {
+                if (mention && suggestions.length > 0) {
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
                     setMention((current) => current ? { ...current, index: (current.index + 1) % suggestions.length } : null);
@@ -912,7 +914,7 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
                   }
                 }
                 // A new line in a list item continues the list: Shift+Enter on desktop, Enter on mobile.
-                if (e.key === "Enter" && (mobile || e.shiftKey) && !isComposing.current && !e.nativeEvent.isComposing) {
+                if (e.key === "Enter" && (mobile || e.shiftKey)) {
                   const el = e.currentTarget;
                   const edit = listNewline(el.value, el.selectionStart, el.selectionEnd);
                   if (edit) {
@@ -921,7 +923,7 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
                     return;
                   }
                 }
-                if (!mobile && e.key === "Enter" && !e.shiftKey && !isComposing.current && !e.nativeEvent.isComposing) {
+                if (!mobile && e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   submit();
                 }

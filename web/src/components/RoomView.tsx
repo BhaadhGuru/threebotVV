@@ -681,7 +681,9 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
                 recompute(event.currentTarget.value, mentionCursor(event.currentTarget, false));
               }}
               onKeyDown={(event) => {
-                if (mention && suggestions.length > 0 && !isComposing.current && !event.nativeEvent.isComposing) {
+                // Keys typed into an IME composition belong to the IME, not to sending or the menu.
+                if (isComposing.current || event.nativeEvent.isComposing) return;
+                if (mention && suggestions.length > 0) {
                   if (event.key === "ArrowDown") { event.preventDefault(); setMention((current) => current ? { ...current, index: (current.index + 1) % suggestions.length } : null); return; }
                   if (event.key === "ArrowUp") { event.preventDefault(); setMention((current) => current ? { ...current, index: (current.index - 1 + suggestions.length) % suggestions.length } : null); return; }
                   if (event.key === "Enter" || event.key === "Tab") {
@@ -698,7 +700,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
                   }
                 }
                 // On a phone Enter is the newline key; the send button is the only way to send.
-                if (!mobile && event.key === "Enter" && !event.shiftKey && !isComposing.current && !event.nativeEvent.isComposing) {
+                if (!mobile && event.key === "Enter" && !event.shiftKey) {
                   event.preventDefault();
                   void submit();
                 }
