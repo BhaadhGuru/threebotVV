@@ -296,6 +296,15 @@ test("Copy reads rendered Markdown DOM, keeps visible labels and emits math once
   assert.equal(document.querySelector('[inert][aria-hidden="true"]'), null, "temporary copy DOM is removed");
 });
 
+test("Copy omits table filter toolbar and scroll hint while keeping table cells", async () => {
+  await render("bot", "| Item | Price |\n| --- | --- |\n| Pear | $30 |\n| Apple | $10 |\n| Plum | $20 |\n| Fig | $5 |");
+  await click(button("Message actions")); await click(button("Copy message"));
+  const plain = copied.at(-1) ?? "";
+  assert.match(plain, /Apple/);
+  assert.match(plain, /\$10/);
+  assert.doesNotMatch(plain, /4 \/ 4|Filter table|Scroll horizontally/);
+});
+
 test("Select Text selects the existing rendered message and leaves the browser context menu available", async () => {
   await render("bot", "# Selection heading\n\nSome **bold** text.");
   const body = host.querySelector("[data-message-body]");

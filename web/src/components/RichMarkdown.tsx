@@ -1,4 +1,4 @@
-import { Children, isValidElement, useMemo, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { Children, isValidElement, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math-extended";
@@ -54,64 +54,115 @@ function textOfNode(node: ReactNode): string {
   return "";
 }
 
+/**
+ * A wide table scrolls inside its own box. Only an overflowing table becomes a
+ * focusable group, so short tables add no tab stop; the hint under it is the
+ * visible, described cue that there are more columns. Tables with more than
+ * three body rows also offer inline filtering and column sorting.
+ */
 function RichTable({ children, node: _node, ...props }: ComponentPropsWithoutRef<"table"> & ExtraProps) {
+  const hintId = useId();
+  const scroll = useRef<HTMLDivElement>(null);
+  const [scrollable, setScrollable] = useState(false);
+  const [atEnd, setAtEnd] = useState(true);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{ col: number; dir: "asc" | "desc" } | null>(null);
+
   const parts = Children.toArray(children);
   const thead = parts.find((c) => isValidElement(c) && c.type === "thead");
   const tbody = parts.find((c) => isValidElement(c) && c.type === "tbody");
   const bodyRows = isValidElement<{ children?: ReactNode }>(tbody) ? Children.toArray(tbody.props.children) : [];
+  const interactive = isValidElement<{ children?: ReactNode }>(thead) && isValidElement<{ children?: ReactNode }>(tbody) && bodyRows.length > 3;
 
-  if (!isValidElement<{ children?: ReactNode }>(thead) || !isValidElement<{ children?: ReactNode }>(tbody) || bodyRows.length <= 3) {
-    return <table {...props}>{children}</table>;
+  const measure = () => {
+    const element = scroll.current;
+    if (!element) return;
+    const overflows = element.scrollWidth > element.clientWidth + 1;
+    setScrollable(overflows);
+    setAtEnd(!overflows || element.scrollLeft + element.clientWidth >= element.scrollWidth - 1);
+  };
+
+  useEffect(() => {
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    if (scroll.current) observer.observe(scroll.current);
+    const table = scroll.current?.firstElementChild;
+    if (table) observer.observe(table);
+    return () => observer.disconnect();
+  }, [interactive]);
+
+  useEffect(() => {
+    measure();
+  }, [query, sort]);
+
+  let headCells: ReactNode[] = [];
+  let visibleRows: ReactNode[] = bodyRows;
+  if (interactive) {
+    const headRow = Children.toArray(thead.props.children)[0];
+    headCells = isValidElement<{ children?: ReactNode }>(headRow) ? Children.toArray(headRow.props.children) : [];
+    const needle = query.trim().toLowerCase();
+    visibleRows = bodyRows
+      .filter((row) => !needle || textOfNode(row).toLowerCase().includes(needle))
+      .sort((a, b) => {
+        if (!sort) return 0;
+        const ca = isValidElement<{ children?: ReactNode }>(a) ? Children.toArray(a.props.children)[sort.col] : null;
+        const cb = isValidElement<{ children?: ReactNode }>(b) ? Children.toArray(b.props.children)[sort.col] : null;
+        const ta = textOfNode(ca).trim();
+        const tb = textOfNode(cb).trim();
+        const na = Number(ta.replace(/[$,%]/g, ""));
+        const nb = Number(tb.replace(/[$,%]/g, ""));
+        const cmp = Number.isFinite(na) && Number.isFinite(nb) && ta !== "" && tb !== "" ? na - nb : ta.localeCompare(tb);
+        return sort.dir === "asc" ? cmp : -cmp;
+      });
   }
 
-  const headRow = Children.toArray(thead.props.children)[0];
-  const headCells = isValidElement<{ children?: ReactNode }>(headRow) ? Children.toArray(headRow.props.children) : [];
-  const needle = query.trim().toLowerCase();
-
-  const visibleRows = bodyRows
-    .filter((row) => !needle || textOfNode(row).toLowerCase().includes(needle))
-    .sort((a, b) => {
-      if (!sort) return 0;
-      const ca = isValidElement<{ children?: ReactNode }>(a) ? Children.toArray(a.props.children)[sort.col] : null;
-      const cb = isValidElement<{ children?: ReactNode }>(b) ? Children.toArray(b.props.children)[sort.col] : null;
-      const ta = textOfNode(ca).trim();
-      const tb = textOfNode(cb).trim();
-      const na = Number(ta.replace(/[$,%]/g, ""));
-      const nb = Number(tb.replace(/[$,%]/g, ""));
-      const cmp = Number.isFinite(na) && Number.isFinite(nb) && ta !== "" && tb !== "" ? na - nb : ta.localeCompare(tb);
-      return sort.dir === "asc" ? cmp : -cmp;
-    });
-
   return (
-    <div className="my-2 overflow-hidden rounded-xl border border-line">
-      <div className="flex items-center justify-between gap-2 border-b border-line bg-card px-2.5 py-1.5">
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Filter table…"
-          aria-label="Filter table rows"
-          className="w-44 bg-transparent text-[12px] outline-none placeholder:text-faint"
-        />
-        <span className="text-[11px] text-muted">{visibleRows.length} / {bodyRows.length}</span>
+    <div className="md-table" data-scrollable={scrollable ? "true" : undefined} data-at-end={atEnd ? "true" : "false"}>
+      {interactive && (
+        <div className="md-table-toolbar flex items-center justify-between gap-2 border-b border-line bg-card px-2.5 py-1.5">
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter table…"
+            aria-label="Filter table rows"
+            className="w-44 bg-transparent text-[12px] outline-none placeholder:text-faint"
+          />
+          <span className="text-[11px] text-muted">{visibleRows.length} / {bodyRows.length}</span>
+        </div>
+      )}
+      <div
+        ref={scroll}
+        className="md-table-scroll"
+        role={scrollable ? "group" : undefined}
+        aria-label={scrollable ? "Table" : undefined}
+        aria-describedby={scrollable ? hintId : undefined}
+        tabIndex={scrollable ? 0 : undefined}
+        onScroll={() => {
+          const element = scroll.current;
+          if (element) setAtEnd(element.scrollLeft + element.clientWidth >= element.scrollWidth - 1);
+        }}
+      >
+        {interactive ? (
+          <table {...props}>
+            <thead>
+              <tr>
+                {headCells.map((cell, idx) => (
+                  <th key={idx} className="cursor-pointer select-none" onClick={() => setSort((s) => s?.col === idx ? { col: idx, dir: s.dir === "asc" ? "desc" : "asc" } : { col: idx, dir: "asc" })}>
+                    {isValidElement<{ children?: ReactNode }>(cell) ? cell.props.children : cell}
+                    {sort?.col === idx ? (sort.dir === "asc" ? " ▲" : " ▼") : ""}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>{visibleRows}</tbody>
+          </table>
+        ) : (
+          <table {...props}>{children}</table>
+        )}
       </div>
-      <div className="overflow-x-auto">
-        <table {...props} className="m-0 w-full">
-          <thead>
-            <tr>
-              {headCells.map((cell, idx) => (
-                <th key={idx} className="cursor-pointer select-none" onClick={() => setSort((s) => s?.col === idx ? { col: idx, dir: s.dir === "asc" ? "desc" : "asc" } : { col: idx, dir: "asc" })}>
-                  {isValidElement<{ children?: ReactNode }>(cell) ? cell.props.children : cell}
-                  {sort?.col === idx ? (sort.dir === "asc" ? " ▲" : " ▼") : ""}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>{visibleRows}</tbody>
-        </table>
-      </div>
+      {scrollable && <p className="md-table-hint" id={hintId}>Scroll horizontally for more columns.</p>}
     </div>
   );
 }
