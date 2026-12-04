@@ -334,7 +334,7 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.deepEqual([...new Set(replacement.map(entry => entry.path))], ["/.well-known/t3/environment"]);
 
     await t3Work.close();
-    t3Work = await startFakeT3(root, workPort, { environmentId: "test-work" });
+    t3Work = await startFakeT3(root, workPort, { environmentId: "test-work", observeRequest: watch });
     assert.equal((await http(workUrl + "/t3/api/auth/session", "GET", undefined, workHeaders)).body.authenticated, true);
     assert.ok(seenByOthers.length > 0, "the other environments saw no credentialed requests");
     assert.ok(!seenByOthers.some(value => value.includes(PERSONAL_TOKEN)), "Personal's T3 token reached another profile's T3 Code");
@@ -388,6 +388,15 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     const cliRenew = await command("profile", "renew-token", "work", "--t3-token-file", cliTokenFile);
     assert.equal(cliRenew.code, 0, cliRenew.output);
     assert.equal((await readFile(path.join(root, "profiles", "work", "t3-token"), "utf8")).trim(), "fixture-renewed");
+    // The CLI is done with the new token, so from here only Work's gateway sends it: SIGHUP must restart
+    // that gateway on the renewed token, not leave it on the old one.
+    if (process.platform !== "win32") {
+      const sinceRenew = seenByOthers.length;
+      await waitFor(async () => {
+        await http(workUrl + "/t3/api/auth/session", "GET", undefined, workHeaders).catch(() => null);
+        return seenByOthers.slice(sinceRenew).includes("Bearer fixture-renewed");
+      }, "Work's gateway kept its old T3 token after CLI renew-token");
+    }
 
     // Windows has no SIGHUP: the CLI says to restart, and here the API's sync stands in for that restart.
     const applyOnWindows = async (archived: boolean) => {

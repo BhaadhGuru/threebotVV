@@ -697,6 +697,8 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
     timer?: ReturnType<typeof setTimeout>;
     healthyTimer?: ReturnType<typeof setTimeout>;
     restart?: boolean;
+    /** The T3 token this gateway started with: it reads its token file only once. */
+    token?: string;
     failures: number;
     lastError: string | null;
     nextRetryAt: number | null;
@@ -707,6 +709,7 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
   const gateway = fileURLToPath(new URL("./gateway.mjs", import.meta.url));
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PATH|HOME|USER|LOGNAME|LANG|LC_.*|TZ|TMP(DIR)?|TEMP|SYSTEMROOT|SYSTEMDRIVE|COMSPEC|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_RUNTIME_DIR|NODE_EXTRA_CA_CERTS|THREEBOT_SANDBOX_.*|THREEBOT_TELEMETRY|DO_NOT_TRACK)$/i.test(key)));
   const wanted = (entry: Entry) => !stopped && running.get(entry.profile.id) === entry;
+  const currentToken = (id: string) => { try { return readFileSync(profileTokenFile(home, id), "utf8").trim(); } catch { return undefined; } };
 
   function clearEntryTimers(entry: Entry) {
     if (entry.timer) { clearTimeout(entry.timer); entry.timer = undefined; }
@@ -744,6 +747,7 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
         T3_URL: profile.t3Url, T3_TOKEN_FILE: path.join(dir, "t3-token"),
         THREEBOT_PROFILE_ENVIRONMENT: profile.environmentId, T3_SECRETS_DIR: effectiveSecretsDir(home, profile),
       };
+      entry.token = currentToken(profile.id);
       const child = spawn(process.execPath, [gateway], { stdio: ["ignore", "inherit", "inherit", "ipc"], env: {
         ...inherited, THREEBOT_HOME: dir, THREEBOT_PROFILE_ROOT: home, THREEBOT_PROFILE_ID: profile.id,
         THREEBOT_PROFILE_ROOT_PORT: String(primaryPort), HOST: "127.0.0.1", PORT: String(profile.port),
@@ -825,9 +829,9 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
     const byId = new Map(active.map(p => [p.id, p]));
     for (const [id, entry] of running) {
       const next = byId.get(id);
-      if (!next || profileConfigChanged(entry.profile, next)) {
-        stopEntry(id, entry);
-      }
+      if (!next || profileConfigChanged(entry.profile, next)) stopEntry(id, entry);
+      // A token renewed from the CLI reaches a running gateway only through this sync (SIGHUP).
+      else if (entry.child && entry.token !== currentToken(id)) reload(id);
     }
     for (const profile of active) {
       if (running.has(profile.id)) continue;
