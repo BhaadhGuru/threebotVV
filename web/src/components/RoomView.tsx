@@ -13,7 +13,7 @@ import { ComposerActions } from "./ComposerActions";
 import { usePendingAttachments } from "../lib/pendingAttachments";
 import { UserMessageText } from "./UserMessageText";
 import { ensureRoom, loadRoom, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
-import { activeMentionQuery, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
+import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
 import { replaceText } from "../lib/chatBehavior";
 import { botTextColor } from "../lib/character";
 import { roomCards, type RoomCard } from "../lib/roomCards";
@@ -495,16 +495,8 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
     });
   };
 
-  const mentionCursor = (element: HTMLTextAreaElement, composing: boolean): number | null => {
-    const start = element.selectionStart;
-    const end = element.selectionEnd;
-    if (start === null && end === null) return null;
-    const base = composing ? Math.max(start ?? 0, end ?? 0) : start;
-    if (composing && base !== null && composingData.current && element.value.startsWith(composingData.current, base)) {
-      return base + composingData.current.length;
-    }
-    return base;
-  };
+  const mentionCursor = (element: HTMLTextAreaElement, composing: boolean) =>
+    mentionCaret(element.value, element.selectionStart, element.selectionEnd, composing ? composingData.current : null);
 
   const pick = (picked: MentionBot) => {
     const element = ta.current;
@@ -669,11 +661,6 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
                 setFocused(false);
                 setMention(null);
               }}
-              onInput={(event) => {
-                dismissed.current = null;
-                const target = event.currentTarget;
-                recompute(target.value, mentionCursor(target, isComposing.current));
-              }}
               onChange={(event) => {
                 dismissed.current = null;
                 const target = event.currentTarget;
@@ -687,9 +674,6 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
                 composingData.current = event.data ?? "";
                 const target = event.currentTarget;
                 recompute(target.value, mentionCursor(target, true));
-                queueMicrotask(() => {
-                  if (ta.current) recompute(ta.current.value, mentionCursor(ta.current, isComposing.current));
-                });
               }}
               onCompositionEnd={(event) => {
                 isComposing.current = false;

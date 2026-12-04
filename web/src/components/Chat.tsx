@@ -53,7 +53,7 @@ import { ChildApprovals, ForceStop } from "./RunControls";
 import { BotThreadsCard } from "./BotThreads";
 import { MentionMenu } from "./MentionMenu";
 import { UserMessageText } from "./UserMessageText";
-import { activeMentionQuery, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
+import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
 import { useChatScroll } from "../lib/chatScroll";
 import "../mobile-chat.css";
 
@@ -590,19 +590,8 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
     });
   }, [archived, mentionCandidates]);
 
-  const mentionCursor = (el: HTMLTextAreaElement, composing: boolean): number | null => {
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    if (start === null && end === null) return null;
-    // During mobile IME composition, selectionStart (and sometimes selectionEnd) can stay at the
-    // start of the underlined word right after '@' while the browser has already inserted the
-    // composing text into el.value.
-    const base = composing ? Math.max(start ?? 0, end ?? 0) : start;
-    if (composing && base !== null && composingData.current && el.value.startsWith(composingData.current, base)) {
-      return base + composingData.current.length;
-    }
-    return base;
-  };
+  const mentionCursor = (el: HTMLTextAreaElement, composing: boolean) =>
+    mentionCaret(el.value, el.selectionStart, el.selectionEnd, composing ? composingData.current : null);
 
   const pickMention = useCallback((picked: MentionBot) => {
     const el = ta.current;
@@ -871,9 +860,6 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
                 composingData.current = e.data ?? "";
                 const target = e.currentTarget;
                 recomputeMention(target.value, mentionCursor(target, true));
-                queueMicrotask(() => {
-                  if (ta.current) recomputeMention(ta.current.value, mentionCursor(ta.current, isComposing.current));
-                });
               }}
               onCompositionEnd={(e) => {
                 isComposing.current = false;
@@ -881,11 +867,6 @@ function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceCh
                 recomputeMention(e.currentTarget.value, mentionCursor(e.currentTarget, false));
               }}
               onSelect={(e) => recomputeMention(e.currentTarget.value, mentionCursor(e.currentTarget, isComposing.current))}
-              onInput={(e) => {
-                const target = e.currentTarget;
-                mentionDismissed.current = null;
-                recomputeMention(target.value, mentionCursor(target, isComposing.current));
-              }}
               onChange={(e) => {
                 const target = e.currentTarget;
                 // Typing ends the Escape dismissal.

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   activeMentionQuery,
+  mentionCaret,
   mentionSuggestions,
   mentionEdit,
   type MentionBot,
@@ -82,4 +83,18 @@ test("mentionSuggestions matches names regardless of diacritics", () => {
   assert.deepEqual(mentionSuggestions("sof", bots).map((b) => b.slug), ["sofia"]);
   assert.deepEqual(mentionSuggestions("món", bots).map((b) => b.slug), ["monica"]);
   assert.deepEqual(mentionSuggestions("mon", bots).map((b) => b.slug), ["monica"]);
+});
+
+test("mentionSuggestions keeps kana voicing marks apart", () => {
+  const bots: MentionBot[] = [{ slug: "ka", name: "カナ", label: "" }, { slug: "ga", name: "ガナ", label: "" }];
+  assert.deepEqual(mentionSuggestions("ガ", bots).map((b) => b.slug), ["ga"]);
+});
+
+test("mentionCaret reads selectionStart outside composition and the composed word's end inside it", () => {
+  assert.equal(mentionCaret("Hi @Al", 6, 6, null), 6);
+  assert.equal(mentionCaret("Hi @Al", 4, 6, null), 4, "a desktop selection reads from its start");
+  assert.equal(mentionCaret("Hi @Al", 6, 6, "Al"), 6, "a caret already after the composed text stays put");
+  assert.equal(mentionCaret("Hi @Al", 4, 6, "Al"), 6, "selectionStart lagging at @");
+  assert.equal(mentionCaret("Hi @Al", 4, 4, "Al"), 6, "both ends lagging at @");
+  assert.equal(mentionCaret("@AlAl", 3, 3, "Al"), 3, "composed text repeated after the caret is not skipped");
 });
