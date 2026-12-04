@@ -83,7 +83,10 @@ function assertNoSecretsOverlap(
   }
   for (const other of profiles) {
     if (other.id === excludeId) continue;
-    if (sharesSecrets(candidateDir, effectiveSecretsDir(home, other))) {
+    // Removing a profile deletes its folder, so no secrets directory may sit in or around another's.
+    const theirs = [profileHome(home, other.id), ...(other.t3SecretsDir ? [other.t3SecretsDir] : [])];
+    const ours = excludeId ? [candidateDir, profileHome(home, excludeId)] : [candidateDir];
+    if (theirs.some(dir => ours.some(mine => sharesSecrets(mine, dir)))) {
       throw new Error("Choose a secrets directory that does not overlap with another profile's T3 secrets directory");
     }
   }
@@ -311,9 +314,9 @@ export async function addProfile({ home, primaryPort, primaryT3Url, primaryT3Sec
   if (existing.some(p => p.id === id)) throw new Error(`Profile ${id} already exists`);
   if (t3SecretsDir !== undefined) {
     if (!path.isAbsolute(t3SecretsDir)) throw new Error("T3 secrets directory must be an absolute path");
-    assertNoSecretsOverlap(home, t3SecretsDir, primaryT3SecretsDir, existing);
+    assertNoSecretsOverlap(home, t3SecretsDir, primaryT3SecretsDir, existing, id);
   } else {
-    assertNoSecretsOverlap(home, path.join(profileHome(home, id), "t3-secrets"), primaryT3SecretsDir, existing);
+    assertNoSecretsOverlap(home, path.join(profileHome(home, id), "t3-secrets"), primaryT3SecretsDir, existing, id);
   }
   const reserved = reservedProfilePorts(existing, primaryPort, reservedPorts);
   if (!Number.isInteger(port) || port < 1024 || port > 65535 || reserved.has(port)) throw new Error("Choose an unused profile port between 1024 and 65535");
@@ -330,7 +333,7 @@ export async function addProfile({ home, primaryPort, primaryT3Url, primaryT3Sec
       throw new Error("That profile ID, port, or T3 environment is already in use");
     }
     const candidateSecrets = t3SecretsDir ?? path.join(profileHome(home, id), "t3-secrets");
-    assertNoSecretsOverlap(home, candidateSecrets, primaryT3SecretsDir, latest);
+    assertNoSecretsOverlap(home, candidateSecrets, primaryT3SecretsDir, latest, id);
     const dir = profileHome(home, id);
     const tokenFile = path.join(dir, "t3-token");
     await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -452,6 +455,10 @@ export async function editProfile(
       throw new Error("Choose a different T3 Code environment for this profile");
     }
     nextEnvironmentId = targetEnv;
+    // Another profile's environment is never signed in to from here, not even to be refused.
+    if (readProfiles(home, primaryPort).some(p => p.id !== id && (p.t3Url === nextT3Url || p.environmentId === targetEnv))) {
+      throw new Error("Choose a different T3 Code environment for this profile");
+    }
 
     const client = new T3Client({
       baseUrl: nextT3Url,
@@ -531,10 +538,6 @@ export async function editProfile(
       }
     }
 
-    if (nextToken) {
-      await writeTokenAtomically(profileTokenFile(home, id), nextToken);
-    }
-
     const updated: Profile = {
       ...profile,
       ...profileStyle({ name: patch.name ?? profile.name, color: patch.color ?? profile.color, avatar: patch.avatar ?? profile.avatar }),
@@ -545,6 +548,8 @@ export async function editProfile(
     };
     if (nextSecretsDir) updated.t3SecretsDir = nextSecretsDir;
     else delete updated.t3SecretsDir;
+    // Last, so a rejected edit never leaves a new environment's token beside the old URL.
+    if (nextToken) await writeTokenAtomically(profileTokenFile(home, id), nextToken);
 
     await save(profiles.map(p => p.id === id ? updated : p));
     return updated;
@@ -697,6 +702,8 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
     timer?: ReturnType<typeof setTimeout>;
     healthyTimer?: ReturnType<typeof setTimeout>;
     restart?: boolean;
+    /** A start is under way: a second one would spawn a child nobody tracks. */
+    starting?: boolean;
     /** The T3 token this gateway started with: it reads its token file only once. */
     token?: string;
     failures: number;
@@ -731,6 +738,11 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
   }
 
   async function start(entry: Entry) {
+    if (entry.starting) return;
+    entry.starting = true;
+    try { await startOnce(entry); } finally { entry.starting = false; }
+  }
+  async function startOnce(entry: Entry) {
     const { profile } = entry;
     try {
       const pendingStop = stopping.get(profile.id);
@@ -787,9 +799,8 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
       child.once("error", error => {
         console.error(`Threebot profile ${profile.id}:`, error.message);
         if (!child.pid) {
-          entry.failures += 1;
-          entry.lastError = error.message;
           onExit(1, null);
+          entry.lastError = error.message;
         }
       });
     } catch (error) {

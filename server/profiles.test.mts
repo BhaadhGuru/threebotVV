@@ -512,6 +512,22 @@ test("editProfile updates t3Token alongside name, supports t3Url changes, and en
     editProfile(root, primaryPort, "work", { t3SecretsDir: path.join(otherSecrets, "sub") }),
     /overlap/,
   );
+  // Nor sit inside another profile's folder, which goes when that profile is removed.
+  await assert.rejects(
+    editProfile(root, primaryPort, "work", { t3SecretsDir: path.join(root, "profiles", "other", "secrets") }),
+    /overlap/,
+  );
+  // A rejected edit keeps the token it had: the new one is written only with the rest.
+  await assert.rejects(editProfile(root, primaryPort, "work", { name: "", t3Token: "tok-next" }, edit), /names must be/);
+  assert.equal((await readFile(path.join(root, "profiles", "work", "t3-token"), "utf8")).trim(), "tok-next");
+  // Another profile's environment is refused before anything is sent to it.
+  const seenByAlt: string[] = [];
+  const t3AltWatched = await startFakeT3(root, 0, { environmentId: "env-alt", tokens: ["tok-alt"], observeRequest: request => {
+    if (request.authorization) seenByAlt.push(request.authorization);
+  } });
+  t.after(() => t3AltWatched.close());
+  await assert.rejects(editProfile(root, primaryPort, "work", { t3Url: `http://127.0.0.1:${t3AltWatched.port}`, t3Token: "tok-alt" }, edit), /different T3 Code environment/);
+  assert.deepEqual(seenByAlt, []);
 
   // Cannot remove non-archived profile.
   await assert.rejects(removeProfile(root, primaryPort, "work"), /Archive this profile/);

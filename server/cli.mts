@@ -267,6 +267,8 @@ async function profilesCommand(args: string[], flags: Flags) {
       t3Url,
       token: primaryToken() ?? "",
     });
+    // profileConnections answers for the gateway it runs in; from here, ask whether Personal's is up.
+    if (connections.personal) connections.personal.gateway = (await health(port))?.ok ? "available" : "unavailable";
     if (flags.json) return say(JSON.stringify(connections, null, 2));
     for (const [profileId, conn] of Object.entries(connections)) {
       const gw = conn.gateway ?? "unknown";
