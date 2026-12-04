@@ -420,13 +420,12 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal((await command("profile", "archive", "work")).code, 0);
     await applyOnWindows(true);
     await waitFor(async () => !(await http(workUrl + "/api/health").catch(() => null)), "CLI re-archive did not stop Work");
+    // Only a running gateway can wait for Work's to stop, so while it runs the CLI defers to the app.
     const cliRemove = await command("profile", "remove", "work");
-    if (process.platform === "win32") {
-      // No SIGHUP: the running gateway could start Work again after the delete, so the CLI defers to the app.
-      assert.equal(cliRemove.code, 1);
-      assert.match(cliRemove.output, /Manage profiles/);
-      assert.equal((await http(personalUrl + "/api/profiles/work", "DELETE", undefined, { origin: personalUrl })).status, 200);
-    } else assert.equal(cliRemove.code, 0, cliRemove.output);
+    assert.equal(cliRemove.code, 1);
+    assert.match(cliRemove.output, /Manage profiles/);
+    assert.ok(existsSync(path.join(root, "profiles", "work")));
+    assert.equal((await http(personalUrl + "/api/profiles/work", "DELETE", undefined, { origin: personalUrl })).status, 200);
     assert.equal(readProfiles(root, personal.port).length, 0);
     assert.equal(existsSync(path.join(root, "profiles", "work")), false);
 

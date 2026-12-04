@@ -292,12 +292,11 @@ async function profilesCommand(args: string[], flags: Flags) {
   }
   if (action === "remove") {
     if (!id) fail("Usage: threebot profile remove <id>");
-    // Without SIGHUP a running gateway still manages this profile and could start it again after the
-    // delete; the app stops it first.
-    if (process.platform === "win32" && (await health(port))?.ok) fail("Threebot is running: delete the profile from Manage profiles, or stop Threebot first");
+    // A running gateway may still be stopping this profile's, and only it can wait for that: the app's
+    // Manage profiles does, so permanent deletes go there while Threebot runs.
+    if ((await health(port))?.ok) fail("Threebot is running: delete the profile from Manage profiles, or stop Threebot first");
     await removeProfile(home, port, id);
-    const reloaded = notifyGatewayProfileReload();
-    say(`Removed profile ${id}.${reloaded ? " Reloaded running gateway." : " Restart Threebot if it's running to apply."}`);
+    say(`Removed profile ${id}.`);
     return;
   }
   if (action === "renew-token") {

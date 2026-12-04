@@ -135,15 +135,17 @@ threebot profile status                        # show gateway and T3 connection 
 threebot profile add <id> --name <Name> ...    # register a new profile
 threebot profile archive <id>                  # stop a profile and mark it archived
 threebot profile restore <id>                  # unarchive a profile and start it
-threebot profile remove <id>                   # permanently delete an archived profile
+threebot profile remove <id>                   # permanently delete an archived profile (Threebot stopped)
 threebot profile renew-token <id> --t3-token-file <path>
 ```
 
-On Linux and macOS, mutating profile commands (`add`, `archive`, `restore`, `remove`, and
+On Linux and macOS, the other mutating profile commands (`add`, `archive`, `restore`, and
 `renew-token`) automatically send `SIGHUP` to a running primary gateway (via `gateway.pid`) so
 profile changes take effect without restarting the main gateway. On Windows, restart Threebot after
-these commands. Changing a profile's T3 Code URL also needs a token from that environment, and
-`remove` deletes only the profile's own folder under `profiles/`, not a custom T3 secrets directory.
+these commands. Changing a profile's T3 Code URL also needs a token from that environment. `remove` runs only
+while Threebot is stopped (otherwise use **Manage profiles → Delete**, which stops the profile's
+gateway first), and it deletes only the profile's own folder under `profiles/`, not a custom T3
+secrets directory.
 
 ### Setting up a T3 Code environment for a profile
 
