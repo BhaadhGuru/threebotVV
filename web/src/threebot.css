@@ -45,9 +45,11 @@
 .bot-row { border-radius: 16px; }
 /* A row shows its status, and its options button in the same place on hover. */
 .row-options { opacity: 0; }
+.row-options:focus-visible { opacity: 1; }
+.roster-row:has(.row-options:focus-visible) .row-status { opacity: 0; }
 @media (hover: hover) {
-  .roster-row:hover .row-options, .row-options:focus-visible { opacity: 1; }
-  .roster-row:hover .row-status, .roster-row:has(.row-options:focus-visible) .row-status { opacity: 0; }
+  .roster-row:hover .row-options { opacity: 1; }
+  .roster-row:hover .row-status { opacity: 0; }
 }
 .working-dots { position: relative; flex: none; width: 16px; height: 16px; margin-right: -4px; opacity: .5; }
 .working-dots i { --turn: 0deg; position: absolute; inset: 5.75px; border-radius: 50%; background: var(--accent); transform: rotate(var(--turn)) translateY(-5.5px); }
