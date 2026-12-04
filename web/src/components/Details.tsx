@@ -525,6 +525,7 @@ function RoutineDetail({ bot, task, onBack, onEdit }: { bot: Bot; task: Schedule
           describe: () => <>Future runs answer in the routine’s own conversation. {bot.name}’s chat gets a one-line summary and keeps its model.</>,
           actionLabel: "Move routine",
           busyLabel: "Moving…",
+          unavailable: running ? "A run is in progress. You can move it when the run finishes." : undefined,
           onConfirm: moveOut,
         }} />
       </> : <>

@@ -305,6 +305,23 @@ test('picking the model the chat already runs closes the sheet without asking',a
  assert.equal(document.querySelector('[role="dialog"]'),null);
  assert.equal(calls.some(c=>c.tag==='scheduledTasks.upsert'||c.tag==='orchestration.launchThread'),false);
 });
+test('a run that starts while the move is being confirmed holds the move until it finishes',async()=>{
+ const chatModel={instanceId:'pi',model:'chat-model',options:[]};
+ const task={...original,threadId:'thread',threadMode:'continue',modelSelection:chatModel};
+ useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel}},tasks:[structuredClone(task)],providers:[{instanceId:'pi',driver:'pi',displayName:'Pi',enabled:true,status:'ready',models:[{slug:'chat-model',name:'Chat model'},{slug:'cheap',name:'Cheap'}]}]});
+ transport=async(tag,payload)=>tag==='orchestration.launchThread'?{threadId:'routine-thread'}:{task:{...task,...payload}};
+ await render(h(LiveRoutine,{bot,task}));
+ await click(button('Use its own model…'));
+ await act(async()=>modelRow('Cheap').click());
+ await act(async()=>useApp.setState({tasks:[{...structuredClone(task),lastRunStatus:'running'}]}));
+ const dialog=document.querySelector('[role="dialog"]');
+ assert.match(dialog.textContent,/A run is in progress/,'the sheet says why the move waits');
+ assert.match(dialog.textContent,/Cheap/,'the pick is kept');
+ assert.equal(button('Move routine')?.disabled,true);
+ await act(async()=>useApp.setState({tasks:[{...structuredClone(task),lastRunStatus:'succeeded'}]}));
+ assert.equal(button('Move routine')?.disabled,false,'the move is available again once the run ends');
+ assert.equal(calls.some(c=>c.tag==='orchestration.launchThread'),false);
+});
 test('dismissing the sheet is ignored while moving a routine is in flight',async()=>{
  const chatModel={instanceId:'pi',model:'chat-model',options:[]};
  const task={...original,threadId:'thread',threadMode:'continue',modelSelection:chatModel};

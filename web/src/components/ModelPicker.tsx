@@ -66,6 +66,8 @@ export type ModelConfirmStep = {
   describe: (selection: ModelSelection) => ReactNode;
   actionLabel: string;
   busyLabel?: string;
+  /** Why the action can't run right now (it stays disabled, the pick is kept). */
+  unavailable?: string;
   onConfirm: (selection: ModelSelection) => Promise<void>;
 };
 
@@ -192,7 +194,7 @@ function ModelSheet({ providers, value, onChange, onClose, title, note, confirmS
   };
   const backToModels = () => { returning.current = true; setStepSelection(null); setStepError(""); };
   const runStep = async () => {
-    if (!stepSelection || !confirmStep || stepBusy) return;
+    if (!stepSelection || !confirmStep || stepBusy || confirmStep.unavailable) return;
     setStepBusy(true); setStepError("");
     try { await confirmStep.onConfirm(stepSelection); onClose(); }
     catch (cause) { setStepError(cause instanceof Error ? cause.message : "Couldn’t apply this change"); }
@@ -301,9 +303,10 @@ function ModelSheet({ providers, value, onChange, onClose, title, note, confirmS
             <h3 ref={stepTitle} tabIndex={-1} className="shrink-0 text-[14px] font-semibold outline-none">{confirmStep.title}</h3>
             <div className="flex min-w-0 items-center gap-2 rounded-xl bg-card px-2.5 py-2 text-[13px]"><ModelLabel value={stepSelection} wrap /></div>
             <p className="shrink-0 text-[13px] leading-relaxed text-muted">{confirmStep.describe(stepSelection)}</p>
+            {confirmStep.unavailable && <p className="shrink-0 text-[13px] text-muted">{confirmStep.unavailable}</p>}
             {stepError && <p role="alert" className="shrink-0 break-words rounded-xl bg-card px-2.5 py-2 text-[13px] text-danger">{stepError}</p>}
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              <Pill disabled={stepBusy} onClick={() => void runStep()}>{stepBusy ? (confirmStep.busyLabel ?? "Saving…") : confirmStep.actionLabel}</Pill>
+              <Pill disabled={stepBusy || !!confirmStep.unavailable} onClick={() => void runStep()}>{stepBusy ? (confirmStep.busyLabel ?? "Saving…") : confirmStep.actionLabel}</Pill>
               <Pill variant="soft" disabled={stepBusy} onClick={backToModels}>Back</Pill>
             </div>
           </> : <>
