@@ -232,10 +232,10 @@ test("mobile Details has accessible Back button with 44px target and non-cyclic 
 
 test("coarse landscape retains content scrolling and bounded Settings/dialog declarations", () => {
   viewport(844, 390, "coarse"); stylesForViewport();
-  host.innerHTML = '<section class="chat-view"><div class="chat-scroller"></div><div class="md"><pre><code>wide code</code></pre><table><tbody><tr><td>wide table</td></tr></tbody></table></div></section><div class="bot-modal-backdrop"><div data-bot-modal class="settings-modal"><div class="dialog-body"></div></div></div>';
+  host.innerHTML = '<section class="chat-view"><div class="chat-scroller"></div><div class="md"><pre><code>wide code</code></pre><div class="md-table-scroll"><table><tbody><tr><td>wide table</td></tr></tbody></table></div></div></section><div class="bot-modal-backdrop"><div data-bot-modal class="settings-modal"><div class="dialog-body"></div></div></div>';
   const computed = (selector) => getComputedStyle(host.querySelector(selector));
   assert.equal(computed(".chat-scroller").overflowX, "hidden");
-  for (const selector of ["pre", "table"]) {
+  for (const selector of ["pre", ".md-table-scroll"]) {
     assert.equal(computed(selector).overflowX, "auto"); assert.equal(computed(selector).maxInlineSize, "100%");
   }
   assert.equal(computed("pre code").whiteSpace, "pre");

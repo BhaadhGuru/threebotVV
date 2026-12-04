@@ -57,7 +57,7 @@
   }
 
   /* Large content scrolls within its block while prose and inline code wrap. */
-  .chat-view .md :where(pre, table) {
+  .chat-view .md :where(pre, .md-table-scroll) {
     min-inline-size: 0;
     max-inline-size: 100%;
     overflow-x: auto;
