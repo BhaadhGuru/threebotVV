@@ -6,7 +6,7 @@ import http, { type IncomingMessage, type OutgoingHttpHeaders, type ServerRespon
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { promises as fs, existsSync, readFileSync, watch, writeFileSync } from "node:fs";
+import { promises as fs, existsSync, readFileSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,7 +87,7 @@ import type { HttpError } from "./routes/router.mts";
 import { createDatabase } from "./db.mts";
 import { createT3Adapter } from "./t3-adapter.mts";
 import { sandboxConfig } from "./sandbox.mts";
-import { addLocalProfile, createProfileT3Guard, editProfile, isLocalProfileRequest, profileConnections, profileDirectory, readProfiles, renewProfileToken, startProfileGateways } from "./profiles.mts";
+import { addLocalProfile, createProfileT3Guard, editProfile, isLocalProfileRequest, profileConnections, profileDirectory, readProfiles, removeProfile, renewProfileToken, startProfileGateways } from "./profiles.mts";
 
 /** A browser tab as T3's preview.list reports it; only the fields used here. */
 type PreviewSession = { runtime?: string; tabId: string; navStatus?: { url?: string; title?: string } };
@@ -1551,7 +1551,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (await machineRoutes().handle(req, res, url)) return;
-    const profileRoute = /^\/api\/profiles(?:\/([a-z][a-z0-9-]{0,31}))?$/.exec(p);
+    const profileRoute = /^\/api\/profiles(?:\/([a-z][a-z0-9-]{0,31})(?:\/(restart))?)?$/.exec(p);
     // Settings → Beta → User profiles: while it's off, the default profile has no profiles at all.
     if ((profileRoute || p === "/api/profile-connections") && !(await profilesOn())) {
       if (p === "/api/profiles" && req.method === "GET") return send(res, 200, null, { "cache-control": "no-store" });
@@ -1559,13 +1559,19 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === "/api/profile-connections" && req.method === "GET") {
       if (!isLocalProfileRequest(req, profileId, cfg.port)) return send(res, 403, { error: "Check connections on the host device" });
-      const connections = await profileConnections({ home: profileRoot, profiles: readProfileList(), current: profileId, t3Url: cfg.t3Url, token });
+      const connections = await profileConnections({
+        home: profileRoot, profiles: readProfileList(), current: profileId, t3Url: cfg.t3Url, token,
+        gatewayStatus: managedProfiles?.status(),
+      });
       return send(res, 200, { connections }, { "cache-control": "no-store" });
     }
     if (profileRoute) {
       const id = profileRoute[1];
+      const subAction = profileRoute[2];
       const local = isLocalProfileRequest(req, profileId, cfg.port);
-      const directory = () => profileDirectory(readProfileList(), profileRootPort, profileId, profileRoot);
+      const directory = () => profileDirectory(readProfileList(), profileRootPort, profileId, profileRoot, {
+        includeConnectionDetails: !secondaryProfile && local,
+      });
       if (!id && req.method === "GET") return send(res, 200, local ? directory() : null, { "cache-control": "no-store" });
       if (!local || secondaryProfile || !sameOriginRequest(req, { allowed: originPolicy.allowed })) return send(res, 403, { error: "Manage profiles from the default profile on this device" });
       try {
@@ -1574,21 +1580,48 @@ const server = http.createServer(async (req, res) => {
           const { name, color, avatar, t3Url, token: newToken, t3SecretsDir } = await readBody(req, 8192);
           const created = await addLocalProfile({ home: profileRoot, primaryPort: cfg.port, primaryT3Url: cfg.t3Url, primaryT3SecretsDir: cfg.t3SecretsDir, primaryToken: token,
             reservedPorts: exposure.tailnetPort ? [exposure.tailnetPort] : [], name, color, avatar, t3Url, token: newToken, t3SecretsDir });
-          managedProfiles?.sync(readProfileList());
+          await syncProfileGateways();
           return send(res, 201, { ...directory(), created: created.id }, { "cache-control": "no-store" });
         }
-        if (id && req.method === "PATCH") {
+        if (id && subAction === "restart" && req.method === "POST") {
+          const target = readProfileList().find(profile => profile.id === id && !profile.archived);
+          if (!target) return send(res, 404, { error: "Active additional profile not found" });
+          await syncProfileGateways();
+          managedProfiles?.restart(id);
+          return send(res, 200, directory(), { "cache-control": "no-store" });
+        }
+        if (id && !subAction && req.method === "PATCH") {
           requireJson(req);
-          const { name, color, avatar, archived, t3Token } = await readBody(req, 8192);
-          if (t3Token !== undefined) {
-            if ([name, color, avatar, archived].some(value => value !== undefined)) return send(res, 400, { error: "Renew the T3 Code token separately" });
+          const { name, color, avatar, archived, t3Token, port, t3Url, t3SecretsDir } = await readBody(req, 8192);
+          const isStandaloneTokenRenewal = t3Token !== undefined
+            && [name, color, avatar, archived, port, t3Url, t3SecretsDir].every(value => value === undefined);
+          if (isStandaloneTokenRenewal) {
             await renewProfileToken(profileRoot, cfg.port, id, t3Token, token);
             managedProfiles?.reload(id);
             return send(res, 200, directory(), { "cache-control": "no-store" });
           }
           if (archived !== undefined && typeof archived !== "boolean") return send(res, 400, { error: "Invalid archive state" });
-          await editProfile(profileRoot, cfg.port, id, { name, color, avatar, archived });
-          managedProfiles?.sync(readProfileList());
+          await editProfile(profileRoot, cfg.port, id, {
+            name, color, avatar, archived, port, t3Url, t3SecretsDir, t3Token,
+          }, {
+            primaryT3Url: cfg.t3Url,
+            primaryT3SecretsDir: cfg.t3SecretsDir,
+            primaryToken: token,
+            reservedPorts: exposure.tailnetPort ? [exposure.tailnetPort] : [],
+          });
+          await syncProfileGateways();
+          if (t3Token !== undefined) managedProfiles?.reload(id);
+          return send(res, 200, directory(), { "cache-control": "no-store" });
+        }
+        if (id && !subAction && req.method === "DELETE") {
+          // Only an archived profile can go, and its gateway is already stopping; never stop a running one here.
+          if (!readProfileList().some(profile => profile.id === id && profile.archived)) return send(res, 400, { error: "Archive this profile before deleting it" });
+          await managedProfiles?.stopAndWait(id);
+          try {
+            await removeProfile(profileRoot, cfg.port, id);
+          } finally {
+            await syncProfileGateways();
+          }
           return send(res, 200, directory(), { "cache-control": "no-store" });
         }
         return send(res, 405, { error: "Method not allowed" });
@@ -2063,29 +2096,39 @@ if (envTailnet) {
 }
 // Tailscale and Cloudflare links switched on in Settings come back with the gateway.
 if (!secondaryProfile) remoteAccess.boot().catch((e) => console.error("remote access", e));
+const pidFile = path.join(dataRoot, "gateway.pid");
 function stopGateway() {
   managedProfiles?.stop();
   events.closeAll();
   remoteAccess.stop();
   try { db.close(); } catch {}
+  // Only our own PID: a newer gateway may already have written its own.
+  if (!secondaryProfile) { try { if (readFileSync(pidFile, "utf8").trim() === String(process.pid)) unlinkSync(pidFile); } catch {} }
   process.exit(0);
 }
 for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, stopGateway);
+if (!secondaryProfile && process.platform !== "win32") {
+  process.on("SIGHUP", () => {
+    syncProfileGateways().catch((error) => console.error("Could not reload Threebot profiles:", error));
+  });
+}
 onProfileDisconnect = stopGateway;
-// An update this gateway's predecessor started either worked or rolled back; record which for the app.
-await autoUpdate.settle().catch((error) => console.error("auto-update: couldn't read its state", error));
-// Copies that can update themselves check on their own, so the sidebar's update button shows without
-// anyone opening Settings, and an automatic update can start. The checker answers from its stored
-// result until a check is due; the automatic update acts once per new answer.
-if (selfUpdating) startUpdateChecks(() => checkUpdates().then(autoUpdate.consider).catch((error) => console.error("auto-update failed", error)));
-telemetry.start();
+if (!secondaryProfile) {
+  // An update this gateway's predecessor started either worked or rolled back; record which for the app.
+  await autoUpdate.settle().catch((error) => console.error("auto-update: couldn't read its state", error));
+  // Copies that can update themselves check on their own, so the sidebar's update button shows without
+  // anyone opening Settings, and an automatic update can start. The checker answers from its stored
+  // result until a check is due; the automatic update acts once per new answer.
+  if (selfUpdating) startUpdateChecks(() => checkUpdates().then(autoUpdate.consider).catch((error) => console.error("auto-update failed", error)));
+  telemetry.start();
+}
 server.listen(cfg.port, cfg.host, () => {
   console.log(`bot gateway on http://${cfg.host}:${cfg.port} → T3 ${cfg.t3Url}, bots in ${cfg.botsRoot}`);
   syncProfileGateways().catch((error) => console.error("Could not start Threebot profiles:", error));
-  // Windows restarts the gateway by PID: it has no service manager to ask. A read-only home only
-  // costs that restart, so a failed write stays quiet.
-  if (process.platform === "win32") {
-    try { writeFileSync(path.join(dataRoot, "gateway.pid"), String(process.pid)); } catch { /* best effort */ }
+  // Windows restarts the gateway by PID (it has no service manager to ask), and `threebot profile`
+  // finds it here to send SIGHUP elsewhere. A read-only home only costs those, so a failed write stays quiet.
+  if (!secondaryProfile) {
+    try { writeFileSync(pidFile, String(process.pid)); } catch { /* best effort */ }
   }
 });
 // A room turn that was running when the gateway stopped does not resume.

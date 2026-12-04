@@ -124,6 +124,29 @@ shows whether each T3 Code environment and Threebot gateway is available. If a p
 expires, use **Renew T3 Code token**. Threebot checks the environment's identity before accepting
 the token or forwarding requests.
 
+### Profile CLI commands
+
+Use `threebot profile` (or `node server/cli.mjs profile` from a source checkout) to manage profiles
+from a terminal:
+
+```sh
+threebot profile list                          # list profiles, URLs, and archive state
+threebot profile status                        # show gateway and T3 connection status
+threebot profile add <id> --name <Name> ...    # register a new profile
+threebot profile archive <id>                  # stop a profile and mark it archived
+threebot profile restore <id>                  # unarchive a profile and start it
+threebot profile remove <id>                   # permanently delete an archived profile (Threebot stopped)
+threebot profile renew-token <id> --t3-token-file <path>
+```
+
+On Linux and macOS, the other mutating profile commands (`add`, `archive`, `restore`, and
+`renew-token`) automatically send `SIGHUP` to a running primary gateway (via `gateway.pid`) so
+profile changes take effect without restarting the main gateway. On Windows, restart Threebot after
+these commands. Changing a profile's T3 Code URL also needs a token from that environment. `remove` runs only
+while Threebot is stopped (otherwise use **Manage profiles → Delete**, which stops the profile's
+gateway first), and it deletes only the profile's own folder under `profiles/`, not a custom T3
+secrets directory.
+
 ### Setting up a T3 Code environment for a profile
 
 First run a second T3 Code environment. Give it a different data directory and port, and keep the

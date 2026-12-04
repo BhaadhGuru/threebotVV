@@ -10,7 +10,17 @@ import { buildOnce, domWindow, entryChunk } from "./support.mts";
 
 type ProfileDirectory = {
   current: string;
-  entries: Array<{ id: string; name: string; url: string; color?: string; avatar?: string; archived?: boolean }>;
+  entries: Array<{
+    id: string;
+    name: string;
+    url: string;
+    port?: number;
+    color?: string;
+    avatar?: string;
+    archived?: boolean;
+    t3Url?: string;
+    t3SecretsDir?: string;
+  }>;
 };
 
 const channels: MessageChannel[] = [];
@@ -100,7 +110,7 @@ const setInput = async (el: HTMLInputElement | null | undefined, value: string) 
 const findButton = (text: string, scope: ParentNode = document) =>
   [...scope.querySelectorAll("button")].find((el) => el.textContent?.trim() === text);
 const inputByLabel = (labelText: string, scope: ParentNode = document): HTMLInputElement | undefined => {
-  const label = [...scope.querySelectorAll("label")].find((el) => el.textContent?.includes(labelText));
+  const label = [...scope.querySelectorAll("label")].find((el) => el.textContent?.trim().startsWith(labelText));
   return label?.querySelector("input") ?? undefined;
 };
 
@@ -485,4 +495,177 @@ test("MobileDialog with localOnly shows local-only message and hides Tailscale a
   assert.match(dialogText, /Personal profile/);
   assert.doesNotMatch(dialogText, /Tailscale/);
   assert.doesNotMatch(dialogText, /Cloudflare/);
+});
+
+test("ProfileSwitcher shows online/offline status dots and opens manager in a new tab from secondary profiles", async () => {
+  const secondaryDirectory: ProfileDirectory = {
+    current: "work",
+    entries: [
+      { id: "personal", name: "Personal", url: "http://127.0.0.1:3780" },
+      { id: "work", name: "Work", url: "http://work.threebot.localhost:3781", color: "blue", avatar: "work" },
+      { id: "lab", name: "Lab", url: "http://lab.threebot.localhost:3782" },
+    ],
+  };
+  handler = async (url) => {
+    if (url === "/api/profiles") return Response.json(secondaryDirectory);
+    if (url === "/api/profile-connections") {
+      return Response.json({
+        connections: {
+          personal: { url: "http://127.0.0.1:3773", status: "connected", gateway: "available" },
+          work: { url: "http://127.0.0.1:4773", status: "connected", gateway: "available" },
+          lab: { url: "http://127.0.0.1:5773", status: "offline", gateway: "unavailable" },
+        },
+      });
+    }
+    throw new Error(`Unexpected ${url}`);
+  };
+  const opened: Array<{ url: unknown; target: unknown; features: unknown }> = [];
+  const origOpen = window.open;
+  window.open = ((url?: string | URL, target?: string, features?: string) => {
+    opened.push({ url, target, features });
+    return null;
+  }) as typeof window.open;
+
+  try {
+    await render(h(ProfileSwitcher));
+    await click(document.querySelector('[aria-label^="Switch profile"]'));
+
+    const items = [...document.querySelectorAll('[role="menuitem"]')];
+    const personalItem = items.find((el) => el.textContent?.includes("Personal"));
+    const labItem = items.find((el) => el.textContent?.includes("Lab"));
+    assert.equal(personalItem?.querySelector('[data-status]')?.getAttribute("data-status"), "online");
+    assert.equal(labItem?.querySelector('[data-status]')?.getAttribute("data-status"), "offline");
+    assert.match(labItem?.textContent ?? "", /Offline/);
+
+    await click(items.find((el) => el.textContent?.includes("Manage profiles")));
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].url, "http://127.0.0.1:3780/?profiles=manage");
+    assert.equal(opened[0].target, "_blank");
+    assert.equal(opened[0].features, "noopener");
+  } finally {
+    window.open = origOpen;
+  }
+});
+
+test("ProfileManager surfaces gatewayError diagnostics, Restart button, connection editing, and permanent Delete", async () => {
+  let directoryState: ProfileDirectory = {
+    current: "personal",
+    entries: [
+      { id: "personal", name: "Personal", url: "http://127.0.0.1:3780" },
+      { id: "work", name: "Work", url: "http://work.threebot.localhost:3781", port: 3781, t3Url: "http://127.0.0.1:4773", t3SecretsDir: "/tmp/work-secrets" },
+      { id: "old", name: "Old", url: "http://old.threebot.localhost:3782", archived: true },
+    ],
+  };
+  handler = async (url, init) => {
+    if (url === "/api/profile-connections") {
+      return Response.json({
+        connections: {
+          personal: { url: "http://127.0.0.1:3773", status: "connected", gateway: "available" },
+          work: { url: "http://127.0.0.1:4773", status: "offline", gateway: "unavailable", gatewayError: "Port 3781 in use", retryInMs: 5000 },
+          old: { url: "http://127.0.0.1:5773", status: "archived", gateway: "archived" },
+        },
+      });
+    }
+    if (url === "/api/profiles/work/restart" && init.method === "POST") {
+      return Response.json(directoryState);
+    }
+    if (url === "/api/profiles/work" && init.method === "PATCH") {
+      const patch = JSON.parse(String(init.body));
+      directoryState = {
+        ...directoryState,
+        entries: directoryState.entries.map((e) => e.id === "work" ? { ...e, ...patch } : e),
+      };
+      return Response.json(directoryState);
+    }
+    if (url === "/api/profiles/old" && init.method === "DELETE") {
+      directoryState = {
+        ...directoryState,
+        entries: directoryState.entries.filter((e) => e.id !== "old"),
+      };
+      return Response.json(directoryState);
+    }
+    throw new Error(`Unexpected ${url}`);
+  };
+
+  function Harness() {
+    const [pane, setPane] = useState("manage");
+    const [directory, setDirectory] = useState(directoryState);
+    return pane ? h(ProfileManager, { pane, setPane, directory, setDirectory, startup: false, setStartup: () => {} }) : null;
+  }
+  await render(h(Harness));
+
+  const workRow = [...document.querySelectorAll("li")].find((li) => li.textContent?.includes("Work"));
+  assert.match(workRow?.textContent ?? "", /Port 3781 in use/);
+  assert.match(workRow?.textContent ?? "", /Retrying in 5s/);
+
+  // Restart button
+  await click(findButton("Restart", workRow));
+  assert.ok(calls.some((c) => c.url === "/api/profiles/work/restart" && c.method === "POST"));
+
+  // Edit connection fields
+  await click(document.querySelector('button[aria-label="Edit Work"]'));
+  await setInput(inputByLabel("Profile port"), "3791");
+  await setInput(inputByLabel("T3 Code URL"), "http://127.0.0.1:4883");
+  await setInput(inputByLabel("T3 secrets directory (optional)"), "/tmp/work-secrets-v2");
+  await click(findButton("Save"));
+  assert.deepEqual(calls.find((c) => c.url === "/api/profiles/work" && c.method === "PATCH")?.body, {
+    name: "Work",
+    color: "slate",
+    avatar: "initials",
+    port: 3791,
+    t3Url: "http://127.0.0.1:4883",
+    t3SecretsDir: "/tmp/work-secrets-v2",
+  });
+
+  // Permanent delete for archived Old
+  const oldRow = [...document.querySelectorAll("li")].find((li) => li.textContent?.includes("Old"));
+  await click(findButton("Delete", oldRow));
+  assert.match(document.querySelector('[role="dialog"]')?.textContent ?? "", /Permanently delete Old/);
+  await click(findButton("Delete permanently"));
+  assert.ok(calls.some((c) => c.url === "/api/profiles/old" && c.method === "DELETE"));
+  assert.equal(document.querySelector('[role="dialog"]')?.textContent?.includes("Old"), false);
+});
+
+test("ProfileManager submits new t3Token alongside style edits without changing t3Url", async () => {
+  let directoryState: ProfileDirectory = {
+    current: "personal",
+    entries: [
+      { id: "personal", name: "Personal", url: "http://127.0.0.1:3780" },
+      { id: "work", name: "Work", url: "http://work.threebot.localhost:3781", port: 3781, color: "blue", avatar: "work", t3Url: "http://127.0.0.1:4773" },
+    ],
+  };
+  handler = async (url, init) => {
+    if (url === "/api/profile-connections") return Response.json({ connections: {} });
+    if (url === "/api/profiles/work" && init.method === "PATCH") {
+      const patch = JSON.parse(String(init.body));
+      directoryState = {
+        ...directoryState,
+        entries: directoryState.entries.map((e) => e.id === "work" ? { ...e, name: patch.name, color: patch.color, avatar: patch.avatar } : e),
+      };
+      return Response.json(directoryState);
+    }
+    throw new Error(`Unexpected ${url}`);
+  };
+
+  function Harness() {
+    const [pane, setPane] = useState("manage");
+    const [directory, setDirectory] = useState(directoryState);
+    return pane ? h(ProfileManager, { pane, setPane, directory, setDirectory, startup: false, setStartup: () => {} }) : null;
+  }
+  await render(h(Harness));
+
+  await click(document.querySelector('button[aria-label="Edit Work"]'));
+  await setInput(inputByLabel("Profile name"), "Work Reauthed");
+  await setInput(inputByLabel("New T3 Code access token (needed to change the URL)"), "  tok-refreshed-42  ");
+  await click(findButton("Save"));
+
+  const patchCall = calls.find((c) => c.url === "/api/profiles/work" && c.method === "PATCH");
+  assert.deepEqual(patchCall?.body, {
+    name: "Work Reauthed",
+    color: "blue",
+    avatar: "work",
+    t3Token: "tok-refreshed-42",
+  });
+  assert.match(document.querySelector('[role="dialog"]')?.textContent ?? "", /Manage profiles/);
+  assert.match(document.querySelector('[role="dialog"]')?.textContent ?? "", /Work Reauthed/);
 });
