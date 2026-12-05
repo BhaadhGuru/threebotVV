@@ -98,7 +98,9 @@
   .new-bot-sheet .new-bot-preview { padding-top: clamp(16px, 8.7vh, 80px); }
   .new-bot-sheet .new-bot-name { font-size: 22px !important; }
   .new-bot-sheet .bot-modal-header .bot-modal-title { font-size: 18px; }
+  .new-bot-sheet .dialog-footer { flex-direction: column; gap: 6px; }
   .new-bot-sheet .dialog-footer > button { font-size: 18px; }
+  .new-bot-sheet .dialog-footer > .new-bot-from-project { margin-inline: auto; font-size: 14px; }
   .edit-bot-sheet .edit-bot-avatar { margin-bottom: 22px; }
   .edit-bot-sheet .edit-bot-name { font-size: 18px !important; }
 }
@@ -116,6 +118,7 @@
   .new-bot-sheet .avatar-colors button { width: 24px; height: 24px; }
   .new-bot-sheet .dialog-footer { justify-content: flex-end; border-top: 1px solid var(--border); padding: 12px; }
   .new-bot-sheet .dialog-footer > button { width: auto; height: 32px; font-size: 13px; }
+  .new-bot-sheet .dialog-footer > button.new-bot-from-project { height: 32px; }
 }
 
 /* Objects wrap in a grid that fits the card, so no tile is ever cut off at its edge. */

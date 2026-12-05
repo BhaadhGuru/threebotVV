@@ -752,12 +752,69 @@ test("New Bot keeps a live draft avatar and disables creation for empty or white
   assert.equal(create.disabled, true);
   await input(name, "   "); assert.equal(create.disabled, true);
   await input(name, "New lab Bot"); assert.equal(create.disabled, false);
+  await click(document.querySelector(".new-bot-more-toggle"));
   assert.equal(document.querySelectorAll(".new-bot-sheet > .dialog-body .avatar-shapes button").length,14);
   await click(labeled("Edit Bot avatar"));
   await click(document.querySelector('.avatar-editor-sheet [aria-label="blue"]')); assert.equal(document.querySelector('.avatar-editor-sheet [aria-label="blue"]').getAttribute("aria-pressed"), "true");
   assert.equal(document.querySelectorAll(".avatar-editor-sheet .avatar-shapes button").length, 14);
   assert.equal(document.querySelectorAll(".avatar-editor-sheet .avatar-colors button").length, 12, "eleven swatches and the custom one");
   assert.equal(requests.length, 0, "editing the draft has no external writes");
+});
+
+test("New Bot opens collapsed, and More options still saves every field and imports", async (t) => {
+  useApp.setState({ bots: { existing: { slug: "existing", name: "Existing", shape: "sphere", color: "teal", createdAt: "2026-01-01", mainThreadId: null } }, settings: { ...settings, sections: ["Work"] } });
+  t.mock.method(t3, "dispatch", async () => ({}));
+  const posted = [];
+  const handleSettings = handleRequest;
+  handleRequest = async (url, init) => {
+    if (url === "/api/bots" && init.method === "POST") { const body = JSON.parse(init.body); posted.push(body); return Response.json({ slug: "made", createdAt: "2026-01-02", mainThreadId: "thread-made", ...body }); }
+    if (url === "/api/bots") return Response.json({ bots: [] });
+    return handleSettings(url, init);
+  };
+  await render(h(NewBotDialog));
+  const toggle = () => document.querySelector<HTMLButtonElement>(".new-bot-more-toggle");
+  // Collapsed by default: only the avatar, the name, "What is it for?" and Create.
+  assert.equal(toggle().getAttribute("aria-expanded"), "false");
+  for (const hidden of ["Section", "Import a Bot file"]) assert.equal(labeled(hidden), null, `${hidden} is behind More options`);
+  assert.equal(button("Code Reviewer"), undefined);
+  assert.equal(document.querySelector(".new-bot-sheet .avatar-shapes"), null);
+  assert.equal(document.querySelectorAll(".new-bot-sheet textarea").length, 0);
+  assert.doesNotMatch(document.body.textContent, /One line\. It appears|change all of this later/);
+  await input(labeled("Name your Bot"), "Quick");
+  await input(labeled("What is it for?"), "Typing does not open it");
+  assert.equal(toggle().getAttribute("aria-expanded"), "false", "typing never expands More options");
+
+  await click(toggle());
+  assert.equal(toggle().getAttribute("aria-expanded"), "true");
+  // Import fills every field from a bundle.
+  const file = new window.File([JSON.stringify({ format: "threebot-bot-v1", name: "Imported", label: "From a file", shape: "gem", color: "blue", does: "Imported does", doesNot: "Imported doesNot", style: "Imported style" })], "bot.threebot.json", { type: "application/json" });
+  const picker = labeled<HTMLInputElement>("Import a Bot file");
+  await act(async () => { Object.defineProperty(picker, "files", { value: [file], configurable: true }); picker.dispatchEvent(new window.Event("change", { bubbles: true })); });
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.equal(labeled<HTMLInputElement>("Name your Bot").value, "Imported");
+  assert.deepEqual([...document.querySelectorAll<HTMLTextAreaElement>(".new-bot-sheet textarea")].map((el) => el.value), ["Imported does", "Imported doesNot"]);
+  // Then edit each field by hand.
+  const [does, doesNot] = [...document.querySelectorAll(".new-bot-sheet textarea")];
+  await input(does, "Review diffs");
+  await input(doesNot, "Never merge");
+  await input(document.querySelector('.new-bot-sheet input[placeholder="Spanish, direct, technical."]'), "Short");
+  await select("Section", "section:Work");
+  const shapeButton = document.querySelector('.new-bot-sheet .avatar-shapes button[data-shape="star"]');
+  await click(shapeButton);
+  assert.equal(shapeButton.getAttribute("aria-pressed"), "true");
+  // Collapsing keeps what was typed, and nothing reopens it.
+  await click(toggle());
+  assert.equal(toggle().getAttribute("aria-expanded"), "false");
+  await input(labeled("Name your Bot"), "Saved Bot");
+  assert.equal(toggle().getAttribute("aria-expanded"), "false");
+  await click(button("Create"));
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].name, "Saved Bot");
+  assert.equal(posted[0].label, "From a file");
+  assert.equal(posted[0].section, "Work");
+  assert.equal(posted[0].instructions, "## What this Bot does\nReview diffs\n\n## What this Bot doesn't do\nNever merge\n\n## How this Bot talks\nShort\n");
+  assert.equal(posted[0].shape, "star");
+  assert.equal(posted[0].color, "blue", "the imported color is kept");
 });
 
 test("Payments reports its unsupported boundary and never offers card entry", async () => {
@@ -925,6 +982,7 @@ test("New Bot saves chosen and new sections, and the sidebar menu toggles Bot Cr
   for (const [name, choice, newName] of [["Existing", "Work", ""], ["New", "New section…", " Research "], ["Reuse", "New section…", "research"]]) {
     await render(h(NewBotDialog, { key: name }));
     await input(labeled("Name your Bot"), name);
+    await click(document.querySelector(".new-bot-more-toggle"));
     const picker = labeled<HTMLSelectElement>("Section");
     assert.ok(picker);
     assert.equal(picker.selectedOptions[0].textContent, "Unassigned");

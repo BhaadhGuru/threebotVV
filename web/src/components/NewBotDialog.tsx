@@ -31,6 +31,8 @@ export function NewBotDialog() {
   const [style, setStyle] = useState("");
   const [avatar, setAvatar] = useState<AvatarDraft>({ ...DEFAULT_AVATAR });
   const [picker, setPicker] = useState(false);
+  // "More options" starts collapsed and only the person opens or closes it.
+  const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const close = () => openDialog(null);
   const instructions = composeBotInstructions({ does, doesNot, style });
@@ -92,50 +94,49 @@ export function NewBotDialog() {
             placeholder="Name your Bot"
             className="new-bot-name mt-4 h-10 w-full rounded-xl border border-line bg-transparent text-center text-[14px] outline-none placeholder:text-faint focus:border-line-strong"
           />
-          <span className="relative mt-2 block w-full">
-          <select aria-label="Section" value={sectionChoice} disabled={busy} onChange={(e) => setSectionChoice(e.target.value)} className="new-bot-section h-9 w-full rounded-xl border border-line px-9 text-[14px] outline-none focus:border-line-strong">
-            <option value="">Unassigned</option>
-            {sections?.map((section) => <option key={section} value={SECTION_PREFIX + section}>{section}</option>)}
-            <option value="new">New section…</option>
-          </select>
-          <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" />
-          </span>
-          {newSection && <input
-            aria-label="Section name"
-            placeholder="Section name"
-            value={sectionName}
-            disabled={busy}
-            onChange={(e) => setSectionName(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && create()}
-            className="mt-2 h-9 w-full rounded-xl border border-line bg-transparent px-3 text-[13px] outline-none placeholder:text-faint focus:border-line-strong"
-          />}
           <input
-            aria-label="What is this Bot for?"
+            aria-label="What is it for?"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && create()}
-            placeholder="What is this Bot for? (optional)"
+            placeholder="What is it for? (optional)"
             className="new-bot-role mt-1 h-8 w-full border-0 bg-transparent text-center text-[13px] text-muted outline-none placeholder:text-faint focus:text-fg"
           />
-          <p className="new-bot-role-hint mt-0.5 text-center text-[11.5px] text-muted">One line. It appears under the Bot's name.</p>
-          <div className="mt-3 flex w-full flex-wrap items-center justify-center gap-1.5">
-            {BOT_TEMPLATES.map((tpl) => (
-              <button key={tpl.id} type="button" onClick={() => applyTemplate(tpl)} disabled={busy} className="rounded-full border border-line px-2.5 py-1 text-[11.5px] text-muted hover:bg-hover hover:text-fg">
-                {tpl.name}
-              </button>
-            ))}
-            <label className="cursor-pointer rounded-full border border-line px-2.5 py-1 text-[11.5px] text-muted hover:bg-hover hover:text-fg">
-              Import…
-              <input type="file" accept=".json,.threebot.json" className="hidden" onChange={(e) => { void importBundle(e.target.files?.[0]); e.target.value = ""; }} />
-            </label>
-          </div>
         </div>
-        <details className="new-bot-more mx-5 mt-2 rounded-xl border border-line bg-card">
-          <summary className="new-bot-more-summary flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 text-[13.5px] text-fg [&::-webkit-details-marker]:hidden">
-            <ChevronRight size={14} className="new-bot-more-chevron transition-transform text-muted" /> Add more detail
-            <span className="ml-auto text-[12px] font-normal text-muted">Optional</span>
-          </summary>
-          <div className="space-y-3 border-t border-line px-3 py-3">
+        <div className="new-bot-more mx-5 mt-2">
+          <button type="button" aria-expanded={more} aria-controls="new-bot-more-panel" onClick={() => setMore(!more)} className="new-bot-more-toggle flex min-h-11 w-full items-center gap-2 rounded-xl px-3 text-left text-[13.5px] text-muted hover:bg-hover hover:text-fg">
+            <ChevronRight size={14} aria-hidden="true" className={more ? "shrink-0 rotate-90 transition-transform" : "shrink-0 transition-transform"} /> <span className="shrink-0 whitespace-nowrap">More options</span>
+            <span className="ml-auto min-w-0 truncate text-[12px] font-normal text-faint">Section, role, instructions, look</span>
+          </button>
+          {more && <div id="new-bot-more-panel" className="new-bot-more-panel space-y-3 px-1 pt-2 pb-1">
+            <span className="relative block w-full">
+              <select aria-label="Section" value={sectionChoice} disabled={busy} onChange={(e) => setSectionChoice(e.target.value)} className="new-bot-section h-9 w-full rounded-xl border border-line px-9 text-[14px] outline-none focus:border-line-strong">
+                <option value="">Unassigned</option>
+                {sections?.map((section) => <option key={section} value={SECTION_PREFIX + section}>{section}</option>)}
+                <option value="new">New section…</option>
+              </select>
+              <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" />
+            </span>
+            {newSection && <input
+              aria-label="Section name"
+              placeholder="Section name"
+              value={sectionName}
+              disabled={busy}
+              onChange={(e) => setSectionName(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && create()}
+              className="h-9 w-full rounded-xl border border-line bg-transparent px-3 text-[13px] outline-none placeholder:text-faint focus:border-line-strong"
+            />}
+            <div className="new-bot-templates flex w-full flex-wrap items-center gap-1.5" aria-label="Start from a role" role="group">
+              {BOT_TEMPLATES.map((tpl) => (
+                <button key={tpl.id} type="button" onClick={() => applyTemplate(tpl)} disabled={busy} className="rounded-full border border-line px-2.5 py-1 text-[11.5px] text-muted hover:bg-hover hover:text-fg">
+                  {tpl.name}
+                </button>
+              ))}
+              <label className="cursor-pointer rounded-full border border-line px-2.5 py-1 text-[11.5px] text-muted hover:bg-hover hover:text-fg">
+                Import…
+                <input type="file" aria-label="Import a Bot file" accept=".json,.threebot.json" className="hidden" onChange={(e) => { void importBundle(e.target.files?.[0]); e.target.value = ""; }} />
+              </label>
+            </div>
             <label className="block text-[12.5px] text-muted">What should it do?
               <textarea value={does} maxLength={BOT_INSTRUCTIONS_MAX} onChange={(e) => setDoes(e.target.value)} rows={2} placeholder="Review code changes and tell me what blocks a merge." className="mt-1 w-full rounded-xl border border-line bg-transparent px-3 py-2 text-[13px] outline-none placeholder:text-faint focus:border-line-strong" />
             </label>
@@ -145,21 +146,19 @@ export function NewBotDialog() {
             <label className="block text-[12.5px] text-muted">How should it talk to you?
               <input value={style} maxLength={BOT_INSTRUCTIONS_MAX} onChange={(e) => setStyle(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} placeholder="Spanish, direct, technical." className="mt-1 h-9 w-full rounded-xl border border-line bg-transparent px-3 text-[13px] outline-none placeholder:text-faint focus:border-line-strong" />
             </label>
-            <div className="flex items-center gap-2 text-[11.5px] text-muted">
-              <span>You can change all of this later in Details › Instructions.</span>
-              {instructions.length > BOT_INSTRUCTIONS_MAX * 0.9 && <span className={tooLong ? "ml-auto shrink-0 text-danger" : "ml-auto shrink-0"}>{instructions.length.toLocaleString()} / {BOT_INSTRUCTIONS_MAX.toLocaleString()}</span>}
-            </div>
-            {tooLong && <p role="alert" className="text-[12px] text-danger">These details are too long. Shorten them to {BOT_INSTRUCTIONS_MAX.toLocaleString()} characters or fewer.</p>}
-          </div>
-        </details>
-        <AvatarPicker shape={avatar.shape} color={avatar.color} disabled={busy} onChange={(shape, color) => setAvatar({ ...avatar, shape, color, avatarImage: null, avatarDefinition: shape === avatar.shape ? avatar.avatarDefinition : null })} />
+            {instructions.length > BOT_INSTRUCTIONS_MAX * 0.9 && <p className={tooLong ? "text-right text-[11.5px] text-danger" : "text-right text-[11.5px] text-muted"}>{instructions.length.toLocaleString()} / {BOT_INSTRUCTIONS_MAX.toLocaleString()}</p>}
+            <AvatarPicker shape={avatar.shape} color={avatar.color} disabled={busy} onChange={(shape, color) => setAvatar({ ...avatar, shape, color, avatarImage: null, avatarDefinition: shape === avatar.shape ? avatar.avatarDefinition : null })} />
+          </div>}
+          {tooLong && <p role="alert" className="mt-2 text-[12px] text-danger">The instructions in More options are too long. Shorten them to {BOT_INSTRUCTIONS_MAX.toLocaleString()} characters or fewer.</p>}
+          {!more && newSection && !sectionName.trim() && <p role="alert" className="mt-2 text-[12px] text-danger">Name the new section in More options.</p>}
+        </div>
       </div>
       <div className="dialog-footer flex items-center gap-2 border-t border-line px-3 py-3">
         <Pill onClick={create} disabled={!canCreate}>
           {busy && <Spinner />} Create
         </Pill>
-        <button type="button" disabled={busy} onClick={() => openDialog("adopt-project")} className="new-bot-from-project ml-auto flex h-9 items-center gap-2 rounded-full px-3 text-[13px] text-muted hover:bg-hover hover:text-fg">
-          <FolderGit2 size={15} /> From an existing project
+        <button type="button" disabled={busy} onClick={() => openDialog("adopt-project")} className="new-bot-from-project ml-auto flex h-9 items-center gap-1.5 rounded-full px-3 text-[12.5px] text-muted hover:bg-hover hover:text-fg">
+          <FolderGit2 size={14} aria-hidden="true" /> From an existing project
         </button>
       </div>
       {picker && <AvatarEditorDialog initial={avatar} onSave={async draft => { setAvatar(draft); }} onClose={() => setPicker(false)} />}
