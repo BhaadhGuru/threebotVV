@@ -16,6 +16,7 @@ import { memorySignature, readMemoryFiles, readSnapshot, saveMemoryFile, writeTe
 import { memoryTidyPrompt, setMemoryTidy, type MemoryTidyFrequency } from "./memory-tidy.mts";
 import { ADOPTED_INSTRUCTIONS, instructionTextError, readAdoptedInstructions, readInstructions, readTextIfExists, sanitizeInstructions, saveInstructions, type InstructionsTarget } from "./instructions.mts";
 import { withFileLock } from "./file-lock.mts";
+import { syncT3AntigravityBridge } from "./harness-bridge.mts";
 import { tokenForBot, tokenMatches } from "./bot-token.mts";
 import { createSiteIcons, normalizeDomain } from "./site-icons.mts";
 import { createCompressionCache, encodeBody, isCompressible, pickEncoding } from "./static-compression.mts";
@@ -759,7 +760,21 @@ function workspaceToken(slug: string) {
   return tokenForBot(botMcpToken, generation === null ? slug : `${slug}:${generation}`);
 }
 
+// Antigravity reads MCP servers only from its profile's mcp_config.json, so every T3 Antigravity
+// profile gets one token-free stdio bridge that serves the `.mcp.json` of the Bot it runs in.
+let antigravityBridge = Promise.resolve();
+function syncAntigravityBridge() {
+  antigravityBridge = antigravityBridge.then(async () => {
+    const { changed, failed } = await syncT3AntigravityBridge({ t3StateDir: process.env.T3_STATE_DIR ?? path.join(homedir(), ".t3", "userdata"),
+      bridgePath: path.join(here, "threebot-mcp-bridge.mts"), command: process.execPath });
+    for (const file of changed) console.log(`[antigravity] Bot tools bridge set in ${file}`);
+    for (const file of failed) console.warn(`[antigravity] Couldn't set the Bot tools bridge in ${file}`);
+  }).catch((error) => console.warn("[antigravity] Bridge sync failed:", error instanceof Error ? error.message : error));
+  return antigravityBridge;
+}
+
 async function writeMcpConfig(dir: string, slug: string, adoption?: AdoptedBot, executorApproval?: Bot['executorApproval']) {
+  await syncAntigravityBridge();
   const botToken = workspaceToken(slug);
   const servers: Record<string, McpServer> = { bot: { type: 'http', url: cfg.botMcpUrl, headers: { Authorization: `Bearer ${botToken}` } } };
   try {

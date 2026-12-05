@@ -5,7 +5,7 @@ Claude Code read a project MCP file directly. Pi reads one too. Antigravity need
 stdio bridge because its ACP session only gets T3's own `t3-code` server.
 
 This page documents the difference and the supported setup. It does not require a T3 change: T3
-already loads Antigravity's global MCP config, and the bridge is a Threebot script.
+already loads its Antigravity profile's MCP config, and the bridge is a Threebot script.
 
 ## Matrix
 
@@ -14,7 +14,7 @@ already loads Antigravity's global MCP config, and the bridge is a Threebot scri
 | Codex | `.codex/config.toml` | Automatic, written by the gateway |
 | Claude Code | `.mcp.json` + `.claude/settings.json` | Automatic, written by the gateway |
 | Pi | `.pi/mcp.json` (project), after project trust | Automatic, written by the gateway |
-| Antigravity | `~/.gemini/config/mcp_config.json` (host), through the stdio bridge | One-time host config |
+| Antigravity | T3's Antigravity profile `mcp_config.json` (host), through the stdio bridge | Automatic, written by the gateway |
 
 All four get `bot` (Vault and Projects) and `executor` when configured. Memory needs no tools: the
 Bot edits its Markdown files, and the snapshot in `AGENTS.md` works in every harness.
@@ -46,8 +46,19 @@ gateway still checks the per-Bot bearer.
 
 ## Antigravity
 
-Antigravity's ACP `session/new` only receives T3's `t3-code` server. It does, however, load
-`~/.gemini/config/mcp_config.json` for every session. Install the bridge once:
+Antigravity's ACP `session/new` only receives T3's `t3-code` server, and Antigravity has no
+per-project MCP file. It loads only `$GEMINI_HOME/config/mcp_config.json`, and T3 sets
+`GEMINI_HOME` to a private profile per Antigravity instance:
+`~/.t3/userdata/providers/antigravity/<instance>/` (set `T3_STATE_DIR` if T3's state lives
+elsewhere). Newer T3 links that profile's `mcp_config.json` to `~/.gemini/config/mcp_config.json`.
+
+The gateway keeps a `threebot` bridge entry in each profile's file whenever it writes a Bot's MCP
+config, so Antigravity Bots get `bot` and `executor` with no setup. A linked file is written through
+the link. A missing or empty file is linked to `~/.gemini`'s when that file exists, as T3 does. The
+entry holds no token, and Bot deletion needs no cleanup: the deleted Bot's `.mcp.json` goes with
+its folder, so the bridge has nothing to serve there.
+
+For a standalone Antigravity outside T3, install the bridge in `~/.gemini` by hand:
 
 ```bash
 threebot bridge install
@@ -70,7 +81,7 @@ equivalent is:
 }
 ```
 
-Restart Antigravity (or start a new T3 thread) after installing. The bridge:
+New Antigravity threads load it. The bridge:
 
 - reads the Bot's `.mcp.json` from the session's working directory;
 - only accepts a directory that also has `.bot/bot.json`, so a normal T3 project does not expose
@@ -87,8 +98,8 @@ newer, the same requirement as the rest of Threebot.
 - The bridge reads the token from the Bot's `.mcp.json`; it never accepts a token from the model.
 - A project without `.bot/bot.json` gets an empty tool list, even if it has an `.mcp.json`.
 - The Vault checks stay in the gateway. The bridge is transport, not a second implementation.
-- The Antigravity file is global to that app. It is a one-time host setting, not a per-Bot secret.
-  Treat it like any other local MCP configuration.
+- The Antigravity file is global to that T3 instance. The entry is a command line, not a per-Bot
+  secret. Treat it like any other local MCP configuration.
 
 ## Troubleshooting
 
@@ -106,5 +117,5 @@ It should print one JSON line listing tools such as `bot__vault_list`. If it pri
 `tools` list, check that the working directory has both `.mcp.json` and `.bot/bot.json`.
 
 For Pi, `pi mcp list` shows the project server and its tool count. For Antigravity, the host log
-under `~/.gemini/antigravity-cli/log/` shows the MCP servers it preloaded; the tool cache under
-`~/.gemini/antigravity-cli/mcp/threebot/` lists the bridge's tools after a successful load.
+under `<profile>/antigravity-acp/log/` shows the MCP servers it preloaded; the tool cache under
+`<profile>/antigravity-acp/mcp/threebot/` lists the bridge's tools after a successful load.
