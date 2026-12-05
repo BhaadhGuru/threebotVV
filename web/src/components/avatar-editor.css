@@ -118,6 +118,7 @@
   .new-bot-sheet .avatar-colors button { width: 24px; height: 24px; }
   .new-bot-sheet .dialog-footer { justify-content: flex-end; border-top: 1px solid var(--border); padding: 12px; }
   .new-bot-sheet .dialog-footer > button { width: auto; height: 32px; font-size: 13px; }
+  .new-bot-sheet .dialog-footer > button.new-bot-from-project { height: 32px; }
 }
 
 /* Objects wrap in a grid that fits the card, so no tile is ever cut off at its edge. */

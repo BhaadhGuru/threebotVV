@@ -564,7 +564,7 @@ button {
 .new-bot-preview { padding-top: 36px; }
 .new-bot-name { height: 58px; font-size: 21px; font-weight: 500; background: var(--bg-card); border: 0; margin-top: 24px; }
 .new-bot-sheet .dialog-body { flex: 1; }
-.new-bot-sheet .dialog-footer > .new-bot-from-project { width: auto; height: 36px; font-size: 13px; }
+.new-bot-sheet .dialog-footer > .new-bot-from-project { width: auto; height: 36px; font-size: 12.5px; }
 .new-bot-sheet .dialog-footer > .new-bot-from-project:disabled { background: transparent; color: var(--fg-muted); }
 .new-bot-sheet .avatar-picker { padding-top: 22px; }
 .new-bot-sheet .avatar-shapes { grid-template-columns: repeat(5, 52px); gap: 9px; max-width: 320px; }

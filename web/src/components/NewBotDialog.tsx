@@ -104,9 +104,9 @@ export function NewBotDialog() {
           />
         </div>
         <div className="new-bot-more mx-5 mt-2">
-          <button type="button" aria-expanded={more} aria-controls="new-bot-more-panel" onClick={() => setMore(!more)} className="new-bot-more-toggle flex min-h-11 w-full items-center gap-2 rounded-xl px-3 text-[13.5px] text-muted hover:bg-hover hover:text-fg">
-            <ChevronRight size={14} aria-hidden="true" className={more ? "rotate-90 transition-transform" : "transition-transform"} /> More options
-            <span className="ml-auto text-[12px] font-normal text-faint">Section, role, instructions, look</span>
+          <button type="button" aria-expanded={more} aria-controls="new-bot-more-panel" onClick={() => setMore(!more)} className="new-bot-more-toggle flex min-h-11 w-full items-center gap-2 rounded-xl px-3 text-left text-[13.5px] text-muted hover:bg-hover hover:text-fg">
+            <ChevronRight size={14} aria-hidden="true" className={more ? "shrink-0 rotate-90 transition-transform" : "shrink-0 transition-transform"} /> <span className="shrink-0 whitespace-nowrap">More options</span>
+            <span className="ml-auto min-w-0 truncate text-[12px] font-normal text-faint">Section, role, instructions, look</span>
           </button>
           {more && <div id="new-bot-more-panel" className="new-bot-more-panel space-y-3 px-1 pt-2 pb-1">
             <span className="relative block w-full">

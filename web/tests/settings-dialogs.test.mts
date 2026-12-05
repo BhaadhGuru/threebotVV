@@ -814,6 +814,7 @@ test("New Bot opens collapsed, and More options still saves every field and impo
   assert.equal(posted[0].section, "Work");
   assert.equal(posted[0].instructions, "## What this Bot does\nReview diffs\n\n## What this Bot doesn't do\nNever merge\n\n## How this Bot talks\nShort\n");
   assert.equal(posted[0].shape, "star");
+  assert.equal(posted[0].color, "blue", "the imported color is kept");
 });
 
 test("Payments reports its unsupported boundary and never offers card entry", async () => {
