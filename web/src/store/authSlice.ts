@@ -223,6 +223,7 @@ function startRuntime() {
       void refreshBots();
       resyncRooms();
       void loadMachines();
+      notifyMcpChange();
     },
   });
   runtimeStarted = true;

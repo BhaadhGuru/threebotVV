@@ -31,7 +31,10 @@ The sign-in belongs to the agent, not to T3's settings.
 
 - When a Claude or Codex session finds a server that needs a sign-in, it adds a `system_notice` turn item with `mcpSignIn: { server }` to the thread.
 - `provider.mcpSignIn.start { threadId, providerThreadId, server }` returns `{ authorizationUrl | null, signedInAt }`. A null URL means the server needs no sign-in any more.
-- The user approves the sign-in in a browser. The browser then lands on a callback page, often a localhost page on the agent's machine. The user pastes that address into `provider.mcpSignIn.complete { …, callbackUrl }`.
+- The user approves the sign-in in a browser. The browser then lands on the agent's callback page, a localhost page on the agent's machine.
+- T3 can't send that callback anywhere else. `start` takes no redirect address: Claude Code and Codex choose their own localhost callback, and the authorization request is bound to it and to a PKCE verifier only the agent holds. So the redirect can't land on Threebot's gateway.
+- When the browser is on the agent's machine, the callback page loads and the agent finishes by itself. T3's `complete` checks for that first and then succeeds without reading `callbackUrl`. Threebot's `POST /api/mcp/sign-in/check` uses this. It calls `complete` with an address that can't be parsed: T3 refuses that before an agent sees it, so a check never disturbs a sign-in. The sign-in dialog asks every few seconds while the sign-in page is open, and closes once the agent is done.
+- Anywhere else, such as a phone, the callback page won't load. The user pastes its address into `provider.mcpSignIn.complete { …, callbackUrl }` (Codex's is then fetched by T3 on the agent's machine). This is the fallback, shown first on touch devices.
 - T3's errors here (`ProviderMcpSignInError`) never contain the callback URL, codes or tokens.
 - Antigravity can't sign servers in from T3 (T3 answers "This agent can't sign MCP servers in from T3 Code."). Claude.ai connectors sign in on claude.ai.
 
@@ -41,6 +44,8 @@ T3 Code has no RPC for a live connection status. What it exposes is:
 
 - whether a server is on for a project's or thread's sessions (`tools.list`);
 - the sign-in notices above, which say a server needs a sign-in.
+
+Threebot also refreshes every open MCP view on the gateway's `mcp` event, so a change made elsewhere shows at once.
 
 ## Older T3 Code
 
@@ -60,4 +65,4 @@ Everything is feature-detected:
 | `PUT` / `DELETE /api/mcp/projects/:projectId/servers/:name` | Give a Bot its own server, or `{ enabled }` to switch a global one; DELETE goes back to inheriting. |
 | `GET /api/mcp/projects/:projectId/effective` | `tools.list` for the Bot. |
 | `GET /api/mcp/machines/:environmentId` | A linked machine's servers, read-only. |
-| `POST /api/mcp/sign-in/start` / `complete` | T3's sign-in flow. |
+| `POST /api/mcp/sign-in/start` / `check` / `complete` | T3's sign-in flow; `check` says whether the agent already finished it. |

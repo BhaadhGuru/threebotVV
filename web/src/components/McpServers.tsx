@@ -1,6 +1,6 @@
 // MCP servers: Settings → MCP servers (every Bot), a Bot's own list in Details, the add/edit sheet and
 // T3's sign-in. Secrets are write-only: a stored one shows as "Stored" with Replace, never its value.
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Copy, ExternalLink, KeyRound, Lock, Plus, Trash2 } from "lucide-react";
 import { Group } from "./SettingsParts";
 import { Modal, Pill, Spinner, Switch } from "./ui";
@@ -13,7 +13,13 @@ const errorText = (error: unknown, fallback: string) => (error instanceof Error 
 function useMcpList() {
   const [list, setList] = useState<McpList | null>(null);
   const [error, setError] = useState("");
-  const reload = useCallback(() => mcpApi.list().then((value) => { setList(value); setError(""); }, (e: unknown) => setError(errorText(e, "Couldn't load MCP servers"))), []);
+  const latest = useRef(0);
+  // Only the newest answer counts: reloads can overlap and finish out of order.
+  const reload = useCallback(() => {
+    const request = ++latest.current;
+    return mcpApi.list().then((value) => { if (request === latest.current) { setList(value); setError(""); } },
+      (e: unknown) => { if (request === latest.current) setError(errorText(e, "Couldn't load MCP servers")); });
+  }, []);
   useEffect(() => { void reload(); return onMcpChange(() => void reload()); }, [reload]);
   return { list, error, reload };
 }
@@ -58,7 +64,7 @@ export function McpServersPane() {
     <p className="mt-4 px-1 text-[12.5px] leading-5 text-muted">Bots get changes when their next session starts. Open a server to choose which Bots get it.</p>
     <CopyFromMachine taken={names} onCopy={(copy) => setEditing({ name: null, copy })} />
     {editing && <ServerEditor name={editing.name} initialName={editing.copy?.name} server={editing.name ? list.servers[editing.name] : editing.copy?.server} taken={names}
-      list={editing.name ? list : undefined} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload(); }} />}
+      list={editing.name ? list : undefined} reload={reload} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload(); }} />}
   </>;
 }
 
@@ -78,13 +84,17 @@ function CopyFromMachine({ taken, onCopy }: { taken: string[]; onCopy: (copy: { 
   const [servers, setServers] = useState<Record<string, McpServer> | null | "unsupported">(null);
   const [error, setError] = useState("");
   useEffect(() => { if (!machines) void loadMachines(); }, [machines]);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setServers(null); setError("");
+    mcpApi.machine(open).then((result) => { if (live) setServers(result.supported ? result.servers : "unsupported"); },
+      (e: unknown) => { if (live) setError(errorText(e, "That machine didn't answer")); });
+    return () => { live = false; };
+  }, [open]);
   const linked = (machines ?? []).filter((machine) => !machine.local && machine.route !== "none");
   if (!linked.length) return null;
-  const show = (environmentId: string) => {
-    if (open === environmentId) { setOpen(null); return; }
-    setOpen(environmentId); setServers(null); setError("");
-    mcpApi.machine(environmentId).then((result) => setServers(result.supported ? result.servers : "unsupported"), (e: unknown) => setError(errorText(e, "That machine didn't answer")));
-  };
+  const show = (environmentId: string) => setOpen(open === environmentId ? null : environmentId);
   return <div className="mt-6"><Group title="Copy from another machine">
     {linked.map((machine) => <div key={machine.environmentId} className="border-b border-line last:border-0">
       <button type="button" onClick={() => show(machine.environmentId)} aria-expanded={open === machine.environmentId} className="flex w-full items-center px-4 py-3 text-left text-[13.5px]">
@@ -133,8 +143,14 @@ export function BotMcpSection({ bot }: { bot: Bot }) {
   const [busy, setBusy] = useState<string | null>(null);
   const projectId = bot.projectId;
   // T3's own word on what the Bot's sessions get, re-read with the list.
-  const [effective, setEffective] = useState<McpEffective[] | null>(null);
-  useEffect(() => { if (projectId && list) mcpApi.effective(projectId).then((value) => setEffective(value.servers), () => setEffective(null)); }, [projectId, list]);
+  // Kept with the list and Bot it answers, so it never speaks for another Bot or an older list.
+  const [effective, setEffective] = useState<{ list: McpList; projectId: string; servers: McpEffective[] | null } | null>(null);
+  useEffect(() => {
+    if (!projectId || !list?.supported) return;
+    let live = true;
+    mcpApi.effective(projectId).then((value) => { if (live) setEffective({ list, projectId, servers: value.servers }); }, () => {});
+    return () => { live = false; };
+  }, [projectId, list]);
   if (!projectId || (list && !list.supported)) return null;
   const own = list?.projects[projectId] ?? {};
   const rows = list ? [...new Set([...Object.keys(list.servers), ...Object.keys(own)])].sort().flatMap((name) => {
@@ -142,7 +158,7 @@ export function BotMcpSection({ bot }: { bot: Bot }) {
     const server = local?.url !== undefined || local?.command !== undefined ? local : global;
     if (!server) return [];
     const ownServer = server === local;
-    const live = effective?.find((entry) => entry.name === name)?.enabled;
+    const live = effective?.list === list && effective.projectId === projectId ? effective.servers?.find((entry) => entry.name === name)?.enabled : undefined;
     return [{ name, server, ownServer, enabled: live ?? (local ?? global).enabled, globalEnabled: global?.enabled ?? false }];
   }) : [];
   const change = async (row: (typeof rows)[number], on: boolean) => {
@@ -184,8 +200,8 @@ function variablesOf(values: McpServer["env"] = {}): Variable[] {
     : { id: nextVariableId++, name, value: "", secret: true, stored: value.stored });
 }
 
-function ServerEditor({ name: existing, initialName, server, taken, list, projectId, botName, onClose, onSaved }: {
-  name: string | null; initialName?: string; server?: McpServer; taken: string[]; list?: McpList; projectId?: string; botName?: string; onClose: () => void; onSaved: () => void;
+function ServerEditor({ name: existing, initialName, server, taken, list, reload, projectId, botName, onClose, onSaved }: {
+  name: string | null; initialName?: string; server?: McpServer; taken: string[]; list?: McpList; reload?: () => Promise<void>; projectId?: string; botName?: string; onClose: () => void; onSaved: () => void;
 }) {
   const [name, setName] = useState(existing ?? initialName ?? "");
   const [kind, setKind] = useState<"http" | "stdio">(server?.command !== undefined ? "stdio" : "http");
@@ -217,7 +233,8 @@ function ServerEditor({ name: existing, initialName, server, taken, list, projec
     if (kind === "stdio") return { enabled, command: command.trim(), args: args.split("\n").map((a) => a.trim()).filter(Boolean), env: values };
     const secret = valueOf(clientSecret);
     if (oauth && !clientId.trim()) throw new Error("Enter the OAuth client ID, or remove the OAuth client.");
-    if (oauth && storedClientSecret && !secret) throw new Error("Enter the new client secret.");
+    // A stored secret, or one left behind on the machine a server was copied from, needs a value here.
+    if (oauth && server?.oauth?.clientSecret !== undefined && !secret) throw new Error(storedClientSecret ? "Enter the new client secret." : "Enter the client secret.");
     return { enabled, url: url.trim(), headers: values, ...(oauth ? { oauth: { clientId: clientId.trim(), ...(secret ? { clientSecret: secret } : {}) } } : {}) };
   };
   const save = async () => {
@@ -267,7 +284,7 @@ function ServerEditor({ name: existing, initialName, server, taken, list, projec
         <SecretInput variable={clientSecret} label="Client secret" onChange={(patch) => setClientSecret((v) => ({ ...v, ...patch }))} />
       </div> : <button type="button" onClick={() => setOauth(true)} className="flex h-9 items-center gap-1.5 self-start rounded-full px-2 text-[13px] text-muted hover:text-fg"><KeyRound size={14} /> Use my own OAuth client</button>)}
       <label className="flex items-center gap-3 text-[13.5px]"><span className="flex-1">On</span><Switch checked={enabled} onChange={setEnabled} label="On" /></label>
-      {existing && list && server && <WhichBots name={existing} server={server} list={list} />}
+      {existing && list && reload && server && <WhichBots name={existing} server={server} list={list} reload={reload!} unsaved={enabled !== server.enabled} />}
       {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {existing && <Pill variant="ghost" onClick={() => void remove()} disabled={busy} className="text-danger"><Trash2 size={14} /> {projectId ? `Remove from ${botName}` : "Remove"}</Pill>}
@@ -281,18 +298,19 @@ function ServerEditor({ name: existing, initialName, server, taken, list, projec
 }
 
 /** Which Bots get a global server: a switch per Bot, saved at once as that Bot's own setting (T3's per-project switch). */
-function WhichBots({ name, server, list }: { name: string; server: McpServer; list: McpList }) {
+/** Disabled while the server's own switch has an unsaved change: each Bot's switch is kept relative to the saved one. */
+function WhichBots({ name, server, list, reload, unsaved }: { name: string; server: McpServer; list: McpList; reload: () => Promise<void>; unsaved: boolean }) {
   const bots = Object.values(useApp((s) => s.bots)).filter((bot) => bot.projectId).sort((a, b) => a.name.localeCompare(b.name));
   const [busy, setBusy] = useState<string | null>(null);
   if (!bots.length) return null;
   const change = async (projectId: string, on: boolean) => {
     setBusy(projectId);
-    try { if (on === server.enabled) await mcpApi.inherit(projectId, name); else await mcpApi.saveForBot(projectId, name, { enabled: on }); }
+    try { if (on === server.enabled) await mcpApi.inherit(projectId, name); else await mcpApi.saveForBot(projectId, name, { enabled: on }); await reload(); }
     catch (e) { toast(errorText(e, "Couldn't change the server")); }
     finally { setBusy(null); }
   };
   return <div>
-    <div className="mb-1.5 text-[13px]">Bots that get it</div>
+    <div className="mb-1.5 text-[13px]">Bots that get it{unsaved && <span className="text-muted"> · save first to change these</span>}</div>
     <div className="overflow-hidden rounded-2xl bg-card">
       {bots.map((bot) => {
         const own = list.projects[bot.projectId!]?.[name];
@@ -301,7 +319,7 @@ function WhichBots({ name, server, list }: { name: string; server: McpServer; li
         return <div key={bot.projectId} className="flex min-h-12 items-center gap-3 border-b border-line px-3.5 py-2 last:border-0">
           <span id={labelId} className="min-w-0 flex-1 truncate text-[13.5px]">{bot.name}</span>
           {replaced ? <span className="text-[12.5px] text-muted">Has its own {name}</span>
-            : <Switch checked={own?.enabled ?? server.enabled} onChange={(on) => void change(bot.projectId!, on)} labelledBy={labelId} busy={busy === bot.projectId} disabled={busy === bot.projectId} />}
+            : <Switch checked={own?.enabled ?? server.enabled} onChange={(on) => void change(bot.projectId!, on)} labelledBy={labelId} busy={busy === bot.projectId} disabled={unsaved || busy === bot.projectId} />}
         </div>;
       })}
     </div>
@@ -348,9 +366,15 @@ function SignInBanners({ notices }: { notices: McpSignInNotice[] }) {
   </div>;
 }
 
-/** T3's flow: approve in a browser, then paste the address the browser lands on (often a localhost page that won't load). */
+/**
+ * T3's flow: approve in a browser. The agent takes the answer on a localhost page of its own machine (T3 can't
+ * send it to Threebot), so when the browser is on that machine the agent finishes by itself and this dialog
+ * notices. Anywhere else, such as a phone, that page won't load and its address is pasted here instead.
+ */
 export function McpSignInDialog({ notice, onClose }: { notice: McpSignInNotice; onClose: () => void }) {
   const [url, setUrl] = useState<string | null>(null);
+  const [opened, setOpened] = useState(false);
+  const [paste, setPaste] = useState(() => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches);
   const [callback, setCallback] = useState("");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -366,6 +390,21 @@ export function McpSignInDialog({ notice, onClose }: { notice: McpSignInNotice; 
     // Starts once per dialog.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // Once the page is open, ask every few seconds (and on coming back to this tab) whether the agent finished.
+  useEffect(() => {
+    if (!opened || busy) return;
+    let live = true, asking = false;
+    const ask = () => {
+      if (asking || document.visibilityState === "hidden") return;
+      asking = true;
+      mcpApi.signInCheck(notice).then((result) => { if (live && result.signedIn) done(); }, () => {}).finally(() => { asking = false; });
+    };
+    const timer = setInterval(ask, 3000);
+    const stop = setTimeout(() => clearInterval(timer), 10 * 60_000);
+    window.addEventListener("focus", ask);
+    return () => { live = false; clearInterval(timer); clearTimeout(stop); window.removeEventListener("focus", ask); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened, busy]);
   const finish = async () => {
     setBusy(true); setError("");
     try { await mcpApi.signInComplete(notice, callback.trim()); setCallback(""); done(); }
@@ -375,18 +414,18 @@ export function McpSignInDialog({ notice, onClose }: { notice: McpSignInNotice; 
     <form className="dialog-body flex flex-1 flex-col gap-4 p-4 sm:p-5" onSubmit={(e) => { e.preventDefault(); if (callback.trim() && !busy) void finish(); }}>
       {!url && busy && <div role="status" className="flex items-center gap-2 text-[13px] text-muted"><Spinner /> Starting the sign-in…</div>}
       {url && <>
-        <ol className="flex flex-col gap-3 text-[13.5px] leading-5">
-          <li><span className="text-muted">1.</span> Approve access in your browser.
-            <a href={url} target="_blank" rel="noopener noreferrer" className="mt-2 flex h-10 items-center justify-center gap-1.5 rounded-full bg-pill text-[13.5px] font-medium text-pill-fg">Open sign-in page <ExternalLink size={14} /></a>
-          </li>
-          <li><span className="text-muted">2.</span> It then opens a page that may not load. Copy that page's address and paste it here.</li>
-        </ol>
-        <input value={callback} onChange={(e) => setCallback(e.target.value)} aria-label="Address after approving" placeholder="http://localhost:…/callback?code=…" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false} className="settings-input w-full" />
+        <p className="text-[13.5px] leading-5">Approve access on the sign-in page.{!paste && " Threebot finishes the sign-in when you're done."}</p>
+        <a href={url} target="_blank" rel="noopener noreferrer" onClick={() => setOpened(true)} className="flex h-10 items-center justify-center gap-1.5 rounded-full bg-pill text-[13.5px] font-medium text-pill-fg">Open sign-in page <ExternalLink size={14} /></a>
+        {opened && !paste && <div role="status" className="flex items-center gap-2 text-[13px] text-muted"><Spinner /> Waiting for you to approve…</div>}
+        {paste ? <div className="flex flex-col gap-2">
+          <p className="text-[13px] leading-5 text-muted">The browser then opens a page that may not load. Copy that page's address and paste it here.</p>
+          <input value={callback} onChange={(e) => setCallback(e.target.value)} aria-label="Address after approving" placeholder="http://localhost:…/callback?code=…" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false} className="settings-input w-full" />
+        </div> : <button type="button" onClick={() => setPaste(true)} className="self-start text-[13px] text-muted underline-offset-2 hover:text-fg hover:underline">The page after approving didn't load?</button>}
       </>}
       {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
       <div className="flex justify-end gap-2">
         <Pill variant="soft" onClick={onClose}>Cancel</Pill>
-        {url && <Pill type="submit" disabled={!callback.trim() || busy}>{busy ? "Finishing…" : "Finish sign-in"}</Pill>}
+        {url && paste && <Pill type="submit" disabled={!callback.trim() || busy}>{busy ? "Finishing…" : "Finish sign-in"}</Pill>}
       </div>
     </form>
   </Modal>;

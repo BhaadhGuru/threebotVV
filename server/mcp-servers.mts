@@ -60,6 +60,9 @@ export const viewServers = (servers: T3Servers = {}) => Object.fromEntries(Objec
 // credential is shown as stored, unless it only names an environment variable (`${GITHUB_TOKEN}`).
 const CREDENTIAL_NAME = /auth|token|key|secret|passw|cookie|session|credential|bearer/i;
 
+/** Not a URL even with `http://` in front, so T3 refuses it before an agent sees it. */
+const UNPARSEABLE_ADDRESS = "http://[";
+
 /** A linked machine's answer from `t3_mcp_servers_read`, re-checked so nothing but `{ stored }` passes for a secret. */
 export function sanitizeView(servers: unknown): Record<string, McpServerView> {
   const values = (record: unknown) => Object.fromEntries(Object.entries(record && typeof record === "object" ? record : {})
@@ -222,8 +225,13 @@ export function createMcpServers({ rpc, mcpTool }: { rpc: Rpc; mcpTool: McpTool 
     }
   }
 
-  /** T3's sign-in for an MCP server one of a thread's agent sessions asked about (Claude and Codex). */
-  async function signIn(step: "start" | "complete", input: { threadId?: unknown; providerThreadId?: unknown; server?: unknown; callbackUrl?: unknown }) {
+  /**
+   * T3's sign-in for an MCP server one of a thread's agent sessions asked about (Claude and Codex).
+   * `check` asks whether the agent already finished it on its own callback page (a browser on the
+   * agent's machine): T3's complete returns at once when it has, and otherwise refuses an address
+   * that doesn't parse before it reaches the agent, so the check never disturbs a sign-in.
+   */
+  async function signIn(step: "start" | "complete" | "check", input: { threadId?: unknown; providerThreadId?: unknown; server?: unknown; callbackUrl?: unknown }) {
     const threadId = String(input?.threadId ?? ""), providerThreadId = String(input?.providerThreadId ?? ""), server = String(input?.server ?? "");
     if (!/^[\w:.-]{1,256}$/.test(threadId) || !/^[\w:.-]{1,256}$/.test(providerThreadId) || !server || server.length > 256) throw failure("Invalid sign-in.");
     const payload: Record<string, string> = { threadId, providerThreadId, server };
@@ -231,6 +239,12 @@ export function createMcpServers({ rpc, mcpTool }: { rpc: Rpc; mcpTool: McpTool 
       const callbackUrl = String(input?.callbackUrl ?? "").trim();
       if (!callbackUrl || callbackUrl.length > 16_384) throw failure("Paste the address the sign-in page ended on.");
       payload.callbackUrl = callbackUrl;
+    }
+    if (step === "check") {
+      try {
+        const result = await rpc("provider.mcpSignIn.complete", { ...payload, callbackUrl: UNPARSEABLE_ADDRESS });
+        return { signedIn: true, signedInAt: result?.signedInAt ?? null };
+      } catch { return { signedIn: false, signedInAt: null }; }
     }
     try {
       const result = await rpc(`provider.mcpSignIn.${step}`, payload);

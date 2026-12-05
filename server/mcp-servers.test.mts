@@ -124,6 +124,22 @@ test('sign-in passes T3 its own safe message and nothing else', async () => {
   await assert.rejects(mcp.signIn('complete', { threadId: 't1', providerThreadId: 'p1', server: 'docs' }), /Paste the address/);
 });
 
+test('a sign-in check asks T3 with an address no agent can take, and any refusal means not yet', async () => {
+  const sent: any[] = [];
+  let finished = false;
+  const mcp = createMcpServers({ rpc: async (tag, payload) => {
+    sent.push({ tag, payload });
+    if (finished) return { signedInAt: '2026-01-01T00:00:00.000Z' };
+    throw new Error(JSON.stringify({ _tag: 'ProviderMcpSignInError', detail: "That isn't an address." }));
+  }, mcpTool: async () => ({}) });
+  const target = { threadId: 't1', providerThreadId: 'p1', server: 'docs', callbackUrl: 'http://localhost/cb?code=IGNORED' };
+  assert.deepEqual(await mcp.signIn('check', target), { signedIn: false, signedInAt: null });
+  finished = true;
+  assert.deepEqual(await mcp.signIn('check', target), { signedIn: true, signedInAt: '2026-01-01T00:00:00.000Z' });
+  assert.deepEqual(sent.map((call) => [call.tag, call.payload.callbackUrl]), [['provider.mcpSignIn.complete', 'http://['], ['provider.mcpSignIn.complete', 'http://[']]);
+  assert.throws(() => new URL('http://['), 'the probe must never parse as an address');
+});
+
 test('routes answer errors themselves, without echoing a secret T3 repeated', async () => {
   const sent: { status: number; body: any }[] = [];
   const logged: unknown[] = [];

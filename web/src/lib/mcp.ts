@@ -43,6 +43,8 @@ export const mcpApi = {
   /** A linked machine's servers, read-only, secrets only as `{ stored }`. */
   machine: (environmentId: string) => req<{ supported: boolean; servers: Record<string, McpServer> }>(`/api/mcp/machines/${name(environmentId)}`),
   signInStart: (notice: McpSignInNotice) => req<{ authorizationUrl: string | null; signedInAt: string | null }>("/api/mcp/sign-in/start", { method: "POST", body: JSON.stringify(signInTarget(notice)) }),
+  /** Whether the agent already finished the sign-in on its own page (a browser on the agent's machine). */
+  signInCheck: (notice: McpSignInNotice) => req<{ signedIn: boolean }>("/api/mcp/sign-in/check", { method: "POST", body: JSON.stringify(signInTarget(notice)) }),
   signInComplete: (notice: McpSignInNotice, callbackUrl: string) => req<{ signedInAt: string | null }>("/api/mcp/sign-in/complete", { method: "POST", body: JSON.stringify({ ...signInTarget(notice), callbackUrl }) }),
 };
 
