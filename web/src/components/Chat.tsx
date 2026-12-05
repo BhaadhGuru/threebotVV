@@ -7,6 +7,7 @@ import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent } from "./BotMention";
 import { BotExchange } from "./BotExchange";
 import { ApprovalCard, AutomatedCard, DateSep, ErrorLine, EventLine, FileCard, MessageTime, PageCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ToolImage, useBotsByThread } from "./Cards";
+import { McpSignInCard } from "./McpServers";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
 import { workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
 import { fileGlyphKind, fileTypeLabel, messageFileLinks, soloFileLinkParagraph, soloMarkdownLink, aboutFilePrompt } from "../lib/fileCards";
@@ -376,6 +377,8 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
       return <QuestionCard entry={entry} threadId={threadId} />;
     case "secret":
       return <SecretCard entry={entry} threadId={threadId} />;
+    case "mcp-sign-in":
+      return <McpSignInCard notice={entry.notice} />;
     case "subagent":
       return <SubagentCard entry={entry} bot={bot} threadId={threadId} />;
     case "plan":

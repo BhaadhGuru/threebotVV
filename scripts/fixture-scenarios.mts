@@ -847,7 +847,12 @@ export const MCP_LINKED_SERVERS = {
   'work-calendar': { enabled: false, url: 'https://calendar.example.invalid/mcp', headers: {}, oauth: { clientId: 'sample-client.apps.example.invalid', clientSecret: { stored: true } } },
 };
 
-export function seedMcp({ projects }: { projects: { id: string }[] }) {
+export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]; items: Map<string, FixtureItem[]>; stamp: string }) {
+  // Claude's notice in Alpha's chat that the calendar server needs a sign-in.
+  const alpha = items.get('thread-alpha')!;
+  alpha.push({ id: 'thread-alpha-mcp-sign-in', threadId: 'thread-alpha', ordinal: alpha.length + 1, type: 'system_notice', status: 'completed', runId: null,
+    title: 'MCP server calendar needs a sign-in', message: 'The calendar MCP server needs a sign-in before Claude can use it.', mcpSignIn: { server: 'calendar' },
+    providerThreadId: 'provider-alpha', startedAt: stamp, completedAt: stamp, updatedAt: stamp, parentItemId: null });
   const vault = new Map<string, string>([['docs/Authorization', `Bearer ${MCP_DUMMY_SECRET}`], ['tracker/TRACKER_TOKEN', MCP_DUMMY_SECRET]]);
   const settings: { mcpServers: Record<string, McpEntry>; projectSettingsOverrides: Record<string, { mcpServers?: Record<string, McpEntry> } & Record<string, unknown>> } = {
     mcpServers: {
