@@ -54,7 +54,7 @@ export function createMcpRoutes({ mcp, events, send, readBody, requireJson }: {
   }));
   router.get(new RegExp(`^/api/mcp/projects/${PROJECT}/effective$`), safe(async ({ match }) => ({ servers: await mcp.effective({ projectId: match![1] }) })));
   router.get(/^\/api\/mcp\/machines\/([a-zA-Z0-9_-]{1,128})$/, safe(async ({ url, match }) => mcp.linked(match![1], url.searchParams.get("projectId") || undefined)));
-  router.post(/^\/api\/mcp\/sign-in\/(start|complete)$/, safe(async ({ req, match }) => mcp.signIn(match![1] as "start" | "complete", await body(req))));
+  router.post(/^\/api\/mcp\/sign-in\/(start|complete|check)$/, safe(async ({ req, match }) => mcp.signIn(match![1] as "start" | "complete" | "check", await body(req))));
 
   return { handle: router.handle };
 }

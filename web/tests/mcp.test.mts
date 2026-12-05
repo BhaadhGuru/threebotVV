@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asInput, markSignedIn, onMcpChange, serverSummary, signInNotices } from "../src/lib/mcp.ts";
+import { asInput, markSignedIn, onMcpChange, serverSummary, signInNotices, withoutSecrets } from "../src/lib/mcp.ts";
 import type { TurnItem } from "../src/lib/types.ts";
 
 const store = new Map<string, string>();
@@ -28,4 +28,13 @@ test("signInNotices keeps the latest notice per server until it is signed in", (
   assert.equal(heard, 1, "open cards and banners hear the sign-in");
   assert.deepEqual(signInNotices(items).map((n) => n.server), ["docs"]);
   assert.deepEqual(signInNotices([...items, notice("e", "calendar", "2026-01-05T00:00:00Z")]).map((n) => n.server), ["calendar", "docs"]);
+});
+
+test("a server copied from another machine keeps its definition and asks for every secret again", () => {
+  const copy = withoutSecrets({ enabled: true, url: "https://x.invalid/mcp", headers: { Authorization: { stored: true }, "X-Team": "a" }, oauth: { clientId: "id", clientSecret: { stored: true } } });
+  assert.deepEqual(copy.headers, { Authorization: { stored: false }, "X-Team": "a" });
+  assert.deepEqual(copy.oauth, { clientId: "id", clientSecret: { stored: false } });
+  // Nothing claims a secret is stored here, so saving it as is sends no `{ stored: true }`.
+  assert.deepEqual(asInput(copy).headers, { "X-Team": "a" });
+  assert.deepEqual(withoutSecrets({ enabled: true, command: "npx", env: { TOKEN: { stored: true }, REGION: "eu" } }).env, { TOKEN: { stored: false }, REGION: "eu" });
 });

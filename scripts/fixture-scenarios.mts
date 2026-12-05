@@ -868,6 +868,10 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
     },
   };
   const signIns: { step: string; server: string; threadId: string }[] = [];
+  // The agent finishes a sign-in on its own callback page, as when the browser is on its machine:
+  // here 2 s after Threebot first checks, so a test (or a screenshot) sees both states.
+  const finishedByAgent = new Set<string>();
+  const finishing = new Set<string>();
   const secretKey = (owner: string, server: string, name: string) => `${owner === 'environment' ? '' : owner + ':'}${server}/${name}`;
   const store = (owner: string, servers: Record<string, McpEntry | null>) => {
     for (const [server, entry] of Object.entries(servers)) {
@@ -920,6 +924,13 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
         return { value: { authorizationUrl: MCP_SIGN_IN_URL, signedInAt: null } };
       }
       if (tag === 'provider.mcpSignIn.complete') {
+        if (String(payload.callbackUrl) === 'http://[' && !finishing.has(payload.server)) {
+          finishing.add(payload.server);
+          setTimeout(() => finishedByAgent.add(payload.server), 2000).unref?.();
+        }
+        // Like T3: a sign-in the agent finished on its own callback page succeeds before the address is read.
+        if (finishedByAgent.has(payload.server)) return { value: { signedInAt: '2026-01-01T12:05:00.000Z' } };
+        if (!/^https?:\/\/[^[]/.test(String(payload.callbackUrl))) return { error: "That isn't an address. Paste the whole address from your browser." };
         if (!/[?&]code=/.test(String(payload.callbackUrl))) return { error: `Couldn't finish the sign-in to ${payload.server}.` };
         signIns.push({ step: 'complete', server: payload.server, threadId: payload.threadId });
         return { value: { signedInAt: '2026-01-01T12:05:00.000Z' } };

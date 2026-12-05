@@ -15,6 +15,7 @@ export type McpServerInput = {
   url?: string; headers?: Record<string, McpValueInput>; oauth?: { clientId: string; clientSecret?: McpValueInput };
 };
 export type McpList = { supported: boolean; servers: Record<string, McpServer>; projects: Record<string, Record<string, McpServer>> };
+export type McpEffective = { name: string; enabled: boolean };
 
 async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...init, headers: init.body ? { "content-type": "application/json" } : undefined });
@@ -27,7 +28,9 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
 // Every mounted list and sign-in card re-reads after a change made anywhere in the app.
 const listeners = new Set<() => void>();
 export function onMcpChange(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
-const changed = () => listeners.forEach((listener) => listener());
+/** Also called for the gateway's `mcp` event, so a change on another device shows here too. */
+export const notifyMcpChange = () => listeners.forEach((listener) => listener());
+const changed = notifyMcpChange;
 const name = (value: string) => encodeURIComponent(value);
 export const mcpApi = {
   list: () => req<McpList>("/api/mcp"),
@@ -35,7 +38,13 @@ export const mcpApi = {
   remove: (server: string) => req<{ servers: Record<string, McpServer> }>(`/api/mcp/servers/${name(server)}`, { method: "DELETE" }),
   saveForBot: (projectId: string, server: string, input: McpServerInput) => req<{ servers: Record<string, McpServer> }>(`/api/mcp/projects/${name(projectId)}/servers/${name(server)}`, { method: "PUT", body: JSON.stringify(input) }),
   inherit: (projectId: string, server: string) => req<{ servers: Record<string, McpServer> }>(`/api/mcp/projects/${name(projectId)}/servers/${name(server)}`, { method: "DELETE" }),
+  /** What T3 gives the Bot's sessions (`tools.list`); null on a T3 Code that can't say. */
+  effective: (projectId: string) => req<{ servers: McpEffective[] | null }>(`/api/mcp/projects/${name(projectId)}/effective`),
+  /** A linked machine's servers, read-only, secrets only as `{ stored }`. */
+  machine: (environmentId: string) => req<{ supported: boolean; servers: Record<string, McpServer> }>(`/api/mcp/machines/${name(environmentId)}`),
   signInStart: (notice: McpSignInNotice) => req<{ authorizationUrl: string | null; signedInAt: string | null }>("/api/mcp/sign-in/start", { method: "POST", body: JSON.stringify(signInTarget(notice)) }),
+  /** Whether the agent already finished the sign-in on its own page (a browser on the agent's machine). */
+  signInCheck: (notice: McpSignInNotice) => req<{ signedIn: boolean }>("/api/mcp/sign-in/check", { method: "POST", body: JSON.stringify(signInTarget(notice)) }),
   signInComplete: (notice: McpSignInNotice, callbackUrl: string) => req<{ signedInAt: string | null }>("/api/mcp/sign-in/complete", { method: "POST", body: JSON.stringify({ ...signInTarget(notice), callbackUrl }) }),
 };
 
@@ -51,6 +60,13 @@ export function asInput(server: McpServer, enabled = server.enabled): McpServerI
   if (server.command !== undefined) return { enabled, command: server.command, args: server.args ?? [], env: keep(server.env) };
   return { enabled, url: server.url, headers: keep(server.headers),
     ...(server.oauth ? { oauth: { clientId: server.oauth.clientId, ...(typeof server.oauth.clientSecret === "object" && server.oauth.clientSecret.stored ? { clientSecret: { stored: true } as const } : {}) } } : {}) };
+}
+
+/** A server copied from another machine: its definition, with every secret left for the user to enter here. */
+export function withoutSecrets(server: McpServer): McpServer {
+  const blank = (values?: Record<string, McpValue>) => values && Object.fromEntries(Object.entries(values).map(([key, value]) => [key, typeof value === "string" ? value : { stored: false }]));
+  return { ...server, env: blank(server.env), headers: blank(server.headers),
+    ...(server.oauth ? { oauth: { clientId: server.oauth.clientId, ...(server.oauth.clientSecret !== undefined ? { clientSecret: { stored: false } } : {}) } } : {}) };
 }
 
 /** T3's notice that an agent session needs a server signed in (Claude, Codex): `system_notice` with `mcpSignIn`. */

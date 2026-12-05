@@ -1297,6 +1297,10 @@ test('mcp: the gateway manages T3 MCP servers, keeps secrets write-only and read
     const bad = await call('/api/mcp/sign-in/complete', 'POST', { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar', callbackUrl: 'http://localhost:4567/callback?error=denied' });
     assert.equal(bad.status, 502); assert.match(bad.body.error, /Couldn't finish the sign-in to calendar/);
     assert.deepEqual((await inspect()).signIns.map((entry: Json) => entry.step), ['start', 'complete']);
+    const target = { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar' };
+    assert.deepEqual((await call('/api/mcp/sign-in/check', 'POST', target)).body, { signedIn: false, signedInAt: null });
+    await new Promise((resolve) => setTimeout(resolve, 2200));
+    assert.equal((await call('/api/mcp/sign-in/check', 'POST', target)).body.signedIn, true, 'a sign-in the agent finished by itself is noticed');
     // No answer and no gateway log line ever carried a secret or the sign-in code.
     for (const secret of [NEW_SECRET, MCP_DUMMY_SECRET, 'fixture-code']) {
       assert.equal(responses.some((body) => body.includes(secret)), false, `a response leaked ${secret}`);

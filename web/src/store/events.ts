@@ -9,6 +9,7 @@ export type GatewayEventHandlers = {
   onBots: () => void;
   onRooms: () => void;
   onMachines: () => void;
+  onMcp: () => void;
   onReconnect: () => void;
 };
 
@@ -29,6 +30,7 @@ export function startGatewayEvents(handlers: GatewayEventHandlers) {
     es.addEventListener("bots", () => handlers.onBots());
     es.addEventListener("rooms", () => handlers.onRooms());
     es.addEventListener("machines", () => handlers.onMachines());
+    es.addEventListener("mcp", () => handlers.onMcp());
     es.onerror = () => {
       if (source !== es) return;
       es.close();
