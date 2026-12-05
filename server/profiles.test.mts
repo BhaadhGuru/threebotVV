@@ -204,6 +204,9 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     });
     if (squatted) await new Promise(resolve => squatter.close(resolve));
     assert.equal(squatted, false, "another process could take the new profile's port before its gateway listened");
+    // Meanwhile, an early request is answered or refused, never left hanging.
+    const early = await http(labEntry.url + "/api/health").then(() => "answered", (error: Error) => error.message);
+    assert.notEqual(early, "Gateway request timed out");
     await waitForStart(labEntry.url, 0, "New profile did not start");
     assert.equal((await http(labEntry.url + "/t3/.well-known/t3/environment")).body.environmentId, "test-lab");
     assert.equal((await http(labEntry.url + "/api/settings", "PUT", { userName: "Lab owner" })).status, 200);

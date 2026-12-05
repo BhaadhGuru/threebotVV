@@ -603,12 +603,13 @@ function releaseHeldListener(id: string) {
 /** Binds a free port for a new profile and returns the listener, still open. */
 async function bindProfilePort(primaryPort: number, avoidPorts: Set<number>): Promise<Server> {
   const bind = (port: number) => new Promise<Server | null>((resolve, reject) => {
-    const listener = createServer();
+    // Nothing serves the port until the gateway takes it over: refuse early connections instead of leaving them hanging.
+    const listener = createServer(socket => socket.destroy());
     listener.once("error", (error: NodeJS.ErrnoException) => {
       if (port !== 0 && (error.code === "EADDRINUSE" || error.code === "EACCES")) resolve(null);
       else reject(error);
     });
-    listener.listen(port, "127.0.0.1", () => resolve(listener));
+    listener.listen(port, "127.0.0.1", () => resolve(listener.unref()));
   });
   let candidate = primaryPort + 1;
   for (let tried = 0; tried < 200; tried++, candidate++) {
@@ -786,12 +787,20 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
       if (held) {
         const listener = held;
         heldListeners.delete(profile.id);
+        const release = () => { if (listener.listening) listener.close(); };
         child.on("message", (message: { type?: unknown } | null) => {
+          // Close this copy only once the gateway has the handle: closing it while in flight can lose it.
+          if (message?.type === "threebot:listener!") return release();
           if (message?.type !== "threebot:listener?" || !listener.listening) return;
-          child.send({ type: "threebot:listener" }, listener, () => listener.close());
+          child.send({ type: "threebot:listener" }, listener, error => {
+            if (!error) return;
+            release();
+            child.kill();
+          });
         });
-        // The gateway never asked (it failed first): free the port for the next start.
-        child.once("exit", () => { if (listener.listening) listener.close(); });
+        // The gateway never took it (it failed first, or never started): free the port for the next start.
+        child.once("exit", release);
+        child.once("error", release);
       }
       entry.healthyTimer = setTimeout(() => {
         entry.healthyTimer = undefined;

@@ -123,19 +123,26 @@ const cfg: {
 // socket that could take it, and the HTTP server takes this listener over below. Nothing knows the port
 // until the startup line prints it, so no request arrives before then.
 // A new profile's gateway gets its port already bound: the default gateway held it since picking it.
-const anyPort = process.env.THREEBOT_LISTENER === "parent" && process.send ? await listenerFromParent()
+const anyPort = process.env.THREEBOT_LISTENER === "parent" ? await listenerFromParent()
   : cfg.port === 0 ? createNetServer() : undefined;
 if (anyPort && !anyPort.listening) await new Promise<void>((resolve, reject) => { anyPort.once("error", reject); anyPort.listen(0, cfg.host, resolve); });
 if (anyPort) cfg.port = (anyPort.address() as AddressInfo).port;
 function listenerFromParent() {
+  // The default gateway stopping first ends this profile's gateway, as it does later on.
+  if (!process.connected) process.exit(0);
   return new Promise<NetServer>((resolve, reject) => {
     const onMessage = (message: { type?: unknown } | null, handle: unknown) => {
-      if (message?.type !== "threebot:listener" || !handle) return;
+      if (message?.type !== "threebot:listener") return;
       process.off("message", onMessage);
       process.off("disconnect", onGone);
-      resolve(handle as NetServer);
+      if (!handle) return reject(new Error("The default gateway sent no listener for this profile's port"));
+      const listener = handle as NetServer;
+      // Until the HTTP server takes the listener over, refuse connections instead of leaving them hanging.
+      listener.on("connection", (socket) => socket.destroy());
+      process.send?.({ type: "threebot:listener!" });
+      resolve(listener);
     };
-    const onGone = () => reject(new Error("The default gateway stopped before handing over this profile's port"));
+    const onGone = () => process.exit(0);
     process.on("message", onMessage);
     process.once("disconnect", onGone);
     process.send!({ type: "threebot:listener?" });
