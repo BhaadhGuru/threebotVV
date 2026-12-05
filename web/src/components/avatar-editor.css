@@ -98,7 +98,9 @@
   .new-bot-sheet .new-bot-preview { padding-top: clamp(16px, 8.7vh, 80px); }
   .new-bot-sheet .new-bot-name { font-size: 22px !important; }
   .new-bot-sheet .bot-modal-header .bot-modal-title { font-size: 18px; }
+  .new-bot-sheet .dialog-footer { flex-direction: column; gap: 6px; }
   .new-bot-sheet .dialog-footer > button { font-size: 18px; }
+  .new-bot-sheet .dialog-footer > .new-bot-from-project { margin-inline: auto; font-size: 14px; }
   .edit-bot-sheet .edit-bot-avatar { margin-bottom: 22px; }
   .edit-bot-sheet .edit-bot-name { font-size: 18px !important; }
 }
