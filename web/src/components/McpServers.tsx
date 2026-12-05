@@ -1,12 +1,12 @@
 // MCP servers: Settings → MCP servers (every Bot), a Bot's own list in Details, the add/edit sheet and
 // T3's sign-in. Secrets are write-only: a stored one shows as "Stored" with Replace, never its value.
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
-import { ExternalLink, KeyRound, Lock, Plus, Trash2 } from "lucide-react";
+import { Copy, ExternalLink, KeyRound, Lock, Plus, Trash2 } from "lucide-react";
 import { Group } from "./SettingsParts";
 import { Modal, Pill, Spinner, Switch } from "./ui";
-import { toast, useApp } from "../store";
+import { loadMachines, toast, useApp } from "../store";
 import type { Bot, TurnItem } from "../lib/types";
-import { asInput, markSignedIn, mcpApi, onMcpChange, serverSummary, signedInSince, signInNotices, type McpList, type McpServer, type McpServerInput, type McpSignInNotice, type McpValueInput } from "../lib/mcp";
+import { asInput, markSignedIn, mcpApi, onMcpChange, serverSummary, signedInSince, signInNotices, withoutSecrets, type McpEffective, type McpList, type McpServer, type McpServerInput, type McpSignInNotice, type McpValueInput } from "../lib/mcp";
 
 const errorText = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
 
@@ -36,7 +36,7 @@ export function McpServersPane() {
   const { list, error, reload } = useMcpList();
   const bots = useApp((s) => s.bots);
   const { notices } = useSignInNotices(Object.values(bots).map((bot) => bot.mainThreadId));
-  const [editing, setEditing] = useState<{ name: string | null } | null>(null);
+  const [editing, setEditing] = useState<{ name: string | null; copy?: { name: string; server: McpServer } } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   if (!list) return error ? <p role="alert" className="px-1 text-[13px] text-danger">{error}</p> : <div role="status" className="grid h-32 place-items-center"><Spinner /></div>;
   if (!list.supported) return <Unsupported />;
@@ -51,14 +51,58 @@ export function McpServersPane() {
     <SignInBanners notices={notices} />
     <Group title="On every Bot">
       {names.length === 0 && <p className="px-4 py-3.5 text-[13px] text-muted">No MCP servers yet. Add one to give your Bots its tools.</p>}
-      {names.map((name) => <ServerRow key={name} name={name} summary={serverSummary(list.servers[name])} enabled={list.servers[name].enabled} busy={busy === name}
+      {names.map((name) => <ServerRow key={name} name={name} summary={serverSummary(list.servers[name])} tag={exceptions(list, name, bots)} enabled={list.servers[name].enabled} busy={busy === name}
         needsSignIn={notices.some((notice) => notice.server === name)} onOpen={() => setEditing({ name })} onToggle={(on) => void toggle(name, on)} />)}
     </Group>
     <Pill onClick={() => setEditing({ name: null })}><Plus size={14} /> Add server</Pill>
-    <p className="mt-4 px-1 text-[12.5px] leading-5 text-muted">Bots get changes when their next session starts. To turn a server off for one Bot, use that Bot's details.</p>
-    {editing && <ServerEditor name={editing.name} server={editing.name ? list.servers[editing.name] : undefined} taken={names}
-      onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload(); }} />}
+    <p className="mt-4 px-1 text-[12.5px] leading-5 text-muted">Bots get changes when their next session starts. Open a server to choose which Bots get it.</p>
+    <CopyFromMachine taken={names} onCopy={(copy) => setEditing({ name: null, copy })} />
+    {editing && <ServerEditor name={editing.name} initialName={editing.copy?.name} server={editing.name ? list.servers[editing.name] : editing.copy?.server} taken={names}
+      list={editing.name ? list : undefined} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload(); }} />}
   </>;
+}
+
+/** "Off for Beta" or "On for 2 Bots": the Bots that differ from the server's own switch. */
+function exceptions(list: McpList, name: string, bots: Record<string, Bot>) {
+  const on = list.servers[name].enabled;
+  const differ = Object.values(bots).filter((bot) => bot.projectId && (list.projects[bot.projectId]?.[name]?.enabled ?? on) !== on);
+  if (!differ.length) return undefined;
+  return `${on ? "Off" : "On"} for ${differ.length === 1 ? differ[0].name : `${differ.length} Bots`}`;
+}
+
+// ---------- Copy a server from a linked machine ----------
+/** Another machine's servers through T3's link. Only the definition comes over; secrets are entered again here. */
+function CopyFromMachine({ taken, onCopy }: { taken: string[]; onCopy: (copy: { name: string; server: McpServer }) => void }) {
+  const machines = useApp((s) => s.machines);
+  const [open, setOpen] = useState<string | null>(null);
+  const [servers, setServers] = useState<Record<string, McpServer> | null | "unsupported">(null);
+  const [error, setError] = useState("");
+  useEffect(() => { if (!machines) void loadMachines(); }, [machines]);
+  const linked = (machines ?? []).filter((machine) => !machine.local && machine.route !== "none");
+  if (!linked.length) return null;
+  const show = (environmentId: string) => {
+    if (open === environmentId) { setOpen(null); return; }
+    setOpen(environmentId); setServers(null); setError("");
+    mcpApi.machine(environmentId).then((result) => setServers(result.supported ? result.servers : "unsupported"), (e: unknown) => setError(errorText(e, "That machine didn't answer")));
+  };
+  return <div className="mt-6"><Group title="Copy from another machine">
+    {linked.map((machine) => <div key={machine.environmentId} className="border-b border-line last:border-0">
+      <button type="button" onClick={() => show(machine.environmentId)} aria-expanded={open === machine.environmentId} className="flex w-full items-center px-4 py-3 text-left text-[13.5px]">
+        <span className="flex-1">{machine.label}</span><span className="text-[12.5px] text-muted">{open === machine.environmentId ? "Hide" : "Show servers"}</span>
+      </button>
+      {open === machine.environmentId && <div className="px-4 pb-3">
+        {error ? <p role="alert" className="text-[13px] text-danger">{error}</p>
+          : servers === null ? <div role="status" className="py-2"><Spinner /></div>
+          : servers === "unsupported" ? <p className="text-[13px] text-muted">That machine's T3 Code can't share its MCP servers.</p>
+          : !Object.keys(servers).length ? <p className="text-[13px] text-muted">No MCP servers there.</p>
+          : Object.keys(servers).sort().map((name) => <div key={name} className="flex items-center gap-3 py-1.5">
+            <span className="min-w-0 flex-1"><span className="block text-[13px]">{name}{taken.includes(name) && <span className="text-muted"> · here too</span>}</span>
+              <span className="block truncate font-mono text-[12px] text-muted">{serverSummary(servers[name])}</span></span>
+            <Pill variant="soft" onClick={() => onCopy({ name, server: withoutSecrets(servers[name]) })} aria-label={`Copy ${name}`}><Copy size={13} /> Copy</Pill>
+          </div>)}
+      </div>}
+    </div>)}
+  </Group></div>;
 }
 
 function Unsupported() {
@@ -88,6 +132,9 @@ export function BotMcpSection({ bot }: { bot: Bot }) {
   const [editing, setEditing] = useState<{ name: string | null } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const projectId = bot.projectId;
+  // T3's own word on what the Bot's sessions get, re-read with the list.
+  const [effective, setEffective] = useState<McpEffective[] | null>(null);
+  useEffect(() => { if (projectId && list) mcpApi.effective(projectId).then((value) => setEffective(value.servers), () => setEffective(null)); }, [projectId, list]);
   if (!projectId || (list && !list.supported)) return null;
   const own = list?.projects[projectId] ?? {};
   const rows = list ? [...new Set([...Object.keys(list.servers), ...Object.keys(own)])].sort().flatMap((name) => {
@@ -95,7 +142,8 @@ export function BotMcpSection({ bot }: { bot: Bot }) {
     const server = local?.url !== undefined || local?.command !== undefined ? local : global;
     if (!server) return [];
     const ownServer = server === local;
-    return [{ name, server, ownServer, enabled: (local ?? global).enabled, globalEnabled: global?.enabled ?? false }];
+    const live = effective?.find((entry) => entry.name === name)?.enabled;
+    return [{ name, server, ownServer, enabled: live ?? (local ?? global).enabled, globalEnabled: global?.enabled ?? false }];
   }) : [];
   const change = async (row: (typeof rows)[number], on: boolean) => {
     setBusy(row.name);
@@ -136,10 +184,10 @@ function variablesOf(values: McpServer["env"] = {}): Variable[] {
     : { id: nextVariableId++, name, value: "", secret: true, stored: value.stored });
 }
 
-function ServerEditor({ name: existing, server, taken, projectId, botName, onClose, onSaved }: {
-  name: string | null; server?: McpServer; taken: string[]; projectId?: string; botName?: string; onClose: () => void; onSaved: () => void;
+function ServerEditor({ name: existing, initialName, server, taken, list, projectId, botName, onClose, onSaved }: {
+  name: string | null; initialName?: string; server?: McpServer; taken: string[]; list?: McpList; projectId?: string; botName?: string; onClose: () => void; onSaved: () => void;
 }) {
-  const [name, setName] = useState(existing ?? "");
+  const [name, setName] = useState(existing ?? initialName ?? "");
   const [kind, setKind] = useState<"http" | "stdio">(server?.command !== undefined ? "stdio" : "http");
   const [url, setUrl] = useState(server?.url ?? "");
   const [command, setCommand] = useState(server?.command ?? "");
@@ -219,6 +267,7 @@ function ServerEditor({ name: existing, server, taken, projectId, botName, onClo
         <SecretInput variable={clientSecret} label="Client secret" onChange={(patch) => setClientSecret((v) => ({ ...v, ...patch }))} />
       </div> : <button type="button" onClick={() => setOauth(true)} className="flex h-9 items-center gap-1.5 self-start rounded-full px-2 text-[13px] text-muted hover:text-fg"><KeyRound size={14} /> Use my own OAuth client</button>)}
       <label className="flex items-center gap-3 text-[13.5px]"><span className="flex-1">On</span><Switch checked={enabled} onChange={setEnabled} label="On" /></label>
+      {existing && list && server && <WhichBots name={existing} server={server} list={list} />}
       {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {existing && <Pill variant="ghost" onClick={() => void remove()} disabled={busy} className="text-danger"><Trash2 size={14} /> {projectId ? `Remove from ${botName}` : "Remove"}</Pill>}
@@ -229,6 +278,34 @@ function ServerEditor({ name: existing, server, taken, projectId, botName, onClo
       <p className="text-[12px] leading-5 text-muted"><Lock size={12} className="mr-1 inline align-[-1px]" />Secrets go to T3 Code's secret store. Threebot never shows them again.</p>
     </form>
   </Modal>;
+}
+
+/** Which Bots get a global server: a switch per Bot, saved at once as that Bot's own setting (T3's per-project switch). */
+function WhichBots({ name, server, list }: { name: string; server: McpServer; list: McpList }) {
+  const bots = Object.values(useApp((s) => s.bots)).filter((bot) => bot.projectId).sort((a, b) => a.name.localeCompare(b.name));
+  const [busy, setBusy] = useState<string | null>(null);
+  if (!bots.length) return null;
+  const change = async (projectId: string, on: boolean) => {
+    setBusy(projectId);
+    try { if (on === server.enabled) await mcpApi.inherit(projectId, name); else await mcpApi.saveForBot(projectId, name, { enabled: on }); }
+    catch (e) { toast(errorText(e, "Couldn't change the server")); }
+    finally { setBusy(null); }
+  };
+  return <div>
+    <div className="mb-1.5 text-[13px]">Bots that get it</div>
+    <div className="overflow-hidden rounded-2xl bg-card">
+      {bots.map((bot) => {
+        const own = list.projects[bot.projectId!]?.[name];
+        const replaced = own?.url !== undefined || own?.command !== undefined;
+        const labelId = `mcp-bot-${bot.projectId}`;
+        return <div key={bot.projectId} className="flex min-h-12 items-center gap-3 border-b border-line px-3.5 py-2 last:border-0">
+          <span id={labelId} className="min-w-0 flex-1 truncate text-[13.5px]">{bot.name}</span>
+          {replaced ? <span className="text-[12.5px] text-muted">Has its own {name}</span>
+            : <Switch checked={own?.enabled ?? server.enabled} onChange={(on) => void change(bot.projectId!, on)} labelledBy={labelId} busy={busy === bot.projectId} disabled={busy === bot.projectId} />}
+        </div>;
+      })}
+    </div>
+  </div>;
 }
 
 function Field({ label, hint, error, children }: { label: string; hint?: string; error?: boolean; children: React.ReactNode }) {

@@ -7,6 +7,7 @@ import type { Bot, Machine, Provider } from "../lib/types";
 import { vaultApi } from "../lib/vault";
 import { get, keepBoot, set, storeShared } from "./context";
 import { resumeGatewayEvents, startGatewayEvents } from "./events";
+import { notifyMcpChange } from "../lib/mcp";
 import { refreshBots, refreshRoutineAlerts, subscribeTasks } from "./botsSlice";
 import { hydrateRooms, loadRoom, loadRooms, selectRoom } from "./roomsSlice";
 import { flushCache, flushPendingOutbox, loadArchivedThreads, resubscribeThreads, subscribeShell } from "./threadsSlice";
@@ -217,6 +218,7 @@ function startRuntime() {
     onBots: () => { if (navigator.onLine !== false) void refreshBots(); },
     onRooms: resyncRooms,
     onMachines: () => { if (navigator.onLine !== false) void loadMachines(true); },
+    onMcp: notifyMcpChange,
     onReconnect: () => {
       void refreshBots();
       resyncRooms();
