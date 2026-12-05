@@ -1,12 +1,12 @@
 // MCP servers: Settings → MCP servers (every Bot), a Bot's own list in Details, the add/edit sheet and
 // T3's sign-in. Secrets are write-only: a stored one shows as "Stored" with Replace, never its value.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { ExternalLink, KeyRound, Lock, Plus, Trash2 } from "lucide-react";
 import { Group } from "./SettingsParts";
 import { Modal, Pill, Spinner, Switch } from "./ui";
 import { toast, useApp } from "../store";
 import type { Bot, TurnItem } from "../lib/types";
-import { asInput, markSignedIn, mcpApi, serverSummary, signedInSince, signInNotices, type McpList, type McpServer, type McpServerInput, type McpSignInNotice, type McpValueInput } from "../lib/mcp";
+import { asInput, markSignedIn, mcpApi, onMcpChange, serverSummary, signedInSince, signInNotices, type McpList, type McpServer, type McpServerInput, type McpSignInNotice, type McpValueInput } from "../lib/mcp";
 
 const errorText = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
 
@@ -14,7 +14,7 @@ function useMcpList() {
   const [list, setList] = useState<McpList | null>(null);
   const [error, setError] = useState("");
   const reload = useCallback(() => mcpApi.list().then((value) => { setList(value); setError(""); }, (e: unknown) => setError(errorText(e, "Couldn't load MCP servers"))), []);
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => { void reload(); return onMcpChange(() => void reload()); }, [reload]);
   return { list, error, reload };
 }
 
@@ -22,19 +22,20 @@ function useMcpList() {
 function useSignInNotices(threadIds: (string | null)[]) {
   const threadData = useApp((s) => s.threadData);
   const [signedIn, setSignedIn] = useState(0);
+  useEffect(() => onMcpChange(() => setSignedIn((n) => n + 1)), []);
   const key = threadIds.join("\n");
   const notices = useMemo(() => threadIds.flatMap((id) => (id ? signInNotices(Object.values(threadData[id]?.items ?? {}) as TurnItem[]) : [])),
     // `key` stands for the ids; `signedIn` re-reads after a sign-in.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [threadData, key, signedIn]);
-  return { notices, onSignedIn: () => setSignedIn((n) => n + 1) };
+  return { notices };
 }
 
 // ---------- Settings → MCP servers ----------
 export function McpServersPane() {
   const { list, error, reload } = useMcpList();
   const bots = useApp((s) => s.bots);
-  const { notices, onSignedIn } = useSignInNotices(Object.values(bots).map((bot) => bot.mainThreadId));
+  const { notices } = useSignInNotices(Object.values(bots).map((bot) => bot.mainThreadId));
   const [editing, setEditing] = useState<{ name: string | null } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   if (!list) return error ? <p role="alert" className="px-1 text-[13px] text-danger">{error}</p> : <div role="status" className="grid h-32 place-items-center"><Spinner /></div>;
@@ -47,7 +48,7 @@ export function McpServersPane() {
     finally { setBusy(null); }
   };
   return <>
-    <SignInBanners notices={notices} onSignedIn={onSignedIn} />
+    <SignInBanners notices={notices} />
     <Group title="On every Bot">
       {names.length === 0 && <p className="px-4 py-3.5 text-[13px] text-muted">No MCP servers yet. Add one to give your Bots its tools.</p>}
       {names.map((name) => <ServerRow key={name} name={name} summary={serverSummary(list.servers[name])} enabled={list.servers[name].enabled} busy={busy === name}
@@ -67,7 +68,7 @@ function Unsupported() {
 function ServerRow({ name, summary, tag, enabled, busy, needsSignIn, onOpen, onToggle }: {
   name: string; summary: string; tag?: string; enabled: boolean; busy?: boolean; needsSignIn?: boolean; onOpen?: () => void; onToggle: (on: boolean) => void;
 }) {
-  const labelId = `mcp-row-${name}`;
+  const labelId = useId();
   return <div className="flex items-center gap-3 border-b border-line px-4 py-3 last:border-0">
     <button type="button" onClick={onOpen} disabled={!onOpen} className="min-w-0 flex-1 text-left disabled:cursor-default">
       <span id={labelId} className="flex items-center gap-2 text-[13.5px]">{name}
@@ -83,7 +84,7 @@ function ServerRow({ name, summary, tag, enabled, busy, needsSignIn, onOpen, onT
 // ---------- A Bot's MCP servers (Details) ----------
 export function BotMcpSection({ bot }: { bot: Bot }) {
   const { list, error, reload } = useMcpList();
-  const { notices, onSignedIn } = useSignInNotices([bot.mainThreadId]);
+  const { notices } = useSignInNotices([bot.mainThreadId]);
   const [editing, setEditing] = useState<{ name: string | null } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const projectId = bot.projectId;
@@ -111,7 +112,7 @@ export function BotMcpSection({ bot }: { bot: Bot }) {
     <div className="mb-1.5 flex items-center px-1 text-[12.5px] text-muted">MCP servers
       <button onClick={() => setEditing({ name: null })} disabled={!list} aria-label={`Add an MCP server for ${bot.name}`} className="ml-auto flex min-h-9 items-center gap-1 text-fg disabled:opacity-40"><Plus size={14} /> Add</button>
     </div>
-    <SignInBanners notices={notices} onSignedIn={onSignedIn} />
+    <SignInBanners notices={notices} />
     <div className="overflow-hidden rounded-2xl bg-card">
       {!list && (error ? <p role="alert" className="px-3.5 py-3 text-[13px] text-danger">{error}</p> : <div role="status" className="grid h-16 place-items-center"><Spinner /></div>)}
       {list && rows.length === 0 && <p className="px-3.5 py-3 text-[13px] text-muted">No MCP servers. Add one for {bot.name}, or for every Bot in Settings.</p>}
@@ -120,7 +121,7 @@ export function BotMcpSection({ bot }: { bot: Bot }) {
         onOpen={row.ownServer ? () => setEditing({ name: row.name }) : undefined} onToggle={(on) => void change(row, on)} />)}
     </div>
     {editing && <ServerEditor projectId={projectId} botName={bot.name} name={editing.name} server={editing.name ? own[editing.name] : undefined}
-      taken={Object.keys(own)} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload(); }} />}
+      taken={rows.map((row) => row.name)} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload(); }} />}
   </div>;
 }
 
@@ -162,11 +163,14 @@ function ServerEditor({ name: existing, server, taken, projectId, botName, onClo
       if (!v.name.trim()) continue;
       const value = valueOf(v);
       if (value === null) throw new Error(`Enter the value for ${v.name.trim()}.`);
+      if (Object.hasOwn(values, v.name.trim())) throw new Error(`${v.name.trim()} is there twice.`);
       values[v.name.trim()] = value;
     }
     if (kind === "stdio") return { enabled, command: command.trim(), args: args.split("\n").map((a) => a.trim()).filter(Boolean), env: values };
     const secret = valueOf(clientSecret);
-    return { enabled, url: url.trim(), headers: values, ...(oauth && clientId.trim() ? { oauth: { clientId: clientId.trim(), ...(secret ? { clientSecret: secret } : {}) } } : {}) };
+    if (oauth && !clientId.trim()) throw new Error("Enter the OAuth client ID, or remove the OAuth client.");
+    if (oauth && storedClientSecret && !secret) throw new Error("Enter the new client secret.");
+    return { enabled, url: url.trim(), headers: values, ...(oauth ? { oauth: { clientId: clientId.trim(), ...(secret ? { clientSecret: secret } : {}) } } : {}) };
   };
   const save = async () => {
     setError("");
@@ -186,13 +190,13 @@ function ServerEditor({ name: existing, server, taken, projectId, botName, onClo
   const ready = name && !nameError && (kind === "http" ? /^https?:\/\/\S+$/i.test(url.trim()) : command.trim());
   const label = kind === "http" ? "Header" : "Environment variable";
   return <Modal onClose={onClose} title={existing ? existing : projectId ? `Add a server for ${botName}` : "Add an MCP server"} className="w-[min(560px,94vw)]">
-    <form className="flex flex-col gap-4 p-4 sm:p-5" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void save(); }}>
+    <form className="dialog-body flex flex-1 flex-col gap-4 p-4 sm:p-5" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void save(); }}>
       {!existing && <Field label="Name" hint={nameError || "Agents see its tools as mcp__name__tool."} error={Boolean(nameError)}>
         <input autoFocus value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="work-docs" autoCapitalize="off" autoCorrect="off" spellCheck={false} className="settings-input w-full" />
       </Field>}
       <div role="radiogroup" aria-label="Server type" className="flex gap-1 rounded-full bg-card p-1 text-[13px]">
         {([["http", "URL"], ["stdio", "Command"]] as const).map(([value, text]) => <button key={value} type="button" role="radio" aria-checked={kind === value}
-          onClick={() => { setKind(value); setVariables([]); }} className={`h-8 flex-1 rounded-full ${kind === value ? "bg-elevated shadow-sm" : "text-muted"}`}>{text}</button>)}
+          onClick={() => { if (value !== kind) { setKind(value); setVariables([]); } }} className={`h-8 flex-1 rounded-full ${kind === value ? "bg-elevated shadow-sm" : "text-muted"}`}>{text}</button>)}
       </div>
       {kind === "http" ? <Field label="URL"><input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/mcp" inputMode="url" autoCapitalize="off" spellCheck={false} className="settings-input w-full" /></Field>
         : <>
@@ -254,7 +258,7 @@ function SecretInput({ variable: v, label, onChange }: { variable: Variable; lab
 }
 
 // ---------- Sign-in ----------
-function SignInBanners({ notices, onSignedIn }: { notices: McpSignInNotice[]; onSignedIn: () => void }) {
+function SignInBanners({ notices }: { notices: McpSignInNotice[] }) {
   const [open, setOpen] = useState<McpSignInNotice | null>(null);
   if (!notices.length && !open) return null;
   return <div className="mb-4 flex flex-col gap-2">
@@ -263,22 +267,22 @@ function SignInBanners({ notices, onSignedIn }: { notices: McpSignInNotice[]; on
       <span className="min-w-0 flex-1 truncate text-[13px]"><span className="font-medium">{notice.server}</span> needs sign-in</span>
       <Pill onClick={() => setOpen(notice)}>Sign in</Pill>
     </div>)}
-    {open && <McpSignInDialog notice={open} onClose={() => setOpen(null)} onSignedIn={() => { setOpen(null); onSignedIn(); }} />}
+    {open && <McpSignInDialog notice={open} onClose={() => setOpen(null)} />}
   </div>;
 }
 
 /** T3's flow: approve in a browser, then paste the address the browser lands on (often a localhost page that won't load). */
-export function McpSignInDialog({ notice, onClose, onSignedIn }: { notice: McpSignInNotice; onClose: () => void; onSignedIn: () => void }) {
+export function McpSignInDialog({ notice, onClose }: { notice: McpSignInNotice; onClose: () => void }) {
   const [url, setUrl] = useState<string | null>(null);
   const [callback, setCallback] = useState("");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
-  const done = (at?: string) => { markSignedIn(notice, at); toast(`Signed in to ${notice.server}`); onSignedIn(); };
+  const done = () => { markSignedIn(notice); toast(`Signed in to ${notice.server}`); onClose(); };
   useEffect(() => {
     let live = true;
     mcpApi.signInStart(notice).then((result) => {
       if (!live) return;
-      if (result.authorizationUrl === null) done(result.signedInAt ?? undefined);
+      if (result.authorizationUrl === null) done();
       else { setUrl(result.authorizationUrl); setBusy(false); }
     }, (e: unknown) => { if (live) { setError(errorText(e, "Couldn't start the sign-in")); setBusy(false); } });
     return () => { live = false; };
@@ -287,11 +291,11 @@ export function McpSignInDialog({ notice, onClose, onSignedIn }: { notice: McpSi
   }, []);
   const finish = async () => {
     setBusy(true); setError("");
-    try { const { signedInAt } = await mcpApi.signInComplete(notice, callback.trim()); setCallback(""); done(signedInAt); }
+    try { await mcpApi.signInComplete(notice, callback.trim()); setCallback(""); done(); }
     catch (e) { setError(errorText(e, "Couldn't finish the sign-in")); setBusy(false); }
   };
   return <Modal onClose={onClose} title={`Sign in to ${notice.server}`} className="w-[min(480px,94vw)]">
-    <form className="flex flex-col gap-4 p-4 sm:p-5" onSubmit={(e) => { e.preventDefault(); if (callback.trim() && !busy) void finish(); }}>
+    <form className="dialog-body flex flex-1 flex-col gap-4 p-4 sm:p-5" onSubmit={(e) => { e.preventDefault(); if (callback.trim() && !busy) void finish(); }}>
       {!url && busy && <div role="status" className="flex items-center gap-2 text-[13px] text-muted"><Spinner /> Starting the sign-in…</div>}
       {url && <>
         <ol className="flex flex-col gap-3 text-[13.5px] leading-5">
@@ -315,10 +319,11 @@ export function McpSignInDialog({ notice, onClose, onSignedIn }: { notice: McpSi
 export function McpSignInCard({ notice }: { notice: McpSignInNotice }) {
   const [open, setOpen] = useState(false);
   const [signedIn, setSignedIn] = useState(() => signedInSince(notice));
+  useEffect(() => onMcpChange(() => setSignedIn(signedInSince(notice))), [notice]);
   return <div className="my-2 flex w-full max-w-[560px] items-center gap-3 rounded-2xl bg-card px-3.5 py-3">
     <KeyRound size={16} className={`shrink-0 ${signedIn ? "text-muted" : "text-attention"}`} />
     <span className="min-w-0 flex-1 text-[13px]"><span className="font-medium">{notice.server}</span> {signedIn ? "is signed in" : "needs a sign-in before the Bot can use it"}</span>
     {!signedIn && <Pill onClick={() => setOpen(true)}>Sign in</Pill>}
-    {open && <McpSignInDialog notice={notice} onClose={() => setOpen(false)} onSignedIn={() => { setOpen(false); setSignedIn(true); }} />}
+    {open && <McpSignInDialog notice={notice} onClose={() => setOpen(false)} />}
   </div>;
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asInput, markSignedIn, serverSummary, signInNotices } from "../src/lib/mcp.ts";
+import { asInput, markSignedIn, onMcpChange, serverSummary, signInNotices } from "../src/lib/mcp.ts";
 import type { TurnItem } from "../src/lib/types.ts";
 
 const store = new Map<string, string>();
@@ -21,7 +21,11 @@ test("signInNotices keeps the latest notice per server until it is signed in", (
     { id: "d", threadId: "t", type: "system_notice", startedAt: "2026-01-03T00:00:00Z" } as unknown as TurnItem];
   const found = signInNotices(items);
   assert.deepEqual(found.map((n) => [n.server, n.itemId]), [["calendar", "b"], ["docs", "c"]]);
-  markSignedIn(found[0], "2026-01-02T00:00:01Z");
+  let heard = 0;
+  const stop = onMcpChange(() => heard++);
+  markSignedIn(found[0]);
+  stop();
+  assert.equal(heard, 1, "open cards and banners hear the sign-in");
   assert.deepEqual(signInNotices(items).map((n) => n.server), ["docs"]);
   assert.deepEqual(signInNotices([...items, notice("e", "calendar", "2026-01-05T00:00:00Z")]).map((n) => n.server), ["calendar", "docs"]);
 });

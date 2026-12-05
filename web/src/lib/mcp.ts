@@ -15,14 +15,19 @@ export type McpServerInput = {
   url?: string; headers?: Record<string, McpValueInput>; oauth?: { clientId: string; clientSecret?: McpValueInput };
 };
 export type McpList = { supported: boolean; servers: Record<string, McpServer>; projects: Record<string, Record<string, McpServer>> };
-export type McpEffective = { name: string; summary: string; definedBy: "settings" | "project"; settingsEnabled: boolean; enabled: boolean };
 
 async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...init, headers: init.body ? { "content-type": "application/json" } : undefined });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  if (init.method === "PUT" || init.method === "DELETE") changed();
   return body as T;
 }
+
+// Every mounted list and sign-in card re-reads after a change made anywhere in the app.
+const listeners = new Set<() => void>();
+export function onMcpChange(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
+const changed = () => listeners.forEach((listener) => listener());
 const name = (value: string) => encodeURIComponent(value);
 export const mcpApi = {
   list: () => req<McpList>("/api/mcp"),
@@ -30,9 +35,8 @@ export const mcpApi = {
   remove: (server: string) => req<{ servers: Record<string, McpServer> }>(`/api/mcp/servers/${name(server)}`, { method: "DELETE" }),
   saveForBot: (projectId: string, server: string, input: McpServerInput) => req<{ servers: Record<string, McpServer> }>(`/api/mcp/projects/${name(projectId)}/servers/${name(server)}`, { method: "PUT", body: JSON.stringify(input) }),
   inherit: (projectId: string, server: string) => req<{ servers: Record<string, McpServer> }>(`/api/mcp/projects/${name(projectId)}/servers/${name(server)}`, { method: "DELETE" }),
-  effective: (projectId: string) => req<{ servers: McpEffective[] | null }>(`/api/mcp/projects/${name(projectId)}/effective`),
   signInStart: (notice: McpSignInNotice) => req<{ authorizationUrl: string | null; signedInAt: string | null }>("/api/mcp/sign-in/start", { method: "POST", body: JSON.stringify(signInTarget(notice)) }),
-  signInComplete: (notice: McpSignInNotice, callbackUrl: string) => req<{ signedInAt: string }>("/api/mcp/sign-in/complete", { method: "POST", body: JSON.stringify({ ...signInTarget(notice), callbackUrl }) }),
+  signInComplete: (notice: McpSignInNotice, callbackUrl: string) => req<{ signedInAt: string | null }>("/api/mcp/sign-in/complete", { method: "POST", body: JSON.stringify({ ...signInTarget(notice), callbackUrl }) }),
 };
 
 /** What a row shows for a server: its command line or URL, never a secret. */
@@ -66,7 +70,8 @@ export function signInNotices(items: TurnItem[]): McpSignInNotice[] {
   return [...latest.values()].filter((notice) => !signedInSince(notice));
 }
 
-// Signed in after a notice: kept on this device so a done notice doesn't ask again. T3 raises a new notice if it needs one.
+// Signed in after a notice: kept on this device (as the notice's own time, so clocks don't matter) so a done notice
+// doesn't ask again. T3 raises a new, later notice if it needs one.
 const SIGNED_IN = "threebot.mcpSignedIn";
 function signedInMap(): Record<string, string> {
   try { return JSON.parse(localStorage.getItem(SIGNED_IN) ?? "{}") ?? {}; } catch { return {}; }
@@ -76,6 +81,7 @@ export function signedInSince(notice: McpSignInNotice) {
   const at = signedInMap()[signInKey(notice)];
   return typeof at === "string" && at >= notice.at;
 }
-export function markSignedIn(notice: McpSignInNotice, at = new Date().toISOString()) {
-  try { localStorage.setItem(SIGNED_IN, JSON.stringify({ ...signedInMap(), [signInKey(notice)]: at })); } catch { /* private mode: it asks again */ }
+export function markSignedIn(notice: McpSignInNotice) {
+  try { localStorage.setItem(SIGNED_IN, JSON.stringify({ ...signedInMap(), [signInKey(notice)]: notice.at })); } catch { /* private mode: it asks again */ }
+  changed();
 }
