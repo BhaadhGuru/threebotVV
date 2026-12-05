@@ -1,0 +1,63 @@
+# MCP servers: the T3 Code contract
+
+Threebot manages the MCP servers T3 Code gives its agents. It reads and writes T3's own settings and never keeps a copy. This note covers what Threebot relies on, checked against pingdotgg/t3code main (`packages/contracts/src/agentTools.ts`, `settings.ts`, `provider.ts`, `apps/server/src/mcp/toolkits/environment`) in December 2026.
+
+## Where servers live
+
+- **Global (this machine):** `settings.mcpServers`, keyed by name (`^[a-z][a-z0-9_-]{0,47}$`; `t3-code` and `t3-code-direct` are reserved). Each entry is `{ enabled, transport }`.
+  - `transport` is `{ type: "stdio", command, args, env: Variable[] }` or `{ type: "http", url, headers: Variable[], oauth?: { clientId, clientSecret? } }`. The `oauth` client is for servers that don't let a client register itself, such as Google's (#46510). Only Claude and Codex use it.
+- **Per project (a Bot is a project):** `settings.projectSettingsOverrides[projectId].mcpServers`. An entry with a `transport` adds a server to the project, or replaces the global one with the same name. `{ enabled }` alone switches a global server on or off for the project (#45175, #45362).
+- **Agent sessions:** each session gets the enabled servers next to T3's own `t3-code` server, when it next starts. T3 never edits a provider's own config. Claude, Codex, Grok, OpenCode and the ACP agents (Antigravity, Kiro) get them. ACP agents that can't use URL servers get only the command servers. Nothing syncs back from a provider's own config.
+
+## Reading and writing
+
+| What | How |
+|---|---|
+| Read | WS `server.getSettings` (and `server.getConfig().settings`). |
+| Write global | WS `server.updateSettings { patch: { mcpServers: { [name]: entry \| null } } }`. Each entry replaces one server; `null` removes it. Needs `providers:manage`. |
+| Write per project | The same RPC with `patch.projectSettingsOverrides[projectId]`. T3 replaces the project's whole entry, so Threebot sends back the rest of the entry as it read it. |
+| Effective list | WS `tools.list { projectId? \| threadId? }` gives `{ name, summary, definedBy, settingsEnabled, enabled }` for each server. |
+| Linked machine | MCP tool `t3_mcp_servers_read { environmentId, projectId? }`, forwarded by the local T3. Reads only: T3 refuses `t3_mcp_server_update` from a linked caller. |
+
+## Secrets are write-only (#38037)
+
+A `Variable` is `{ name, value, sensitive, valueRedacted? }`, and an OAuth `clientSecret` has the same fields. When a `sensitive` value is saved, T3 moves it into its secret store and keeps it out of settings.json. Every answer shows it as `{ value: "", valueRedacted: true }`, and sending that back keeps the stored secret. Secrets are stored under the server's name, so renaming a server means entering its keys again.
+
+Threebot's gateway adds one more layer. The browser sends a new secret as `{ secret }`, or `{ stored: true }` to keep the one T3 has. Every answer, from this machine or a linked one, shows a secret only as `{ stored }`. On a linked machine, a plain value whose name looks like a credential (auth, token, key…) is also shown as `{ stored }`, unless it only names a variable (`${NAME}`). The gateway never logs a request body. When T3's error message repeats a secret, the gateway takes the secret out before showing the message.
+
+## Sign-in (OAuth)
+
+The sign-in belongs to the agent, not to T3's settings.
+
+- When a Claude or Codex session finds a server that needs a sign-in, it adds a `system_notice` turn item with `mcpSignIn: { server }` to the thread.
+- `provider.mcpSignIn.start { threadId, providerThreadId, server }` returns `{ authorizationUrl | null, signedInAt }`. A null URL means the server needs no sign-in any more.
+- The user approves the sign-in in a browser. The browser then lands on a callback page, often a localhost page on the agent's machine. The user pastes that address into `provider.mcpSignIn.complete { …, callbackUrl }`.
+- T3's errors here (`ProviderMcpSignInError`) never contain the callback URL, codes or tokens.
+- Antigravity can't sign servers in from T3 (T3 answers "This agent can't sign MCP servers in from T3 Code."). Claude.ai connectors sign in on claude.ai.
+
+## Status
+
+T3 Code has no RPC for a live connection status. What it exposes is:
+
+- whether a server is on for a project's or thread's sessions (`tools.list`);
+- the sign-in notices above, which say a server needs a sign-in.
+
+## Older T3 Code
+
+Everything is feature-detected:
+
+- With no `mcpServers` in the settings, Threebot says this T3 Code can't manage MCP servers.
+- With no `tools.list`, the effective list is `null`.
+- If a linked machine has no `t3_mcp_servers_read` tool, it reports `supported: false`.
+- If T3 has no sign-in RPC, the gateway returns a plain error.
+
+## Gateway routes
+
+| Route | Does |
+|---|---|
+| `GET /api/mcp` | `{ supported, servers, projects }` for this machine. |
+| `PUT` / `DELETE /api/mcp/servers/:name` | Add, replace, switch or remove a global server. |
+| `PUT` / `DELETE /api/mcp/projects/:projectId/servers/:name` | Give a Bot its own server, or `{ enabled }` to switch a global one; DELETE goes back to inheriting. |
+| `GET /api/mcp/projects/:projectId/effective` | `tools.list` for the Bot. |
+| `GET /api/mcp/machines/:environmentId` | A linked machine's servers, read-only. |
+| `POST /api/mcp/sign-in/start` / `complete` | T3's sign-in flow. |
