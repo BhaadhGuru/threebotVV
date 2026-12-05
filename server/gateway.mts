@@ -3,7 +3,7 @@
 import { createPendingQueue, MAX_CLIENT_BUFFERED_BYTES, MAX_UPSTREAM_BUFFERED_BYTES, MAX_WS_PAYLOAD, messageBytes, sendWithin } from "./ws-limits.mts";
 import { createCloudTranscription, LIVE_CONNECT_MS, MAX_AUDIO_BYTES, MAX_LIVE_FRAME_BYTES, relayLiveDictation } from "./cloud-transcription.mts";
 import http, { type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
-import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
+import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { promises as fs, existsSync, readFileSync, unlinkSync, watch, writeFileSync } from "node:fs";
@@ -122,10 +122,24 @@ const cfg: {
 // PORT=0 takes any free port, as the test fixture does: bind it before anything reads cfg.port or opens a
 // socket that could take it, and the HTTP server takes this listener over below. Nothing knows the port
 // until the startup line prints it, so no request arrives before then.
-const anyPort = cfg.port === 0 ? createNetServer() : undefined;
-if (anyPort) {
-  await new Promise<void>((resolve, reject) => { anyPort.once("error", reject); anyPort.listen(0, cfg.host, resolve); });
-  cfg.port = (anyPort.address() as AddressInfo).port;
+// A new profile's gateway gets its port already bound: the default gateway held it since picking it.
+const anyPort = process.env.THREEBOT_LISTENER === "parent" && process.send ? await listenerFromParent()
+  : cfg.port === 0 ? createNetServer() : undefined;
+if (anyPort && !anyPort.listening) await new Promise<void>((resolve, reject) => { anyPort.once("error", reject); anyPort.listen(0, cfg.host, resolve); });
+if (anyPort) cfg.port = (anyPort.address() as AddressInfo).port;
+function listenerFromParent() {
+  return new Promise<NetServer>((resolve, reject) => {
+    const onMessage = (message: { type?: unknown } | null, handle: unknown) => {
+      if (message?.type !== "threebot:listener" || !handle) return;
+      process.off("message", onMessage);
+      process.off("disconnect", onGone);
+      resolve(handle as NetServer);
+    };
+    const onGone = () => reject(new Error("The default gateway stopped before handing over this profile's port"));
+    process.on("message", onMessage);
+    process.once("disconnect", onGone);
+    process.send!({ type: "threebot:listener?" });
+  });
 }
 const profileId = process.env.THREEBOT_PROFILE_ID ?? "personal";
 const secondaryProfile = profileId !== "personal";

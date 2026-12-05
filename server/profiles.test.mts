@@ -196,6 +196,14 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal(readProfiles(root, personal.port).find(p => p.id === "lab")?.t3SecretsDir, labSecretsDir);
     const labPort = Number(new URL(labEntry.url).port);
     assert.ok((labPort > personal.port + 1 && labPort <= personal.port + 205) || (personal.port > 65335 && labPort >= 3781));
+    // The picked port stays bound from the moment it's picked until the new gateway listens on it.
+    const squatter = createServer();
+    const squatted = await new Promise<boolean>((resolve, reject) => {
+      squatter.once("error", (error: NodeJS.ErrnoException) => error.code === "EADDRINUSE" ? resolve(false) : reject(error));
+      squatter.listen(labPort, "127.0.0.1", () => resolve(true));
+    });
+    if (squatted) await new Promise(resolve => squatter.close(resolve));
+    assert.equal(squatted, false, "another process could take the new profile's port before its gateway listened");
     await waitForStart(labEntry.url, 0, "New profile did not start");
     assert.equal((await http(labEntry.url + "/t3/.well-known/t3/environment")).body.environmentId, "test-lab");
     assert.equal((await http(labEntry.url + "/api/settings", "PUT", { userName: "Lab owner" })).status, 200);
