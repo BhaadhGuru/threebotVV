@@ -6,8 +6,6 @@ import type { ChildProcess, ChildProcessByStdio } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import net from 'node:net';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -83,7 +81,8 @@ export function gatewayInvocation(root: string, port: number, t3Port: number, ex
       ...(existsSync(path.join(root, 'environments.json')) ? { T3_ENVIRONMENTS_FILE: path.join(root, 'environments.json') } : {}),
       T3_TOKEN_FILE: path.join(root, 'unused-token'), T3_SECRETS_DIR: path.join(root, 'secrets'),
       VAULT_FILE: path.join(root, 'vault', 'vault.enc'), VAULT_KEY_FILE: path.join(root, 'vault', 'vault-key'),
-      BOT_MCP_URL: `http://127.0.0.1:${port}/mcp/bot`,
+      // PORT=0 leaves it to the gateway, which knows the port it took.
+      ...(port ? { BOT_MCP_URL: `http://127.0.0.1:${port}/mcp/bot` } : {}),
       // Never send a fixture's usage-stats ping to the real collector (port 9 is discard; the send just fails).
       THREEBOT_TELEMETRY_URL: 'http://127.0.0.1:9/v1/ping',
       // Look at linked machines every second, so an outage shows within a test's time.
@@ -146,15 +145,6 @@ async function seed(root: string, scenario = 'basic') {
     from: fixtureReleases(packageVersion).previous, url: `https://github.com/RokaSwK/threebot/releases/tag/v${packageVersion}`, at: new Date().toISOString() } }) + '\n');
 }
 
-async function freePort() {
-  const socket = net.createServer();
-  socket.listen(0, '127.0.0.1');
-  await once(socket, 'listening');
-  const { port } = socket.address() as AddressInfo;
-  await new Promise((resolve) => socket.close(resolve));
-  return port;
-}
-
 async function stopChild(child: ChildProcess | undefined) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, 'exit');
@@ -178,9 +168,11 @@ export async function createFixture({ port = 0, scenario = 'basic', links, allow
   let child: ChildProcessByStdio<null, Readable, Readable> | undefined;
   let closed = false;
   let logs = '';
-  const gatewayPort = port || await freePort();
+  // With no port asked for, the gateway's first start takes any free one (PORT=0) and says which, so no
+  // other listener can take it between a choice and the bind. Restarts keep that port, and with it the URL.
+  let gatewayPort = port;
   const fixture = {
-    root, scenario, url: `http://127.0.0.1:${gatewayPort}`,
+    root, scenario, get url() { return `http://127.0.0.1:${gatewayPort}`; },
     isolation: process.platform === 'darwin' ? 'macos-sandbox' : 'node-permissions',
     get gatewayPid() { return child?.pid; },
     get t3Port() { return fake?.port; },
@@ -212,7 +204,11 @@ export async function createFixture({ port = 0, scenario = 'basic', links, allow
         child!.stderr.on('data', (data: Buffer) => { logs = (logs + data).slice(-30000); });
         child!.stdout.on('data', (data: Buffer) => {
           logs = (logs + data).slice(-30000);
-          if (logs.includes('bot gateway on')) finish();
+          // The space after the port: a chunk can end partway through it.
+          const started = /bot gateway on http:\/\/[^:]+:(\d+) /.exec(logs);
+          if (!started) return;
+          gatewayPort = Number(started[1]);
+          finish();
         });
       });
     },

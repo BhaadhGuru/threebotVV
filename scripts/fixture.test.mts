@@ -149,6 +149,23 @@ test('an occupied port fails without stopping the existing server', { timeout: 1
   } finally { await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }); }
 });
 
+test('with no port asked for, the gateway takes a free one itself, its Bots use it, and a restart keeps it', { timeout: 30000 }, async () => {
+  const fixture = await createFixture();
+  try {
+    const { url } = fixture;
+    assert.ok(Number(new URL(url).port) > 0);
+    // The URL is the port the gateway bound and printed, not one chosen beforehand and freed.
+    assert.match(fixture.logs, new RegExp(`bot gateway on ${url.replaceAll('.', '\\.')} `));
+    assert.equal((await fixture.request('/api/health')).status, 200);
+    const mcpFile = path.join(fixture.root, 'bots', 'alpha', '.mcp.json');
+    for (let tries = 0; tries < 50 && !existsSync(mcpFile); tries++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(JSON.parse(await readFile(mcpFile, 'utf8')).mcpServers.bot.url, `${url}/mcp/bot`);
+    await fixture.restart();
+    assert.equal(fixture.url, url);
+    assert.equal((await fixture.request('/api/health')).status, 200);
+  } finally { await fixture.close(); }
+});
+
 test('foreground CLI restarts/resets on command and SIGTERM removes only its own fixture', { timeout: 20000 }, async () => {
   const child = spawn(process.execPath, [fileURLToPath(new URL('./fixture.mts', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
   let output = '';
