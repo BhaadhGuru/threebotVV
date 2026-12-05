@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { get, type IncomingMessage } from "node:http";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer, type AddressInfo, type Server } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -589,31 +589,36 @@ export async function removeProfile(home: string, primaryPort: number, id: strin
   return removed;
 }
 
-async function pickProfilePort(primaryPort: number, avoidPorts: Set<number>): Promise<number> {
-  const canBind = (port: number) => new Promise<boolean>((resolve, reject) => {
-    const probe = createServer();
-    probe.once("error", (error: NodeJS.ErrnoException) => {
-      if (error.code === "EADDRINUSE" || error.code === "EACCES") resolve(false);
+/**
+ * Listeners bound to a new profile's port, held until its gateway takes them over (see `startOnce`), so
+ * nothing else can take the port between picking it and the gateway listening on it.
+ */
+const heldListeners = new Map<string, Server>();
+function releaseHeldListener(id: string) {
+  const held = heldListeners.get(id);
+  heldListeners.delete(id);
+  held?.close();
+}
+
+/** Binds a free port for a new profile and returns the listener, still open. */
+async function bindProfilePort(primaryPort: number, avoidPorts: Set<number>): Promise<Server> {
+  const bind = (port: number) => new Promise<Server | null>((resolve, reject) => {
+    // Nothing serves the port until the gateway takes it over: refuse early connections instead of leaving them hanging.
+    const listener = createServer(socket => socket.destroy());
+    listener.once("error", (error: NodeJS.ErrnoException) => {
+      if (port !== 0 && (error.code === "EADDRINUSE" || error.code === "EACCES")) resolve(null);
       else reject(error);
     });
-    probe.listen(port, "127.0.0.1", () => {
-      probe.close(error => error ? reject(error) : resolve(true));
-    });
+    listener.listen(port, "127.0.0.1", () => resolve(listener.unref()));
   });
   let candidate = primaryPort + 1;
   for (let tried = 0; tried < 200; tried++, candidate++) {
     if (candidate > 65535) candidate = 3781;
     if (avoidPorts.has(candidate)) continue;
-    if (await canBind(candidate)) return candidate;
+    const listener = await bind(candidate);
+    if (listener) return listener;
   }
-  return new Promise<number>((resolve, reject) => {
-    const probe = createServer();
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const port = (probe.address() as AddressInfo).port;
-      probe.close(error => error ? reject(error) : resolve(port));
-    });
-  });
+  return (await bind(0))!;
 }
 
 export async function addLocalProfile({ home, primaryPort, primaryT3Url, primaryT3SecretsDir, primaryToken, reservedPorts = [], name, color, avatar, t3Url, token, t3SecretsDir }: {
@@ -640,8 +645,17 @@ export async function addLocalProfile({ home, primaryPort, primaryT3Url, primary
       if (Number.isInteger(parsedPort) && parsedPort > 0) avoidPorts.add(parsedPort);
     } catch { /* ignore */ }
   }
-  const port = await pickProfilePort(primaryPort, avoidPorts);
-  return addProfile({ home, primaryPort, primaryT3Url, primaryT3SecretsDir, primaryToken, reservedPorts, id, ...style, port, ...connection });
+  const listener = await bindProfilePort(primaryPort, avoidPorts);
+  const port = (listener.address() as AddressInfo).port;
+  try {
+    const profile = await addProfile({ home, primaryPort, primaryT3Url, primaryT3SecretsDir, primaryToken, reservedPorts, id, ...style, port, ...connection });
+    releaseHeldListener(profile.id);
+    heldListeners.set(profile.id, listener);
+    return profile;
+  } catch (error) {
+    listener.close();
+    throw error;
+  }
 }
 
 
@@ -760,13 +774,34 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
         THREEBOT_PROFILE_ENVIRONMENT: profile.environmentId, T3_SECRETS_DIR: effectiveSecretsDir(home, profile),
       };
       entry.token = currentToken(profile.id);
+      // A new profile's port is still held here: the gateway asks for the listener and takes it over.
+      let held = heldListeners.get(profile.id);
+      if (held && (held.address() as AddressInfo | null)?.port !== profile.port) { releaseHeldListener(profile.id); held = undefined; }
       const child = spawn(process.execPath, [gateway], { stdio: ["ignore", "inherit", "inherit", "ipc"], env: {
-        ...inherited, THREEBOT_HOME: dir, THREEBOT_PROFILE_ROOT: home, THREEBOT_PROFILE_ID: profile.id,
+        ...inherited, ...(held ? { THREEBOT_LISTENER: "parent" } : {}), THREEBOT_HOME: dir, THREEBOT_PROFILE_ROOT: home, THREEBOT_PROFILE_ID: profile.id,
         THREEBOT_PROFILE_ROOT_PORT: String(primaryPort), HOST: "127.0.0.1", PORT: String(profile.port),
         ...t3, STATIC_DIR: staticDir,
         APP_URL: profileUrl(profile), BOT_MCP_URL: `http://127.0.0.1:${profile.port}/mcp/bot`,
       } });
       entry.child = child;
+      if (held) {
+        const listener = held;
+        heldListeners.delete(profile.id);
+        const release = () => { if (listener.listening) listener.close(); };
+        child.on("message", (message: { type?: unknown } | null) => {
+          // Close this copy only once the gateway has the handle: closing it while in flight can lose it.
+          if (message?.type === "threebot:listener!") return release();
+          if (message?.type !== "threebot:listener?" || !listener.listening) return;
+          child.send({ type: "threebot:listener" }, listener, error => {
+            if (!error) return;
+            release();
+            child.kill();
+          });
+        });
+        // The gateway never took it (it failed first, or never started): free the port for the next start.
+        child.once("exit", release);
+        child.once("error", release);
+      }
       entry.healthyTimer = setTimeout(() => {
         entry.healthyTimer = undefined;
         if (entry.child === child && wanted(entry)) {
@@ -814,6 +849,7 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
 
   function stopEntry(id: string, entry: Entry) {
     running.delete(id);
+    releaseHeldListener(id);
     clearEntryTimers(entry);
     const child = entry.child;
     if (child && child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
