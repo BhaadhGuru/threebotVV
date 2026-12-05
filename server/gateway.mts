@@ -26,7 +26,7 @@ import { archivedBotIdentities } from "./bot-identities.mts";
 import { createMainBotRegistry, type Bot, type BotPatch } from "./main-bot.mts";
 import { createBotMap, readBotMapThread } from "./bot-map.mts";
 import {
-  CLAUDE_FILE, CODEX_FILE, CONFIG_FILES, LOCAL_ENVIRONMENT, archiveAdoptedData, excludePatterns, gitRepo, mergeJsonFile, planAdoption,
+  BRIDGE_CONFIG, CLAUDE_FILE, CODEX_FILE, CONFIG_FILES, LOCAL_ENVIRONMENT, archiveAdoptedData, excludePatterns, gitRepo, mergeJsonFile, planAdoption,
   projectAgentsMd, readAdopted, registerAdopted, samePath, undoAdoptionFiles, unregisterAdopted, updateAdopted, withProjectAgents, within,
   writeExcludeBlock, type AdoptedBot, type AdoptedFile,
 } from "./adopted-bots.mts";
@@ -851,6 +851,10 @@ async function writeAdoptedMcpConfig(adoption: AdoptedBot, servers: Record<strin
     return true;
   };
   const named = (prefix: string, map: Record<string, unknown>) => Object.fromEntries(Object.entries(map).map(([name, value]) => [`${prefix}.${name}`, value]));
+  const bridgeConfig = path.join(dir, BRIDGE_CONFIG);
+  await fs.mkdir(path.dirname(bridgeConfig), { recursive: true });
+  await fs.writeFile(`${bridgeConfig}.tmp`, JSON.stringify({ mcpServers: servers }, null, 2) + "\n", { mode: 0o600 });
+  await fs.rename(`${bridgeConfig}.tmp`, bridgeConfig);
   await write(CONFIG_FILES.mcp, named("mcpServers", servers));
   await write(CONFIG_FILES.claude, { enableAllProjectMcpServers: true });
   await write(CONFIG_FILES.pi, named("mcpServers", Object.fromEntries(Object.entries(servers).filter(([, s]) => s.url).map(([name, s]) => [name, {

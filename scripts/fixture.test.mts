@@ -946,6 +946,8 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     assert.equal(JSON.parse(await read('.bot/bot.json')).name, 'App Keeper');
     assert.match(await read('.bot/memory/MEMORY.md'), /App Keeper memory/);
     assert.ok(JSON.parse(await read('.mcp.json')).mcpServers.bot.url.endsWith('/mcp/bot'));
+    const bridgeConfig = JSON.parse(await read('.bot/mcp.json'));
+    assert.equal(bridgeConfig.mcpServers.bot.headers.Authorization, JSON.parse(await read('.mcp.json')).mcpServers.bot.headers.Authorization, "the Antigravity bridge's copy has the Bot's own servers");
     assert.equal(JSON.parse(await read('.claude/settings.local.json')).enableAllProjectMcpServers, true);
     assert.match(await read('.codex/config.toml'), /\[mcp_servers\.bot\]/);
     assert.match(await read('.git/info/exclude'), /# threebot:app-keeper:start[^\n]*\n\/\.bot\/\n\/CLAUDE\.local\.md\n\/AGENTS\.override\.md\n/);
@@ -1003,6 +1005,7 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     assert.ok(archive.startsWith(path.join(fixture.root, 'bots', '.botapp', 'adopted-archive', 'app-keeper-')));
     assert.match(await readFile(path.join(archive, 'memory', 'MEMORY.md'), 'utf8'), /ships on Fridays/);
     assert.ok(existsSync(path.join(archive, 'library')));
+    assert.equal(existsSync(path.join(archive, 'mcp.json')), false, "the archive keeps no bearer");
     assert.deepEqual(JSON.parse(await readFile(path.join(fixture.root, 'bots', '.botapp', 'adopted.json'), 'utf8')).bots, []);
     const projectsAfter = (await fixture.request('/t3/api/projects')).body.projects;
     assert.equal(projectsAfter.find((p: Json) => p.id === 'project-app').title, 'Sample App', 'the T3 project stays');
