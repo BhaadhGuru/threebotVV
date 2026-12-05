@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, readlink, rm, symlink, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { antigravityBridgeStatus, antigravityConfigPath, installAntigravityBridge, uninstallAntigravityBridge } from "./harness-bridge.mts";
+import { antigravityBridgeStatus, antigravityConfigPath, installAntigravityBridge, syncT3AntigravityBridge, uninstallAntigravityBridge } from "./harness-bridge.mts";
 
 async function fixture() {
   const home = await mkdtemp(path.join(tmpdir(), "threebot-harness-bridge-"));
@@ -66,4 +66,71 @@ test("GEMINI_HOME in the environment does not override an explicit home director
     antigravityConfigPath({ env: envWithGemini }),
     path.join("/env/gemini", "config", "mcp_config.json")
   );
+});
+
+async function t3Fixture() {
+  const root = await mkdtemp(path.join(tmpdir(), "threebot-t3-antigravity-"));
+  const t3StateDir = path.join(root, "t3", "userdata");
+  const userHome = path.join(root, "home");
+  const profile = (name: string) => path.join(t3StateDir, "providers", "antigravity", name, "config", "mcp_config.json");
+  const options = { t3StateDir, userHome, bridgePath: "/opt/threebot/server/threebot-mcp-bridge.mts", command: "/usr/local/bin/node" };
+  const bridge = { command: options.command, args: [options.bridgePath] };
+  const read = async (file: string) => JSON.parse(await readFile(file, "utf8"));
+  return { root, t3StateDir, userHome, profile, options, bridge, read };
+}
+
+test("the gateway puts the bridge in each T3 Antigravity profile, keeping other servers, idempotently", async () => {
+  const { root, profile, options, bridge, read } = await t3Fixture();
+  await mkdir(path.dirname(profile("a")), { recursive: true });
+  await writeFile(profile("a"), JSON.stringify({ mcpServers: { hermes: { command: "python3" } } }));
+  await mkdir(path.join(path.dirname(profile("b")), ".."), { recursive: true });
+
+  const first = await syncT3AntigravityBridge(options);
+  assert.deepEqual(first, { changed: [profile("a"), profile("b")], failed: [] });
+  assert.deepEqual(await read(profile("a")), { mcpServers: { hermes: { command: "python3" }, threebot: bridge } });
+  assert.deepEqual(await read(profile("b")), { mcpServers: { threebot: bridge } });
+  assert.doesNotMatch(await readFile(profile("a"), "utf8"), /Bearer|token/iu);
+
+  assert.deepEqual(await syncT3AntigravityBridge(options), { changed: [], failed: [] });
+  // A moved install or Node is picked up on the next sync.
+  const moved = await syncT3AntigravityBridge({ ...options, bridgePath: "/new/threebot-mcp-bridge.mts" });
+  assert.deepEqual(moved.changed, [profile("a"), profile("b")]);
+  await rm(root, { recursive: true, force: true });
+});
+
+test("a profile linked to ~/.gemini is written through the link, and an empty one is linked like T3 does", { skip: process.platform === "win32" }, async () => {
+  const { root, userHome, profile, options, bridge, read } = await t3Fixture();
+  const userConfig = path.join(userHome, ".gemini", "config", "mcp_config.json");
+  await mkdir(path.dirname(userConfig), { recursive: true });
+  await writeFile(userConfig, JSON.stringify({ mcpServers: { unity: { serverUrl: "http://127.0.0.1:8080/mcp" } } }));
+  await mkdir(path.dirname(profile("linked")), { recursive: true });
+  await symlink(userConfig, profile("linked"));
+  await mkdir(path.dirname(profile("empty")), { recursive: true });
+  await writeFile(profile("empty"), "");
+
+  const result = await syncT3AntigravityBridge(options);
+  assert.equal(result.changed.length, 1);
+  assert.equal((await lstat(profile("linked"))).isSymbolicLink(), true);
+  assert.equal(await readlink(profile("empty")), userConfig);
+  assert.deepEqual(await read(userConfig), { mcpServers: { unity: { serverUrl: "http://127.0.0.1:8080/mcp" }, threebot: bridge } });
+  await rm(root, { recursive: true, force: true });
+});
+
+test("no T3 Antigravity profile means nothing is written, and a broken file is left alone", async () => {
+  const { root, profile, options } = await t3Fixture();
+  assert.deepEqual(await syncT3AntigravityBridge(options), { changed: [], failed: [] });
+  await mkdir(path.dirname(profile("bad")), { recursive: true });
+  await writeFile(profile("bad"), "{ nope");
+  // Windows needs elevation for file symlinks.
+  const posix = process.platform !== "win32";
+  if (posix) {
+    await mkdir(path.dirname(profile("dangling")), { recursive: true });
+    await symlink(path.join(root, "gone.json"), profile("dangling"));
+  }
+  await mkdir(path.dirname(profile("good")), { recursive: true });
+  await writeFile(profile("good"), "{}");
+  // One broken profile never stops the others.
+  assert.deepEqual(await syncT3AntigravityBridge(options), { changed: [profile("good")], failed: [...(posix ? [profile("dangling")] : []), profile("bad")] });
+  assert.equal(await readFile(profile("bad"), "utf8"), "{ nope");
+  await rm(root, { recursive: true, force: true });
 });

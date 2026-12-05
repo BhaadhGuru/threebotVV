@@ -1,5 +1,6 @@
-// Install the optional Antigravity host bridge. This writes only Antigravity's own global MCP
-// file (~/.gemini/config/mcp_config.json); it never touches T3 Code or another harness.
+// Install the Antigravity host bridge. Antigravity reads MCP servers only from
+// $GEMINI_HOME/config/mcp_config.json. The CLI writes ~/.gemini's; the gateway keeps the entry in
+// each T3 Antigravity profile, which T3 uses as GEMINI_HOME. The entry holds no token.
 import { existsSync, promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -9,6 +10,10 @@ export type HarnessBridgeOptions = {
   env?: NodeJS.ProcessEnv;
   bridgePath: string;
   now?: Date;
+  /** Write this file instead of the one under GEMINI_HOME. */
+  configPath?: string;
+  /** The Node that runs the bridge. Defaults to `node` on PATH. */
+  command?: string;
 };
 
 export type HarnessBridgeStatus = {
@@ -71,7 +76,7 @@ async function writeConfig(file: string, config: McpConfig, now: Date): Promise<
 }
 
 export async function antigravityBridgeStatus(options: HarnessBridgeOptions): Promise<HarnessBridgeStatus> {
-  const configPath = antigravityConfigPath({ home: options.home, env: options.env });
+  const configPath = options.configPath ?? antigravityConfigPath({ home: options.home, env: options.env });
   const config = await readConfig(configPath);
   const servers = Object.keys(config.mcpServers ?? {});
   return {
@@ -86,10 +91,10 @@ export async function antigravityBridgeStatus(options: HarnessBridgeOptions): Pr
 
 export async function installAntigravityBridge(options: HarnessBridgeOptions): Promise<{ changed: boolean; status: HarnessBridgeStatus; backup: string | null }> {
   const now = options.now ?? new Date();
-  const configPath = antigravityConfigPath({ home: options.home, env: options.env });
+  const configPath = options.configPath ?? antigravityConfigPath({ home: options.home, env: options.env });
   const config = await readConfig(configPath);
   const servers = { ...(config.mcpServers ?? {}) };
-  const nextServer = { command: "node", args: [options.bridgePath] };
+  const nextServer = { command: options.command ?? "node", args: [options.bridgePath] };
   const changed = JSON.stringify(servers.threebot) !== JSON.stringify(nextServer);
   if (!changed) return { changed: false, status: await antigravityBridgeStatus(options), backup: null };
   servers.threebot = nextServer;
@@ -99,11 +104,62 @@ export async function installAntigravityBridge(options: HarnessBridgeOptions): P
 
 export async function uninstallAntigravityBridge(options: HarnessBridgeOptions): Promise<{ changed: boolean; status: HarnessBridgeStatus; backup: string | null }> {
   const now = options.now ?? new Date();
-  const configPath = antigravityConfigPath({ home: options.home, env: options.env });
+  const configPath = options.configPath ?? antigravityConfigPath({ home: options.home, env: options.env });
   const config = await readConfig(configPath);
   const servers = { ...(config.mcpServers ?? {}) };
   if (!Object.hasOwn(servers, "threebot")) return { changed: false, status: await antigravityBridgeStatus(options), backup: null };
   delete servers.threebot;
   const backup = await writeConfig(configPath, { ...config, mcpServers: servers }, now);
   return { changed: true, status: await antigravityBridgeStatus(options), backup };
+}
+
+/**
+ * The mcp_config.json each T3 Antigravity instance reads. T3 sets GEMINI_HOME to a private profile,
+ * <t3 state>/providers/antigravity/<instance>/. Newer T3 links its config file to ~/.gemini's; a
+ * link is followed, and a missing or empty file gets that same link when ~/.gemini has the file.
+ */
+export async function t3AntigravityConfigPaths(t3StateDir: string, userHome = homedir(), failed?: string[]): Promise<string[]> {
+  const root = path.join(t3StateDir, "providers", "antigravity");
+  const instances = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
+  const userConfig = path.join(userHome, ".gemini", "config", "mcp_config.json");
+  const paths = new Set<string>();
+  for (const instance of instances) {
+    if (!instance.isDirectory()) continue;
+    const file = path.join(root, instance.name, "config", "mcp_config.json");
+    try {
+      const info = await fs.lstat(file).catch(() => null);
+      if (info?.isSymbolicLink()) {
+        paths.add(await fs.realpath(file));
+        continue;
+      }
+      const empty = !info || (info.isFile() && !(await fs.readFile(file, "utf8")).trim());
+      // T3 copies instead of linking on Windows, where file symlinks need elevation.
+      if (empty && process.platform !== "win32" && existsSync(userConfig)) {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        if (info) await fs.unlink(file);
+        await fs.symlink(userConfig, file);
+        paths.add(await fs.realpath(userConfig));
+        continue;
+      }
+      if (!info || info.isFile()) paths.add(file);
+    } catch {
+      failed?.push(file);
+    }
+  }
+  return [...paths].sort();
+}
+
+/** Puts the bridge in every T3 Antigravity profile. Idempotent; a file it can't parse is left alone. */
+export async function syncT3AntigravityBridge(options: { t3StateDir: string; bridgePath: string; command: string; userHome?: string; now?: Date }): Promise<{ changed: string[]; failed: string[] }> {
+  const changed: string[] = [];
+  const failed: string[] = [];
+  for (const configPath of await t3AntigravityConfigPaths(options.t3StateDir, options.userHome, failed)) {
+    try {
+      const result = await installAntigravityBridge({ configPath, bridgePath: options.bridgePath, command: options.command, now: options.now });
+      if (result.changed) changed.push(configPath);
+    } catch {
+      failed.push(configPath);
+    }
+  }
+  return { changed, failed };
 }
