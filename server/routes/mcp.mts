@@ -22,7 +22,13 @@ export function createMcpRoutes({ mcp, events, send, readBody, requireJson }: {
       return send(ctx.res, status, { error: status === 500 ? "Something went wrong saving the MCP server." : String((error as Error).message) });
     }
   };
-  const body = async (req: IncomingMessage) => { requireJson(req); return readBody(req, 64 * 1024); };
+  // A PUT always carries an object: `null` never deletes (that's DELETE).
+  const body = async (req: IncomingMessage) => {
+    requireJson(req);
+    const value = await readBody(req, 64 * 1024);
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw Object.assign(new Error("Send the server as a JSON object."), { status: 400 });
+    return value;
+  };
   const changed = (scope: string) => events.emit("mcp", { action: "changed", scope });
 
   router.get("/api/mcp", safe(() => mcp.list()));

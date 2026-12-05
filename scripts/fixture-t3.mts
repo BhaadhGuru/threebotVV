@@ -283,7 +283,8 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
     const link = links!.find((candidate) => candidate.environmentId === args.environmentId);
     if (!link) return toolResult({ message: 'That environment is not linked.' }, true);
     if (link.status !== 'reachable') return toolResult({ message: `${link.label} did not answer.` }, true);
-    if (body.params.name === 't3_mcp_servers_read' && link.mcpServers) return toolResult({ servers: args.projectId ? {} : link.mcpServers });
+    // An older T3 without MCP server settings has no such tool.
+    if (body.params.name === 't3_mcp_servers_read') return link.mcpServers ? toolResult({ servers: args.projectId ? {} : link.mcpServers }) : toolResult({ message: 'Unknown tool: t3_mcp_servers_read' }, true);
     const thread = link.threads.find((candidate) => candidate.threadId === args.threadId);
     if (!thread) return toolResult({ message: 'Thread not found there.' }, true);
     if (body.params.name === 't3_thread_read') {
