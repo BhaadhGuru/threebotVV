@@ -309,7 +309,7 @@ export async function undoAdoptionFiles(entry: AdoptedBot) {
     }
   }
   // It holds the Bot's bearer, which must not end up in the archive.
-  await fs.rm(path.join(entry.path, BRIDGE_CONFIG), { force: true });
+  for (const file of [BRIDGE_CONFIG, `${BRIDGE_CONFIG}.tmp`]) await fs.rm(path.join(entry.path, file), { force: true });
   for (const folder of entry.createdDirs) await fs.rmdir(path.join(entry.path, folder)).catch(() => {});
   if (entry.git) await removeExcludeBlock(entry.git.exclude, entry.slug);
 }

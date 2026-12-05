@@ -77,8 +77,8 @@ test("a Bot made from a project whose repo tracks .mcp.json still gets its own t
   upstream.listen(0, "127.0.0.1");
   await once(upstream, "listening");
   const base = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
-  // The repo's own tracked .mcp.json: adoption leaves it alone, so it has no `bot` server.
-  await writeFile(path.join(project, ".mcp.json"), JSON.stringify({ mcpServers: { docs: { url: `${base}/docs` } } }));
+  // The repo's own tracked .mcp.json: adoption leaves it alone, so its `bot` (if any) isn't this Bot's.
+  await writeFile(path.join(project, ".mcp.json"), JSON.stringify({ mcpServers: { docs: { url: `${base}/docs` }, bot: { url: `${base}/stale` } } }));
   await writeFile(path.join(project, ".bot", "mcp.json"), JSON.stringify({ mcpServers: { bot: { url: `${base}/bot`, headers: { Authorization: "Bearer adopted" } } } }));
   const child = spawn(process.execPath, [fileURLToPath(new URL("./threebot-mcp-bridge.mts", import.meta.url))], { cwd: project, stdio: ["pipe", "pipe", "pipe"] });
   const lines: string[] = [];
@@ -91,6 +91,7 @@ test("a Bot made from a project whose repo tracks .mcp.json still gets its own t
     const listed = JSON.parse(lines[0]);
     assert.deepEqual(listed.result.tools.map((tool: { name: string }) => tool.name).sort(), ["bot__vault_list", "docs__search"]);
     assert.ok(seen.includes("/bot Bearer adopted"), "the Bot's own bearer reaches its server");
+    assert.ok(!seen.some((line) => line.startsWith("/stale")), ".bot/mcp.json wins over a same-named server in .mcp.json");
   } finally {
     child.kill();
     await once(child, "exit").catch(() => {});
