@@ -16,7 +16,7 @@ import type { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MODEL, SAMPLE_IMAGE, SAMPLE_TEXT, samplesFor, STAMP, startFakeT3, type FixtureLink } from './fixture-t3.mts';
 import { T3Client } from '../server/t3rpc.mts';
-import { LANDING_SECTIONS, LANDING_USER, fixtureReleases, validateScenario } from './fixture-scenarios.mts';
+import { LANDING_SECTIONS, LANDING_USER, MCP_LINKED_SERVERS, fixtureReleases, validateScenario } from './fixture-scenarios.mts';
 import { startFakeExecutor } from './fixture-executor.mts';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
@@ -165,6 +165,8 @@ async function stopChild(child: ChildProcess | undefined) {
 
 export async function createFixture({ port = 0, scenario = 'basic', links, allowGlobalConfig = false }: { port?: number; scenario?: string; links?: FixtureLink[]; allowGlobalConfig?: boolean } = {}) {
   validateScenario(scenario);
+  // mcp: a linked laptop whose work servers can be copied here.
+  if (scenario === 'mcp') links ??= [{ environmentId: 'fixture-laptop', label: 'Sample laptop', urls: [], status: 'reachable', threads: [], mcpServers: MCP_LINKED_SERVERS }];
   await access(path.join(staticDir, 'index.html')).catch(() => {
     throw new Error('Missing web/dist/index.html. Run npm ci --prefix web && npm run build --prefix web first.');
   });
@@ -326,7 +328,7 @@ export async function smokeFixture(fixture: Fixture) {
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
-    console.log('Usage: node scripts/fixture.mts [--port PORT] [--scenario basic|interactions|executor|library|latest-t3|avatars|activity|adopt|release-notes|rooms|work] [--check]\nInteractive: restart, reset, quit. Ctrl-C cleans up. --check runs API smoke checks and removes the fixture.');
+    console.log('Usage: node scripts/fixture.mts [--port PORT] [--scenario basic|interactions|executor|library|latest-t3|avatars|activity|adopt|release-notes|rooms|work|mcp] [--check]\nInteractive: restart, reset, quit. Ctrl-C cleans up. --check runs API smoke checks and removes the fixture.');
     return;
   }
   let port = 0;

@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ADOPT_REPO, createFixture, gatewayInvocation, smokeFixture } from './fixture.mts';
 import { FIXTURE_PAIRING_CODE, startFakeT3, type FixtureLink } from './fixture-t3.mts';
-import { APPROVAL_OPTIONS, DUMMY_SECRET, INITIAL_ANSWER, INTERACTION_IDS, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
+import { APPROVAL_OPTIONS, DUMMY_SECRET, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_SIGN_IN_URL, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
 import { T3Client } from '../server/t3rpc.mts';
 import { EXECUTOR_FIXTURE_IDS, EXECUTOR_FIXTURE_TOKEN } from './fixture-executor.mts';
 
@@ -1246,5 +1246,70 @@ test('chats can give permissions: the gateway keeps the block in each provider\'
     assert.equal(existsSync(codex), false);
     await fixture.request('/api/settings', 'PUT', { chatPermissions: true });
     assert.equal((await readFile(claude, 'utf8')).split('threebot:chat-permissions end').length, 2);
+  } finally { await fixture.close(); }
+});
+
+test('mcp: the gateway manages T3 MCP servers, keeps secrets write-only and reads a linked machine', { timeout: 30000 }, async () => {
+  const fixture = await createFixture({ scenario: 'mcp' });
+  const inspect = async () => (await fetch(`http://127.0.0.1:${fixture.t3Port}/fixture/interactions`)).json();
+  const NEW_SECRET = 'fixture-mcp-new-secret';
+  const responses: string[] = [];
+  const call = async (route: string, method = 'GET', body?: unknown) => { const result = await fixture.request(route, method, body); responses.push(JSON.stringify(result.body)); return result; };
+  try {
+    const listed = (await call('/api/mcp')).body;
+    assert.equal(listed.supported, true);
+    assert.deepEqual(listed.servers.docs, { enabled: true, url: 'https://docs.example.invalid/mcp', headers: { Authorization: { stored: true } } });
+    assert.deepEqual(listed.servers.tracker.env, { TRACKER_TOKEN: { stored: true }, TRACKER_REGION: 'eu' });
+    assert.deepEqual(listed.projects['project-beta'], { docs: { enabled: false }, tracker: { enabled: false } });
+    // Add an HTTP server with a new key: T3 stores it apart, the gateway only says it's stored.
+    const added = await call('/api/mcp/servers/work', 'PUT', { url: 'https://work.example.invalid/mcp', headers: { Authorization: { secret: `Bearer ${NEW_SECRET}` } } });
+    assert.equal(added.status, 200);
+    assert.deepEqual(added.body.servers.work.headers, { Authorization: { stored: true } });
+    assert.equal((await inspect()).secrets['work/Authorization'], `Bearer ${NEW_SECRET}`);
+    // Edit without retyping the key keeps it; switching off saves as a setting.
+    assert.equal((await call('/api/mcp/servers/work', 'PUT', { url: 'https://work.example.invalid/v2', enabled: false, headers: { Authorization: { stored: true } } })).status, 200);
+    assert.equal((await inspect()).secrets['work/Authorization'], `Bearer ${NEW_SECRET}`);
+    assert.equal((await inspect()).settings.mcpServers.work.enabled, false);
+    // A stdio server with an env key, then removed.
+    assert.deepEqual((await call('/api/mcp/servers/notes', 'PUT', { command: 'sample-notes-mcp', args: ['--quiet'], env: { NOTES_KEY: { secret: NEW_SECRET } } })).body.servers.notes, { enabled: true, command: 'sample-notes-mcp', args: ['--quiet'], env: { NOTES_KEY: { stored: true } } });
+    assert.equal('notes' in (await call('/api/mcp/servers/notes', 'DELETE')).body.servers, false);
+    // Refusals: a bad name, "keep" for a key that was never stored.
+    assert.equal((await call('/api/mcp/servers/Bad%20Name', 'PUT', { command: 'x' })).status, 404);
+    const missing = await call('/api/mcp/servers/docs', 'PUT', { url: 'https://docs.example.invalid/mcp', headers: { Other: { stored: true } } });
+    assert.equal(missing.status, 400); assert.match(missing.body.error, /No secret is stored for Other/);
+    // Per Bot: switch a global server off for Alpha, give Alpha its own, then inherit again.
+    assert.deepEqual((await call('/api/mcp/projects/project-alpha/servers/calendar', 'PUT', { enabled: false })).body.servers, { calendar: { enabled: false } });
+    assert.equal((await call('/api/mcp/projects/project-alpha/servers/own', 'PUT', { command: 'own-mcp', env: { OWN_TOKEN: { secret: NEW_SECRET } } })).status, 200);
+    assert.equal((await inspect()).secrets['project-alpha:own/OWN_TOKEN'], NEW_SECRET);
+    const effective = (await call('/api/mcp/projects/project-alpha/effective')).body.servers;
+    assert.deepEqual(effective.find((server: Json) => server.name === 'calendar'), { name: 'calendar', summary: 'https://calendar.example.invalid/mcp', definedBy: 'settings', settingsEnabled: false, enabled: false });
+    assert.equal(effective.find((server: Json) => server.name === 'own').definedBy, 'project');
+    assert.deepEqual(Object.keys((await call('/api/mcp/projects/project-alpha/servers/calendar', 'DELETE')).body.servers), ['own']);
+    // A linked machine's servers, read-only, secrets as stored; an unknown one fails.
+    const linked = (await call('/api/mcp/machines/fixture-laptop')).body;
+    assert.equal(linked.supported, true);
+    assert.deepEqual(linked.servers['work-docs'].headers, { Authorization: { stored: true }, 'X-Team': 'sample' });
+    assert.equal((await call('/api/mcp/machines/elsewhere')).status, 502);
+    // Sign-in through T3's flow: the URL comes back, the callback goes to T3 and nowhere else.
+    assert.deepEqual((await call('/api/mcp/sign-in/start', 'POST', { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar' })).body, { authorizationUrl: MCP_SIGN_IN_URL, signedInAt: null });
+    const done = await call('/api/mcp/sign-in/complete', 'POST', { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar', callbackUrl: 'http://localhost:4567/callback?code=fixture-code&state=s' });
+    assert.equal(done.status, 200); assert.equal(done.body.signedInAt, '2026-01-01T12:05:00.000Z');
+    const bad = await call('/api/mcp/sign-in/complete', 'POST', { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar', callbackUrl: 'http://localhost:4567/callback?error=denied' });
+    assert.equal(bad.status, 502); assert.match(bad.body.error, /Couldn't finish the sign-in to calendar/);
+    assert.deepEqual((await inspect()).signIns.map((entry: Json) => entry.step), ['start', 'complete']);
+    // No answer and no gateway log line ever carried a secret or the sign-in code.
+    for (const secret of [NEW_SECRET, MCP_DUMMY_SECRET, 'fixture-code']) {
+      assert.equal(responses.some((body) => body.includes(secret)), false, `a response leaked ${secret}`);
+      assert.equal(fixture.logs.includes(secret), false, `the gateway logged ${secret}`);
+    }
+  } finally { await fixture.close(); }
+});
+
+test('mcp: an older T3 without MCP settings shows nothing to manage', { timeout: 30000 }, async () => {
+  const fixture = await createFixture();
+  try {
+    assert.deepEqual((await fixture.request('/api/mcp')).body, { supported: false, servers: {}, projects: {} });
+    assert.equal((await fixture.request('/api/mcp/servers/docs', 'PUT', { url: 'https://docs.example.invalid' })).status, 409);
+    assert.deepEqual((await fixture.request('/api/mcp/projects/project-alpha/effective')).body, { servers: null });
   } finally { await fixture.close(); }
 });

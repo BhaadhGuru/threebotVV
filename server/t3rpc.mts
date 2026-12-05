@@ -97,7 +97,8 @@ export class T3Client {
     const data = JSON.parse(typeof raw === "string" ? raw : Buffer.from(raw).toString("utf8"));
     for (const msg of Array.isArray(data) ? data : [data]) {
       if (msg._tag === "Pong") continue;
-      if (msg._tag === "Defect") { console.error("[rpc defect]", JSON.stringify(msg.defect)); continue; }
+      // A defect can echo a request, secrets included, so only its kind is logged.
+      if (msg._tag === "Defect") { console.error("[rpc defect]", typeof msg.defect === "object" && msg.defect ? msg.defect._tag ?? msg.defect.name ?? "unknown" : typeof msg.defect); continue; }
       const p = this.pending.get(String(msg.requestId));
       if (!p) continue;
       if (msg._tag === "Chunk") {

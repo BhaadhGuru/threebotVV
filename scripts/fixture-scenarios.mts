@@ -79,7 +79,7 @@ export const INTERACTION_IDS = {
 export const SECRET_FIELDS = [{ name: 'email', label: 'Email', placeholder: 'Generic email', secret: false }, { name: 'password', label: 'Password' }];
 
 export function validateScenario(scenario: string) {
-  if (!['basic', 'interactions', 'executor', 'library', 'landing', 'latest-t3', 'avatars', 'activity', 'adopt', 'release-notes', 'rooms', 'work'].includes(scenario)) throw new Error('Scenario must be basic, interactions, executor, library, landing, latest-t3, avatars, activity, adopt, release-notes, rooms or work.');
+  if (!['basic', 'interactions', 'executor', 'library', 'landing', 'latest-t3', 'avatars', 'activity', 'adopt', 'release-notes', 'rooms', 'work', 'mcp'].includes(scenario)) throw new Error('Scenario must be basic, interactions, executor, library, landing, latest-t3, avatars, activity, adopt, release-notes, rooms, work or mcp.');
 }
 
 // A believable personal setup for product screenshots. Everything here is invented;
@@ -831,4 +831,95 @@ export function seedWork({ threads, items, runs, model, routineDelegated = false
       return { ok: true };
     },
   } satisfies FixtureInteractions & { tasks: unknown[]; subagents: unknown };
+}
+
+// T3 Code's MCP server settings (late 2026): `mcpServers` and each project's `projectSettingsOverrides[id].mcpServers`,
+// `tools.list`, and `provider.mcpSignIn.*`. Like T3, a sensitive value moves to a secret store and every
+// answer shows it as `{ value: "", valueRedacted: true }`. Every value here is a dummy.
+export const MCP_DUMMY_SECRET = 'fixture-mcp-dummy-secret';
+export const MCP_SIGN_IN_URL = 'https://auth.fixture.invalid/approve?client=fixture';
+type McpVariable = { name: string; value: string; sensitive?: boolean; valueRedacted?: boolean };
+type McpEntry = { enabled?: boolean; transport?: { type: 'stdio'; command: string; args?: string[]; env?: McpVariable[] } | { type: 'http'; url: string; headers?: McpVariable[]; oauth?: { clientId: string; clientSecret?: Omit<McpVariable, 'name'> } } };
+/** A linked machine's servers as its `t3_mcp_servers_read` shows them. */
+export const MCP_LINKED_SERVERS = {
+  'work-docs': { enabled: true, url: 'https://docs.example.invalid/mcp', headers: { Authorization: { stored: true }, 'X-Team': 'sample' } },
+  'work-tracker': { enabled: true, command: 'npx', args: ['-y', 'sample-tracker-mcp'], env: { TRACKER_TOKEN: { stored: true }, TRACKER_REGION: 'eu' } },
+  'work-calendar': { enabled: false, url: 'https://calendar.example.invalid/mcp', headers: {}, oauth: { clientId: 'sample-client.apps.example.invalid', clientSecret: { stored: true } } },
+};
+
+export function seedMcp({ projects }: { projects: { id: string }[] }) {
+  const vault = new Map<string, string>([['docs/Authorization', `Bearer ${MCP_DUMMY_SECRET}`], ['tracker/TRACKER_TOKEN', MCP_DUMMY_SECRET]]);
+  const settings: { mcpServers: Record<string, McpEntry>; projectSettingsOverrides: Record<string, { mcpServers?: Record<string, McpEntry> } & Record<string, unknown>> } = {
+    mcpServers: {
+      docs: { enabled: true, transport: { type: 'http', url: 'https://docs.example.invalid/mcp', headers: [{ name: 'Authorization', value: '', sensitive: true, valueRedacted: true }] } },
+      tracker: { enabled: true, transport: { type: 'stdio', command: 'npx', args: ['-y', 'sample-tracker-mcp'], env: [{ name: 'TRACKER_TOKEN', value: '', sensitive: true, valueRedacted: true }, { name: 'TRACKER_REGION', value: 'eu', sensitive: false }] } },
+      calendar: { enabled: true, transport: { type: 'http', url: 'https://calendar.example.invalid/mcp', headers: [] } },
+      files: { enabled: false, transport: { type: 'stdio', command: 'sample-files-mcp', args: [], env: [] } },
+    },
+    // Beta keeps the work servers off; Gamma adds one of its own.
+    projectSettingsOverrides: {
+      'project-beta': { mcpServers: { docs: { enabled: false }, tracker: { enabled: false } } },
+      'project-gamma': { mcpServers: { printer: { enabled: true, transport: { type: 'stdio', command: 'sample-printer-mcp', args: ['--port', '7125'], env: [] } } } },
+    },
+  };
+  const signIns: { step: string; server: string; threadId: string }[] = [];
+  const secretKey = (owner: string, server: string, name: string) => `${owner === 'environment' ? '' : owner + ':'}${server}/${name}`;
+  const store = (owner: string, servers: Record<string, McpEntry | null>) => {
+    for (const [server, entry] of Object.entries(servers)) {
+      const transport = entry?.transport;
+      const variables = !transport ? [] : transport.type === 'stdio' ? transport.env ?? [] : [...(transport.headers ?? []), ...(transport.oauth?.clientSecret ? [{ name: 'clientSecret', ...transport.oauth.clientSecret }] : [])];
+      for (const variable of variables) {
+        if (!variable.sensitive || (variable.valueRedacted && !variable.value)) continue;
+        vault.set(secretKey(owner, server, variable.name), variable.value);
+        variable.value = ''; variable.valueRedacted = true;
+        if (transport?.type === 'http' && variable.name === 'clientSecret' && transport.oauth?.clientSecret) Object.assign(transport.oauth.clientSecret, { value: '', valueRedacted: true });
+      }
+    }
+  };
+  const wire = () => JSON.parse(JSON.stringify({ providerModelPreferences: {}, ...settings }));
+  const effective = (projectId?: string) => {
+    const own = (projectId && settings.projectSettingsOverrides[projectId]?.mcpServers) || {};
+    const names = [...new Set([...Object.keys(settings.mcpServers), ...Object.keys(own)])];
+    return names.map((name) => {
+      const local = own[name], global = settings.mcpServers[name];
+      const transport = local?.transport ?? global?.transport;
+      const enabled = (local ?? global)?.enabled !== false;
+      return { name, summary: transport?.type === 'stdio' ? [transport.command, ...(transport.args ?? [])].join(' ') : transport?.url ?? '', definedBy: local?.transport ? 'project' : 'settings', settingsEnabled: enabled, enabled };
+    }).filter((server) => server.summary);
+  };
+  return {
+    requests: new Map<string, FixtureRequest[]>(),
+    inspect: () => ({ secrets: Object.fromEntries(vault), signIns, settings: wire() }),
+    armFailure: () => false,
+    respond(tag: string, payload: any): FixtureResponse | null {
+      if (tag === 'server.getSettings') return { value: wire() };
+      if (tag === 'server.updateSettings') {
+        const patch = payload?.patch ?? {};
+        if (patch.mcpServers) {
+          store('environment', patch.mcpServers);
+          for (const [name, entry] of Object.entries(patch.mcpServers as Record<string, McpEntry | null>)) {
+            if (entry === null) delete settings.mcpServers[name]; else settings.mcpServers[name] = entry;
+          }
+        }
+        for (const [id, entry] of Object.entries((patch.projectSettingsOverrides ?? {}) as Record<string, any>)) {
+          if (!projects.some((project) => project.id === id)) return { error: `Unknown project ${id}` };
+          if (entry === null) { delete settings.projectSettingsOverrides[id]; continue; }
+          store(id, entry.mcpServers ?? {});
+          settings.projectSettingsOverrides[id] = entry;
+        }
+        return { value: wire() };
+      }
+      if (tag === 'tools.list') return { value: { mcpServers: effective(payload?.projectId), skills: [] } };
+      if (tag === 'provider.mcpSignIn.start') {
+        signIns.push({ step: 'start', server: payload.server, threadId: payload.threadId });
+        return { value: { authorizationUrl: MCP_SIGN_IN_URL, signedInAt: null } };
+      }
+      if (tag === 'provider.mcpSignIn.complete') {
+        if (!/[?&]code=/.test(String(payload.callbackUrl))) return { error: `Couldn't finish the sign-in to ${payload.server}.` };
+        signIns.push({ step: 'complete', server: payload.server, threadId: payload.threadId });
+        return { value: { signedInAt: '2026-01-01T12:05:00.000Z' } };
+      }
+      return null;
+    },
+  } satisfies FixtureInteractions;
 }

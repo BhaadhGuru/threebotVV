@@ -83,6 +83,8 @@ import { createEventStream } from "./routes/events.mts";
 import { createAuthRoutes } from "./routes/auth.mts";
 import { createBotRoutes } from "./routes/bots.mts";
 import { createMachineRoutes } from "./routes/machines.mts";
+import { createMcpRoutes } from "./routes/mcp.mts";
+import { createMcpServers } from "./mcp-servers.mts";
 import { createWebhookRoutes } from "./routes/webhooks.mts";
 import type { HttpError } from "./routes/router.mts";
 import { createDatabase } from "./db.mts";
@@ -1514,6 +1516,17 @@ const machineRoutes = () => (cachedMachineRoutes ??= createMachineRoutes({
   readBody,
   requireJson,
 }));
+let cachedMcpRoutes: ReturnType<typeof createMcpRoutes> | null = null;
+const mcpRoutes = () => (cachedMcpRoutes ??= createMcpRoutes({
+  mcp: createMcpServers({
+    rpc: async (tag, payload) => withTimeout((await withTimeout(t3rpc(), 10_000, "T3 timed out")).call(tag, payload), 15_000, "T3 timed out"),
+    mcpTool: (tool, args) => t3Mcp.call(tool, args),
+  }),
+  events,
+  send,
+  readBody,
+  requireJson,
+}));
 let cachedWebhookRoutes: ReturnType<typeof createWebhookRoutes> | null = null;
 const webhookRoutes = () => (cachedWebhookRoutes ??= createWebhookRoutes({
   webhookToken: process.env.THREEBOT_WEBHOOK_TOKEN?.trim() || undefined,
@@ -1566,6 +1579,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (await machineRoutes().handle(req, res, url)) return;
+    if (await mcpRoutes().handle(req, res, url)) return;
     const profileRoute = /^\/api\/profiles(?:\/([a-z][a-z0-9-]{0,31})(?:\/(restart))?)?$/.exec(p);
     // Settings → Beta → User profiles: while it's off, the default profile has no profiles at all.
     if ((profileRoute || p === "/api/profile-connections") && !(await profilesOn())) {
