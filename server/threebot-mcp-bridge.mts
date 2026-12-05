@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // A small stdio MCP server for harnesses that do not load a project's MCP config.
-// It reads the Bot's own `.mcp.json` from the working directory and exposes every HTTP
+// It reads the Bot's own `.mcp.json` from the working directory (and, for a Bot made from a project,
+// `.bot/mcp.json`, which wins on a name clash) and exposes every HTTP
 // server there as `server__tool` (for example `bot__vault_list`). The gateway still sees the
 // Bot's bearer, so identity is enforced exactly as usual.
 //
@@ -16,17 +17,24 @@ type Rpc = { jsonrpc: "2.0"; id?: string | number | null; method?: string; param
 
 const PROTOCOL = "2025-06-18";
 
-function findConfig(start: string): string | null {
+/**
+ * The config files of the Bot folder around `start`, later ones winning. A Bot made from a project
+ * keeps its own servers in `.bot/mcp.json` too, because the repo may track `.mcp.json`, which the
+ * gateway then leaves alone.
+ */
+function findConfigs(start: string): string[] {
   let current = path.resolve(start);
   for (let depth = 0; depth < 6; depth += 1) {
-    const candidate = path.join(current, ".mcp.json");
     // Only a Bot workspace gets the bridge. A normal T3 project with a .mcp.json is not ours.
-    if (existsSync(candidate) && existsSync(path.join(current, ".bot", "bot.json"))) return candidate;
+    if (existsSync(path.join(current, ".bot", "bot.json"))) {
+      const files = [path.join(current, ".mcp.json"), path.join(current, ".bot", "mcp.json")].filter((file) => existsSync(file));
+      if (files.length) return files;
+    }
     const parent = path.dirname(current);
     if (parent === current) break;
     current = parent;
   }
-  return null;
+  return [];
 }
 
 function serversFromConfig(file: string): Server[] {
@@ -117,9 +125,8 @@ function write(message: Rpc): void {
 }
 
 async function main(): Promise<void> {
-  const config = findConfig(process.env.THREEBOT_BOT_DIR ?? process.cwd());
-  const servers = config ? serversFromConfig(config) : [];
-  const clients = new Map(servers.map((server) => [server.name, new HttpMcp(server)]));
+  const configs = findConfigs(process.env.THREEBOT_BOT_DIR ?? process.cwd());
+  const clients = new Map(configs.flatMap(serversFromConfig).map((server) => [server.name, new HttpMcp(server)]));
   let buffer = "";
 
   async function handle(message: Rpc): Promise<void> {
