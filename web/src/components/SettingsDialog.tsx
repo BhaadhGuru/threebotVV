@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { DEFAULT_PALETTE, PALETTES, paletteLabel } from "../lib/themes";
 import clsx from "clsx";
-import { Activity, Bell, Bot as BotIcon, Sun, Moon, ChevronRight, Download, FlaskConical, FolderGit2, Globe, Monitor, Network, Pencil, Plug, Settings as Gear, Shield, Trash2, Vault, Palette } from "lucide-react";
+import { Activity, Bell, Blocks, Bot as BotIcon, Sun, Moon, ChevronRight, Download, FlaskConical, FolderGit2, Globe, Monitor, Network, Pencil, Plug, Settings as Gear, Shield, Trash2, Vault, Palette } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { UsagePanel, useUsagePeak } from "./UsagePanel";
 import { SkillsDialog } from "./SkillsDialog";
@@ -13,6 +13,7 @@ import { Group, Row, Select } from "./SettingsParts";
 import { RemoteAccessPane, UpdatesPane, useUpdateNotice } from "./RemoteAccess";
 import { UsageStatsPane } from "./UsageStats";
 import { MachinesPane } from "./MachinesPane";
+import { McpServersPane } from "./McpServers";
 import { setSquareCorners, squareCorners } from "../lib/corners";
 import { fullscreenSupported, fullscreenWanted, setFullscreen } from "../lib/fullscreen";
 import { fastDrawingModel } from "../lib/avatarDrawing";
@@ -31,6 +32,7 @@ const PANES = [
   { id: "appearance", label: "Appearance", icon: <Palette size={16} /> },
   { id: "computer", label: "Computer", icon: <Monitor size={16} /> },
   { id: "machines", label: "Machines", icon: <Network size={16} /> },
+  { id: "mcp", label: "MCP servers", icon: <Blocks size={16} /> },
   { id: "permissions", label: "Permissions", icon: <Shield size={16} /> },
   { id: "notifications", label: "Notifications", icon: <Bell size={16} /> },
   { id: "vault", label: "Vault", icon: <Vault size={16} /> },
@@ -94,6 +96,7 @@ export function SettingsDialog() {
                 {pane === "computer" && <Computer s={settings} />}
                 {pane === "bots" && <BotsPane />}
                 {pane === "machines" && <MachinesPane save={save} />}
+                {pane === "mcp" && <McpServersPane />}
                 {pane === "permissions" && <Permissions s={settings} />}
                 {pane === "notifications" && <NotificationsPane />}
                 {pane === "vault" && <VaultPane />}
@@ -143,6 +146,7 @@ function SettingsHome({ s, onApps, onSkills, onPane: pane }: { s: Settings; onAp
       <SettingsHomeLink title="Bots" description="Make a Bot from one of your projects" onClick={() => pane("bots")} />
       <SettingsHomeLink title="Bot Computer" onClick={() => pane("computer")} />
       <SettingsHomeLink title="Machines" description="Your linked computers and where coding work runs" onClick={() => pane("machines")} />
+      <SettingsHomeLink title="MCP servers" description="Tools your Bots use, and their sign-ins" onClick={() => pane("mcp")} />
     </Group>
     <Group title="Voice">
       <Row title="Voice language" desc="Used for dictation and voice calls.">

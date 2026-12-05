@@ -220,7 +220,7 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
   const avatars = scenario === 'avatars' ? seedAvatars({ threads, items, runs, model: MODEL }) : null;
   const activity = scenario === 'activity' ? seedActivity({ threads, items, runs, model: MODEL }) : null;
   const work = scenario === 'work' ? seedWork({ threads, items, runs, model: MODEL, routineDelegated: links?.some((link) => link.tasks?.some((task) => task.parentThreadId === 'thread-work-routine')) }) : null;
-  const mcp = scenario === 'mcp' ? seedMcp({ projects }) : null;
+  const mcp = scenario === 'mcp' ? seedMcp({ projects, items, stamp: STAMP }) : null;
   const interactions: FixtureInteractions | null = scenario === 'interactions' ? seedInteractions({ threads, items, stamp: STAMP }) : landing ? landingInteractions! : latest ?? avatars ?? work ?? mcp;
   const receipts = new Map<string, { sequence: number }>();
   const subscriptions = new Map<FixtureSocket, Map<string, { tag: string; threadId?: string; omitIdleSubagents?: boolean }>>();

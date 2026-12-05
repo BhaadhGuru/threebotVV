@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { ArrowLeft, Brain, ChevronsRight, ChevronLeft, ChevronRight, CircleUser, Clock, FileText, Folder, Library as LibraryIcon, Monitor, Play, Plus, Trash2 } from "lucide-react";
 import { ModelLabel, ModelPicker, modelDisplayName } from "./ModelPicker";
 import { CodingWorkRows } from "./MachinesPane";
+import { BotMcpSection } from "./McpServers";
 import { t3 } from "../lib/t3";
 import { Avatar } from "./Avatar";
 import { botRole } from "../lib/botRoles";
@@ -186,6 +187,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
             </div>}
             {!showRoutines && !archived && <ModelSection bot={bot} threadId={threadId} />}
             {!showRoutines && !archived && <ConnectedAppsSection bot={bot} />}
+            {!showRoutines && !archived && threadId === bot.mainThreadId && <BotMcpSection bot={bot} />}
             {!showRoutines && !archived && threadId === bot.mainThreadId && <CodingWorkSection bot={bot} />}
             {!showRoutines && !archived && <BotUsageLine bot={bot} />}
             {!showRoutines && threadId && <ThreadFamily bot={bot} threadId={threadId} />}

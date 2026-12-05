@@ -5,6 +5,7 @@ import { botDelivery, shortToolName } from "./botMessages";
 import { findRequest, questionAnswerMessageId, requestStatus } from "./runtimeRequests";
 import { parseReply } from "./reply";
 import { startsDay } from "./messageTime";
+import type { McpSignInNotice } from "./mcp";
 
 // Turns T3 turn items into chat entries: bubbles, cards and
 // a few centered event lines. Raw tool activity stays hidden.
@@ -21,6 +22,7 @@ export type Entry =
   | { kind: "approval"; id: string; item: TurnItem; request?: RuntimeRequest }
   | { kind: "question"; id: string; item: TurnItem; request?: RuntimeRequest }
   | { kind: "secret"; id: string; item: TurnItem }
+  | { kind: "mcp-sign-in"; id: string; notice: McpSignInNotice }
   | { kind: "subagent"; id: string; item: TurnItem }
   | { kind: "plan"; id: string; item: TurnItem }
   | { kind: "file"; id: string; path: string; item: TurnItem }
@@ -186,6 +188,12 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         break;
       case "secret_request":
         out.push({ kind: "secret", id: i.id, item: i });
+        break;
+      case "system_notice":
+        // T3 Code's notice that an agent session needs an MCP server signed in.
+        if (typeof i.mcpSignIn?.server === "string" && typeof i.providerThreadId === "string") {
+          out.push({ kind: "mcp-sign-in", id: i.id, notice: { threadId: i.threadId, providerThreadId: i.providerThreadId, server: i.mcpSignIn.server, at: i.startedAt ?? i.updatedAt, itemId: i.id } });
+        }
         break;
       case "subagent":
         out.push({ kind: "subagent", id: i.id, item: i });
