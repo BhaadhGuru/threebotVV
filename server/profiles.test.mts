@@ -39,7 +39,8 @@ async function stop(child: ChildProcess | undefined) {
 function http(url: string, method = "GET", body?: object, headers: Record<string, string> = {}) {
   const target = new URL(url);
   return new Promise<{ status: number; body: any; cookie?: string }>((resolve, reject) => {
-    const req = request({ hostname: "127.0.0.1", port: target.port, path: target.pathname, method,
+    // A connection of its own each time: a kept-alive one may belong to a gateway that has since been replaced.
+    const req = request({ hostname: "127.0.0.1", port: target.port, path: target.pathname, method, agent: false,
       headers: { host: target.host, ...(body ? { "content-type": "application/json" } : {}), ...headers } }, res => {
       let data = "";
       res.setEncoding("utf8");
@@ -99,12 +100,20 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     const [code] = await once(child, "close");
     return { code, output };
   }
+  // How many gateways have started on this URL's port: each prints this line once it listens.
+  const starts = (url: string) => logs.split(`bot gateway on http://127.0.0.1:${new URL(url).port} `).length - 1;
+  // A restart is done once the new gateway says it listens. A health check alone can reach the old one
+  // while it shuts down, and the next request then finds that process gone (read ECONNRESET).
+  async function waitForStart(url: string, before: number, message: string) {
+    await waitFor(async () => starts(url) > before && (await http(url + "/api/health")).status === 200, message);
+  }
   async function start({ profiles = true } = {}) {
+    const url = profiles ? workUrl : personalUrl;
+    const before = starts(url);
     gateway = spawn(process.execPath, [cli, "serve"], { env, stdio: ["ignore", "pipe", "pipe"] });
     gateway.stdout?.on("data", chunk => { logs += String(chunk); });
     gateway.stderr?.on("data", chunk => { logs += String(chunk); });
-    if (profiles) await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "Work failed to start");
-    else await waitFor(async () => (await http(personalUrl + "/api/health")).status === 200, "Personal failed to start");
+    await waitForStart(url, before, profiles ? "Work failed to start" : "Personal failed to start");
   }
 
   try {
@@ -138,7 +147,7 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal(existsSync(path.join(root, "profiles", "work", "bots")), false);
 
     assert.equal((await http(personalUrl + "/api/settings", "PUT", { beta: { profiles: true } })).status, 200);
-    await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "Work didn't start when the beta switch went on");
+    await waitForStart(workUrl, 0, "Work didn't start when the beta switch went on");
     const personalProfiles = (await http(personalUrl + "/api/profiles")).body;
     assert.equal(personalProfiles.current, "personal");
     assert.deepEqual(personalProfiles.entries.map((p: { id: string; port?: number; t3Url?: string }) => ({ id: p.id, port: p.port, t3Url: p.t3Url })), [
@@ -187,7 +196,7 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal(readProfiles(root, personal.port).find(p => p.id === "lab")?.t3SecretsDir, labSecretsDir);
     const labPort = Number(new URL(labEntry.url).port);
     assert.ok((labPort > personal.port + 1 && labPort <= personal.port + 205) || (personal.port > 65335 && labPort >= 3781));
-    await waitFor(async () => (await http(labEntry.url + "/api/health")).status === 200, "New profile did not start");
+    await waitForStart(labEntry.url, 0, "New profile did not start");
     assert.equal((await http(labEntry.url + "/t3/.well-known/t3/environment")).body.environmentId, "test-lab");
     assert.equal((await http(labEntry.url + "/api/settings", "PUT", { userName: "Lab owner" })).status, 200);
     const details = await http(personalUrl + "/api/profile-connections");
@@ -216,23 +225,28 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     const labTokenPath = path.join(root, "profiles", "lab", "t3-token");
     assert.equal((await readFile(labTokenPath, "utf8")).trim(), "fixture-only");
     assert.equal((await http(labEntry.url + "/api/profiles/lab", "PATCH", { t3Token: "fixture-renewed" })).status, 403);
+    const labStarts = starts(labEntry.url);
     assert.equal((await http(personalUrl + "/api/profiles/lab", "PATCH", { t3Token: "fixture-renewed" })).status, 200);
     assert.equal((await readFile(labTokenPath, "utf8")).trim(), "fixture-renewed");
+    await waitForStart(labEntry.url, labStarts, "Profile did not restart on its renewed token");
     await waitFor(async () => (await http(labEntry.url + "/api/settings")).body.userName === "Lab owner", "Profile did not reconnect with its existing settings");
     assert.equal((await http(workUrl + "/api/health")).status, 200);
 
     assert.equal((await http(personalUrl + "/api/profiles/lab", "PATCH", { name: "Research", color: "green", avatar: "star" })).status, 200);
     assert.equal((await http(labEntry.url + "/api/profiles")).body.entries.find((p: { id: string }) => p.id === "lab").name, "Research");
+    const labRenewals = starts(labEntry.url);
     const editWithToken = await http(personalUrl + "/api/profiles/lab", "PATCH", { name: "Research Two", t3Token: "fixture-renewed-2" });
     assert.equal(editWithToken.status, 200);
     assert.equal((await readFile(labTokenPath, "utf8")).trim(), "fixture-renewed-2");
+    await waitForStart(labEntry.url, labRenewals, "Lab did not restart after combined name+t3Token edit");
     await waitFor(async () => (await http(labEntry.url + "/api/profiles")).body.entries.find((p: { id: string }) => p.id === "lab").name === "Research Two", "Lab did not reload after combined name+t3Token edit");
     assert.equal((await http(personalUrl + "/api/profiles/lab", "PATCH", { archived: true })).status, 200);
     await waitFor(async () => !(await http(labEntry.url + "/api/health").catch(() => null)), "Archived profile stayed open");
     assert.equal((await http(workUrl + "/api/profiles")).body.entries.find((p: { id: string }) => p.id === "lab").archived, true);
     assert.equal((await http(personalUrl + "/api/profile-connections")).body.connections.lab.status, "archived");
+    const labRestores = starts(labEntry.url);
     assert.equal((await http(personalUrl + "/api/profiles/lab", "PATCH", { archived: false })).status, 200);
-    await waitFor(async () => (await http(labEntry.url + "/api/health")).status === 200, "Restored profile did not start");
+    await waitForStart(labEntry.url, labRestores, "Restored profile did not start");
     assert.equal((await http(labEntry.url + "/api/settings")).body.userName, "Lab owner");
     assert.equal((await http(personalUrl + "/api/profiles/personal", "PATCH", { archived: true })).status, 400);
     const renamed = await http(personalUrl + "/api/profiles/personal", "PATCH", { name: "Home", avatar: "person" });
@@ -284,12 +298,14 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal((await http(personalUrl + "/api/settings", "PUT", { beta: { profiles: false } })).status, 200);
     await waitFor(async () => !(await http(workUrl + "/api/health").catch(() => null)), "Work kept running with the beta switch off");
     assert.equal((await http(personalUrl + "/api/profiles")).body, null);
+    const workReturns = starts(workUrl);
     assert.equal((await http(personalUrl + "/api/settings", "PUT", { beta: { profiles: true } })).status, 200);
-    await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "Work didn't come back with the beta switch on");
+    await waitForStart(workUrl, workReturns, "Work didn't come back with the beta switch on");
     // Off and straight back on: the old gateway exits before its replacement takes the port.
+    const workStarts = starts(workUrl);
     assert.equal((await http(personalUrl + "/api/settings", "PUT", { beta: { profiles: false } })).status, 200);
     assert.equal((await http(personalUrl + "/api/settings", "PUT", { beta: { profiles: true } })).status, 200);
-    await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "Work didn't survive a quick off and on");
+    await waitForStart(workUrl, workStarts, "Work didn't survive a quick off and on");
     assert.equal((await http(workUrl + "/api/settings", "GET", undefined, { cookie: password.cookie })).body.userName, "Work owner");
 
     await stop(gateway);
@@ -361,11 +377,12 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     const updatedLabEntry = editedLab.body.entries.find((p: { id: string }) => p.id === "lab");
     assert.equal(updatedLabEntry.port, nextLabPortReserve.port);
     assert.equal(updatedLabEntry.t3SecretsDir, newLabSecretsDir);
-    await waitFor(async () => (await http(updatedLabEntry.url + "/api/health")).status === 200, "Lab did not restart on new port");
+    await waitForStart(updatedLabEntry.url, 0, "Lab did not restart on new port");
 
+    const labRestarts = starts(updatedLabEntry.url);
     const restartedLab = await http(personalUrl + "/api/profiles/lab/restart", "POST", {}, { origin: personalUrl });
     assert.equal(restartedLab.status, 200);
-    await waitFor(async () => (await http(updatedLabEntry.url + "/api/health")).status === 200, "Lab did not come back after manual restart");
+    await waitForStart(updatedLabEntry.url, labRestarts, "Lab did not come back after manual restart");
 
     // Non-archived profile cannot be deleted.
     assert.equal((await http(personalUrl + "/api/profiles/lab", "DELETE", undefined, { origin: personalUrl })).status, 400);
@@ -407,10 +424,11 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal(cliArchive.code, 0, cliArchive.output);
     await applyOnWindows(true);
     await waitFor(async () => !(await http(workUrl + "/api/health").catch(() => null)), "CLI archive did not stop Work");
+    const workRestores = starts(workUrl);
     const cliRestore = await command("profile", "restore", "work");
     assert.equal(cliRestore.code, 0, cliRestore.output);
     await applyOnWindows(false);
-    await waitFor(async () => (await http(workUrl + "/api/health")).status === 200, "CLI restore did not restart Work");
+    await waitForStart(workUrl, workRestores, "CLI restore did not restart Work");
 
     // Archived on disk but the running gateway never heard: its folder is still open, so it stays.
     await editProfile(root, personal.port, "work", { archived: true });

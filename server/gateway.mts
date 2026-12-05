@@ -3,7 +3,7 @@
 import { createPendingQueue, MAX_CLIENT_BUFFERED_BYTES, MAX_UPSTREAM_BUFFERED_BYTES, MAX_WS_PAYLOAD, messageBytes, sendWithin } from "./ws-limits.mts";
 import { createCloudTranscription, LIVE_CONNECT_MS, MAX_AUDIO_BYTES, MAX_LIVE_FRAME_BYTES, relayLiveDictation } from "./cloud-transcription.mts";
 import http, { type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
-import type { Socket } from "node:net";
+import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { promises as fs, existsSync, readFileSync, unlinkSync, watch, writeFileSync } from "node:fs";
@@ -119,6 +119,14 @@ const cfg: {
   // Where T3's request_secret (delivery "file") leaves values; vault_save_login moves them into the Vault.
   t3SecretsDir: process.env.T3_SECRETS_DIR ?? path.join(homedir(), ".t3", "userdata", "secrets", "files"),
 };
+// PORT=0 takes any free port, as the test fixture does: bind it before anything reads cfg.port or opens a
+// socket that could take it, and the HTTP server takes this listener over below. Nothing knows the port
+// until the startup line prints it, so no request arrives before then.
+const anyPort = cfg.port === 0 ? createNetServer() : undefined;
+if (anyPort) {
+  await new Promise<void>((resolve, reject) => { anyPort.once("error", reject); anyPort.listen(0, cfg.host, resolve); });
+  cfg.port = (anyPort.address() as AddressInfo).port;
+}
 const profileId = process.env.THREEBOT_PROFILE_ID ?? "personal";
 const secondaryProfile = profileId !== "personal";
 let onProfileDisconnect: () => void = () => process.exit(0);
@@ -2151,7 +2159,7 @@ if (!secondaryProfile) {
   if (selfUpdating) startUpdateChecks(() => checkUpdates().then(autoUpdate.consider).catch((error) => console.error("auto-update failed", error)));
   telemetry.start();
 }
-server.listen(cfg.port, cfg.host, () => {
+const onListening = () => {
   console.log(`bot gateway on http://${cfg.host}:${cfg.port} → T3 ${cfg.t3Url}, bots in ${cfg.botsRoot}`);
   syncProfileGateways().catch((error) => console.error("Could not start Threebot profiles:", error));
   // Windows restarts the gateway by PID (it has no service manager to ask), and `threebot profile`
@@ -2159,6 +2167,8 @@ server.listen(cfg.port, cfg.host, () => {
   if (!secondaryProfile) {
     try { writeFileSync(pidFile, String(process.pid)); } catch { /* best effort */ }
   }
-});
+};
+if (anyPort) server.listen(anyPort, onListening);
+else server.listen(cfg.port, cfg.host, onListening);
 // A room turn that was running when the gateway stopped does not resume.
 void roomEngine.recover().catch((err) => console.error("[rooms]", (err as Error).message));

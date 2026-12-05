@@ -30,7 +30,8 @@ export const MAX_HIGHLIGHTS = 7;
 
 export interface Change { title: string; login: string; number: number | null; url: string }
 export interface Author { login: string; bot: boolean }
-export interface Highlight { label: string; detail: string; prs: number[] }
+/** `text` is the bullet as written, without its PR references; the notes print it unchanged. */
+export interface Highlight { label: string; detail: string; text: string; prs: number[] }
 
 /** Accounts that are apps rather than people, when GitHub's answer doesn't say. */
 const KNOWN_BOTS = new Set(["dependabot", "renovate", "github-actions", "copilot", "copilot-swe-agent", "imgbot", "allcontributors", "snyk-bot", "greenkeeper"]);
@@ -82,7 +83,7 @@ export function readHighlights(text: string): Highlight[] {
     if (!m) throw new Error(`A highlight needs a bold label: "- **Label.** One sentence." Got: ${line}`);
     const label = m[1].trim().replace(/\.$/, ""), detail = m[2].trim();
     if (!label || !detail) throw new Error(`A highlight needs a label and a sentence: ${line}`);
-    highlights.push({ label, detail, prs });
+    highlights.push({ label, detail, text: body, prs });
   }
   if (highlights.length > MAX_HIGHLIGHTS) throw new Error(`Up to ${MAX_HIGHLIGHTS} highlights, like T3 Code; the file has ${highlights.length}.`);
   return highlights;
@@ -117,7 +118,8 @@ export const formatHeader = (version: string, changes: number, contributors: num
 export function buildReleaseNotes({ version, generated, highlights = [], authors = new Map() }: { version: string; generated: string; highlights?: Highlight[]; authors?: ReadonlyMap<number, Author> }): string {
   const changes = readChanges(generated);
   const header = formatHeader(version, changes.length, countContributors(changes, authors));
-  const bullets = highlights.map((h) => `- **${h.label}.** ${h.detail}`).join("\n");
+  // As written: rebuilding `**Label.**` mangles a bold span that ends in a comma or stops mid-sentence.
+  const bullets = highlights.map((h) => `- ${h.text}`).join("\n");
   const footer = formatFooter(changes, highlights);
   const folded = `<details>\n<summary>Full changelog</summary>\n\n${generated.trim()}\n\n</details>\n`;
   return [header, bullets, footer, folded].filter(Boolean).join("\n\n");

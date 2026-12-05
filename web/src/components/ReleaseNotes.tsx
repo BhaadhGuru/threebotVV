@@ -66,7 +66,7 @@ export function ReleaseNotesView({ release, title, className }: { release: Relea
     </p>
     {notes.highlights.length > 0 && <ul className="release-highlights mt-2.5 space-y-1.5">
       {notes.highlights.map((h, i) => <li key={i} className="relative pl-3.5 leading-[19px] before:absolute before:left-0 before:top-[8px] before:size-1 before:rounded-full before:bg-muted">
-        {h.label && <span className="font-semibold">{h.label}. </span>}<span className={h.label ? "text-fg/85" : undefined}>{h.text}</span>
+        {h.label && <span className="font-semibold">{h.label} </span>}<span className={h.label ? "text-fg/85" : undefined}>{h.text}</span>
       </li>)}
     </ul>}
     {notes.footer && <p className="release-footer mt-2.5 text-[12.5px] text-muted">{notes.footer}</p>}

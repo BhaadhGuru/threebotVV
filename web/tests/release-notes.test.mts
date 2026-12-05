@@ -74,8 +74,8 @@ test("reads T3 Code's format: header, highlights, Plus N more, changelog with au
   const notes = parseReleaseNotes(T3_FORMAT);
   assert.equal(notes.stats, "5 changes from 3 contributors");
   assert.deepEqual(notes.highlights, [
-    { label: "Web Push", text: "Get a notification on your phone when a Bot needs you." },
-    { label: "Mac app", text: "Run Threebot in its own window (beta)." },
+    { label: "Web Push.", text: "Get a notification on your phone when a Bot needs you." },
+    { label: "Mac app.", text: "Run Threebot in its own window (beta)." },
   ]);
   assert.equal(notes.footer, "Plus 3 more changes.");
   assert.equal(notes.totalChanges, 5);
@@ -134,7 +134,7 @@ test("untrusted bodies: markup stripped, only github.com links, only valid login
   const all = JSON.stringify(notes);
   for (const bad of ["<script", "onerror", "<img", "<iframe", "<svg", "javascript:", "evil.test", "display:none", "‮", "onclick"]) assert.ok(!all.includes(bad), `no ${bad} in ${all}`);
   assert.equal(notes.stats, "2 changes from 1 contributor");
-  assert.equal(notes.highlights[0].label, "Pwned");
+  assert.equal(notes.highlights[0].label, "Pwned.");
   // An escaped tag is text, and stays text: it's decoded once and rendered as text, never as HTML.
   assert.match(notes.highlights[0].text, /^Click here scriptalert\(2\)\/script link$/);
   assert.equal(notes.footer, "Plus 1 more change.");
@@ -158,6 +158,14 @@ test("the view shows the header, highlights, Plus N more, contributors, the chan
   assert.match(html, /<details[^>]*>.*Full changelog.*Bump vite<\/a> <a href="https:\/\/github\.com\/dependabot"[^>]*>@dependabot<\/a>/s);
   assert.match(html, />View on GitHub</);
   assert.ok(!/aria-label="@dependabot on GitHub"/.test(html), "no bot in the contributor row");
+});
+
+test("a highlight's bold span shows as written, even when it ends in a comma or mid-sentence", () => {
+  const notes = "**v0.1.34** · 2 changes from 1 contributor\n\n- **Choose which Bots get each server,** and copy servers from a linked machine.\n- **Gemini Bots get the Vault and Executor tools** again.\n\n<details>\n<summary>Full changelog</summary>\n\n</details>\n";
+  const html = renderToStaticMarkup(h(ReleaseNotesView, { release: { version: "0.1.34", url: "https://github.com/RokaSwK/threebot/releases/tag/v0.1.34", notes, publishedAt: null } }));
+  assert.match(html, /Choose which Bots get each server, <\/span><span[^>]*>and copy servers/);
+  assert.match(html, /Gemini Bots get the Vault and Executor tools <\/span><span[^>]*>again\./);
+  assert.doesNotMatch(html, /server,\.|tools\. /);
 });
 
 test("the view renders a malicious body as text", () => {

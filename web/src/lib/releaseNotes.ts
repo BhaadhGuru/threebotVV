@@ -136,10 +136,11 @@ function readSummary(lines: string[]) {
     if (!version && header) { version = header[1]; stats = clip(header[2]); continue; }
     const bullet = /^[-*]\s+(.*)$/.exec(line);
     if (!bullet || highlights.length >= MAX_HIGHLIGHTS) continue;
-    // `**Label.** Sentence.`, with any `(#12)` PR references dropped as T3 does.
+    // `**Label.** Sentence.`, with any `(#12)` PR references dropped as T3 does. The label keeps its own
+    // punctuation: a bold span can end in a comma or stop partway through the sentence.
     const body = bullet[1].replace(/\s*\((?:#\d+(?:,\s*)?)+\)\.?$/, "");
     const labelled = /^\*\*([^*]+?)\*\*\s*(.*)$/.exec(body);
-    const label = labelled ? clip(plain(labelled[1]).replace(/[.:]$/, "")) : null;
+    const label = labelled ? clip(plain(labelled[1])) : null;
     const text = clip(plain(labelled ? labelled[2] : body));
     if (label || text) highlights.push({ label: label || null, text });
   }
