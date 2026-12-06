@@ -351,6 +351,10 @@ test('interactions use exact paired messages and runtime cards through the real 
     const ctx = { bot: bots.find((bot: Json) => bot.slug === 'alpha'), botsByThread: new Map(bots.map((bot: Json) => [bot.mainThreadId, bot])), tasks: [], requests: Object.fromEntries(alpha.runtimeRequests.map((request: Json) => [request.id, request])) };
     const entries = buildEntries(alpha.turnItems, ctx);
     assert.deepEqual(entries.filter((entry: Json) => entry.kind === 'bot-event').map((entry: Json) => [entry.direction, entry.bots.map((bot: Json) => bot.name)]), [['sent', ['Beta', 'Gamma']], ['received', ['Beta']]]);
+    assert.deepEqual(entries.filter((entry: Json) => entry.kind === 'thread-report').map(({ title, summary, sender }: Json) => ({ title, summary, sender })), [
+      { title: 'Sample feature', summary: 'MERGED', sender: { threadId: 'mcp:launch:fixture-report', environmentId: null } },
+      { title: 'Sample review', summary: 'Review done. Two generic findings, both fixed.', sender: { threadId: 'mcp:launch:fixture-remote', environmentId: 'fixture-laptop' } },
+    ]);
     assert.equal(entries.filter((entry: Json) => entry.kind === 'question').length, 3);
     assert.equal(entries.filter((entry: Json) => entry.kind === 'approval').length, 5);
     assert.equal(entries.filter((entry: Json) => entry.kind === 'secret').length, 3);

@@ -1,7 +1,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
 import { defaultUrlTransform, type ExtraProps } from "react-markdown";
-import { ArrowDown, ArrowUp, AudioLines, ChevronLeft, Eraser, Globe, MessageCircle, Mic, Monitor, PanelRight, Square, X } from "lucide-react";
+import { ArrowDown, ArrowUp, AudioLines, ChevronDown, ChevronLeft, Eraser, Globe, MessageCircle, Mic, Monitor, PanelRight, Square, X } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent } from "./BotMention";
@@ -29,7 +29,7 @@ import { startLiveDictation, type LiveDictation } from "../lib/cloudLive";
 import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Spinner } from "./ui";
 import { ActivityAvatar, useReportLocalActivity } from "./ActivityAvatar";
-import { canStartFresh, openDialog, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, selectThread, sendMessage, setDetailsOpen, startSideChat, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { botReferenceKey, canStartFresh, openDialog, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, selectThread, sendMessage, setDetailsOpen, startSideChat, toast, useApp, useProjectsOn, watchThread } from "../store";
 import { threadKey, threadTarget } from "../lib/t3";
 import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
@@ -154,8 +154,16 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
     const model = provider?.models.find((m) => m.slug === selection.model);
     return model ? getTriggerDisplayModelName(model, provider?.driver) : selection.model;
   }), [runs, providers]);
+  // Titles of the local threads that sent reports here; a string, so other threads' updates don't rebuild the chat.
+  const senderIds = useMemo(() => [...new Set(items.flatMap((i) => i.type === "user_message" && typeof i.senderThreadId === "string" ? [i.senderThreadId] : []))], [items]);
+  const senderTitles = useApp((s) => JSON.stringify(senderIds.map((id) => s.threads[id]?.title ?? null)));
+  const threadTitle = useMemo(() => {
+    const titles: (string | null)[] = JSON.parse(senderTitles);
+    const byId = new Map(senderIds.map((id, index) => [id, titles[index] ?? undefined]));
+    return (id: string) => byId.get(id) ?? undefined;
+  }, [senderIds, senderTitles]);
   const timeZone = useLocalCalendar();
-  const entries = useMemo(() => buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports }), [items, bot, botsByThread, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, timeZone]);
+  const entries = useMemo(() => buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle }), [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, timeZone]);
   const activeRun = runs.filter(run => isActiveRun(run) && run.status !== "queued").sort((a, b) => b.ordinal - a.ordinal)[0];
   // A stale paint is history: it cannot say a run is going on right now.
   const working = Boolean(activeRun) && !shell?.pendingRuntimeRequest && data?.stale !== true;
@@ -315,6 +323,52 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
   );
 }
 
+/**
+ * A report from a thread that isn't a Bot (a launched thread, a delegated task, a thread on another machine):
+ * one line like a Bot-to-Bot message, which opens to the full message and a link to the thread.
+ */
+function ThreadReport({ entry, bot }: { entry: Extract<Entry, { kind: "thread-report" }>; bot: Bot }) {
+  const [open, setOpen] = useState(false);
+  const bodyId = useId();
+  const remote = entry.sender?.environmentId ?? null;
+  return (
+    <div className="thread-report fade-up flex flex-col items-center px-2 py-3 text-[12.5px] text-muted">
+      <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((value) => !value)} className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1 hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2">
+        <span className="shrink-0">Message from</span>
+        {/* The sender's name gives way last: the summary shrinks first, then the machine. */}
+        <span className="min-w-[4ch] max-w-[60%] shrink-[0.1] truncate text-fg" title={entry.title}>{entry.title}</span>
+        {remote && <MachineBadge environmentId={remote} className="min-w-0 shrink-[0.5]" />}
+        {entry.summary && <span className="min-w-0 flex-1 basis-0 truncate text-left" title={entry.summary}>· {entry.summary}</span>}
+        <ChevronDown size={13} aria-hidden="true" className={clsx("shrink-0 transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div id={bodyId} className="mt-2 w-full max-w-[640px] min-w-0 rounded-2xl bg-card px-3.5 py-2.5 text-left">
+          <div className="md text-[14px] leading-[22px] text-fg [overflow-wrap:anywhere]"><MessageImages><MessageContent text={entry.text} /></MessageImages></div>
+          <div className="mt-1.5 flex items-center justify-between gap-3 text-[12px]">
+            <MessageTime at={entry.at} />
+            {entry.sender && <ReportThreadLink bot={bot} sender={entry.sender} title={entry.title} />}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Opens the sending thread beside this Bot; a machine the gateway can't reach hands off to T3 Code. */
+function ReportThreadLink({ bot, sender, title }: { bot: Bot; sender: { threadId: string; environmentId: string | null }; title: string }) {
+  const machine = useApp((s) => sender.environmentId ? s.machines?.find((candidate) => candidate.environmentId === sender.environmentId) : undefined);
+  // threadKey reads this machine's own environment id as a local thread.
+  const key = threadKey({ threadId: sender.threadId, environmentId: sender.environmentId ?? undefined });
+  const local = !threadTarget(key).environmentId;
+  const inApp = local || (!!machine && machine.route !== "none");
+  const href = local ? `?bot=${encodeURIComponent(botReferenceKey(bot))}&thread=${encodeURIComponent(sender.threadId)}`
+    : inApp ? `?bot=${encodeURIComponent(botReferenceKey(bot))}&environment=${encodeURIComponent(sender.environmentId!)}&thread=${encodeURIComponent(sender.threadId)}`
+    : threadLink({ kind: "remote", threadId: sender.threadId, environmentId: sender.environmentId!, label: machine?.label ?? "Another machine" });
+  return <a className="md-link shrink-0" href={href} target={inApp ? undefined : "_blank"} rel={inApp ? undefined : "noreferrer"} title={`Open ${title}`} data-thread-id={sender.threadId} onClick={(e) => {
+    if (inApp && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) { e.preventDefault(); selectThread(bot, key); }
+  }}>Open thread</a>;
+}
+
 function ReplyChip({ quote }: { quote: string }) {
   return <p className="chat-reply-chip" title={quote}>{replyLabel(quote)}</p>;
 }
@@ -360,18 +414,8 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
         </div>
         </MessageImages>
       );
-    case "peer":
-      return (
-        <div className="fade-up mt-1">
-          <div className="chat-peer flex items-end gap-2">
-            {entry.fromBot ? <Avatar shape={entry.fromBot.shape} color={entry.fromBot.color} picture={entry.fromBot.avatarImage} size={22} /> : <span className="size-[22px]" />}
-            <div className="md bubble rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px]">
-              <MessageImages><MessageContent text={entry.text} /></MessageImages>
-            </div>
-          </div>
-          <div className="mt-0.5 pl-[34px]"><MessageTime at={entry.at} /></div>
-        </div>
-      );
+    case "thread-report":
+      return <ThreadReport entry={entry} bot={bot} />;
     case "bot":
       return (
         <MessageImages>

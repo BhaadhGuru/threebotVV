@@ -32,7 +32,7 @@
   .chat-view .bubble,
   .chat-attachments,
   .chat-attachment,
-  .chat-peer {
+  .thread-report {
     min-inline-size: 0;
   }
 
