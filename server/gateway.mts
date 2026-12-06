@@ -40,6 +40,10 @@ import {
   activeEnvironmentOf, buildContextSnapshot, executeBotFailover, pickFailoverTarget, writeContextSnapshot,
 } from "./bot-placement.mts";
 import { createNodeSync, isAllowedSyncPath } from "./node-sync.mts";
+import {
+  adoptRemoteProject, createRemoteBotOnEnvironment, listRemoteAdoptableProjects, remotePlacementPatch, takenProjects,
+} from "./remote-bots.mts";
+import { clearBotMcpViaT3, syncBotMcpViaT3 } from "./bot-mcp-t3.mts";
 import { createOutageAlerts } from "./machine-alerts.mts";
 import { createT3Mcp, T3ToolError } from "./t3-mcp.mts";
 import type { CodingWork } from "./bot-template.mts";
@@ -802,7 +806,8 @@ function syncAntigravityBridge() {
   return antigravityBridge;
 }
 
-async function writeMcpConfig(dir: string, slug: string, adoption?: AdoptedBot, executorApproval?: Bot['executorApproval']) {
+const botMcpFingerprints = new Map<string, string>();
+async function writeMcpConfig(dir: string, slug: string, adoption?: AdoptedBot, executorApproval?: Bot['executorApproval'], t3Target?: { environmentId?: string | null; projectId?: string | null }) {
   await syncAntigravityBridge();
   const botToken = workspaceToken(slug);
   const servers: Record<string, McpServer> = { bot: { type: 'http', url: cfg.botMcpUrl, headers: { Authorization: `Bearer ${botToken}` } } };
@@ -812,6 +817,26 @@ async function writeMcpConfig(dir: string, slug: string, adoption?: AdoptedBot, 
     if (definition) servers.executor = definition;
   }
   catch { console.error('Executor credential unavailable; managed Executor MCP is disabled.'); }
+  // Sync into T3 Code's own projectSettingsOverrides when a projectId is known (works locally & remotely).
+  if (t3Target?.projectId && cfg.botMcpUrl) {
+    const key = `${t3Target.environmentId ?? "local"}:${t3Target.projectId}`;
+    const execDef = servers.executor?.url ? { type: servers.executor.type, url: servers.executor.url, headers: servers.executor.headers } : null;
+    const synced = await syncBotMcpViaT3({
+      pool: environmentPool,
+      environmentId: t3Target.environmentId ?? "local",
+      projectId: t3Target.projectId,
+      botMcpUrl: cfg.botMcpUrl,
+      botToken,
+      executor: execDef,
+      previousFingerprint: botMcpFingerprints.get(key),
+    }).catch(() => ({ managedByT3: false as const }));
+    if (synced.managedByT3) {
+      botMcpFingerprints.set(key, synced.fingerprint);
+      if (process.env.THREEBOT_T3_ONLY_MCP === "1" || (t3Target.environmentId && t3Target.environmentId !== "local")) {
+        return Boolean(servers.executor);
+      }
+    }
+  }
   if (adoption) return writeAdoptedMcpConfig(adoption, servers);
   const mcpPath = path.join(dir, ".mcp.json");
   const mcp = (await readJson(mcpPath, {})) ?? {};
@@ -910,7 +935,10 @@ async function writeAgentsMdInner(bot: Bot, settings: TemplateSettings, snapshot
   const adoption = bot.adopted ? (await readAdopted(cfg.botsRoot)).find((entry) => entry.slug === bot.slug) : undefined;
   if (bot.adopted && !adoption) return;
   const dir = bot.workspaceRoot;
-  const executorReady = await writeMcpConfig(dir, bot.slug, adoption, bot.executorApproval);
+  const executorReady = await writeMcpConfig(dir, bot.slug, adoption, bot.executorApproval, {
+    environmentId: bot.activeEnvironmentId ?? bot.environmentId,
+    projectId: bot.projectId,
+  });
   // Executor is only ready with a profile; skippedApps is only set on a Cloud profile.
   const executor = executorReady ? { kind: executorConfig.profile!.kind, publicUrl: executorConfig.profile!.publicUrl,
     organization: executorConfig.profile!.organization, skippedApps: (executorConfig.profile as ExecutorProfile & { skippedApps?: string[] }).skippedApps ?? [] } : null;
@@ -1074,6 +1102,32 @@ async function createBot(input: NewBot) {
   if (typeof input.instructions === "string" && input.instructions.trim()) await writeBotInstructions(bot, input.instructions);
   // Make the Bot folder a Git repo with an initial commit so T3's native ThreadHandoff works out of the box.
   await ensureBotGitRepo(dir).catch(() => {});
+  const targetEnv = typeof (input as { environmentId?: unknown }).environmentId === "string"
+    ? String((input as { environmentId?: unknown }).environmentId).trim()
+    : "";
+  const localId = await localEnvironmentId().catch(() => null);
+  if (targetEnv && targetEnv !== "local" && targetEnv !== localId) {
+    const { machines: list } = await machines.list({ maxAge: 5_000 });
+    const settings = await settingsOrDefaults();
+    const runtimeMode = settings.autoReview === false ? "full-access" : "auto";
+    const remote = await createRemoteBotOnEnvironment({
+      pool: environmentPool,
+      targetEnvironmentId: targetEnv,
+      bot: { name: bot.name },
+      modelSelection: bot.model ?? settings.defaultModel,
+      runtimeMode,
+      workspaceRoot: dir,
+      machines: list,
+    });
+    const updated = await saveBot(slug, remotePlacementPatch({
+      environmentId: targetEnv,
+      projectId: remote.projectId,
+      mainThreadId: remote.mainThreadId,
+      policy: "portable",
+    }));
+    await writeMcpConfig(dir, slug, undefined, updated.executorApproval, { environmentId: targetEnv, projectId: remote.projectId }).catch(() => {});
+    return updated;
+  }
   await provisioner?.runNow();
   return (await getBot(slug)) ?? bot;
 }
@@ -1105,7 +1159,7 @@ async function adoptableProjects() {
     git: await gitRepo(project.workspaceRoot!).then((repo) => Boolean(repo), () => false),
   })));
 }
-type AdoptRequest = NewBot & { projectId?: unknown; threadId?: unknown };
+type AdoptRequest = NewBot & { projectId?: unknown; threadId?: unknown; environmentId?: unknown };
 /**
  * Makes a Bot of an existing T3 project, in place: the Bot works in the project's folder and reuses
  * its T3 project, and either one of its threads (history included) or a new one as its main thread.
@@ -1113,6 +1167,51 @@ type AdoptRequest = NewBot & { projectId?: unknown; threadId?: unknown };
 async function adoptProject(input: AdoptRequest) {
   const projectId = typeof input.projectId === "string" ? input.projectId : "";
   const threadId = typeof input.threadId === "string" && input.threadId ? input.threadId : null;
+  const requestedEnv = typeof input.environmentId === "string" ? input.environmentId.trim() : "";
+  const localId = await localEnvironmentId().catch(() => null);
+  if (requestedEnv && requestedEnv !== "local" && requestedEnv !== localId) {
+    input = objectAvatarPatch(colorPatch(input));
+    const picture = input.avatarImage == null ? null : await decodeAvatarImage(input.avatarImage);
+    const [{ machines: list }, bots, settings] = await Promise.all([machines.list({ maxAge: 5_000 }), listBots(), settingsOrDefaults()]);
+    const runtimeMode = settings.autoReview === false ? "full-access" : "auto";
+    return adoptRemoteProject({
+      pool: environmentPool,
+      environmentId: requestedEnv,
+      projectId,
+      threadId,
+      name: typeof input.name === "string" ? input.name : undefined,
+      machines: list,
+      existingAdopted: takenProjects(bots, localId),
+      modelSelection: input.model ?? settings.defaultModel,
+      runtimeMode,
+      register: async (adoption) => {
+        const slug = await freeSlug(adoption.project.title);
+        const dir = botDir(slug);
+        await fs.mkdir(path.join(dir, "memory"), { recursive: true });
+        await fs.mkdir(path.join(dir, "library"), { recursive: true });
+        await fs.writeFile(path.join(dir, "memory", "MEMORY.md"), `# ${adoption.project.title} memory\n\n`);
+        const saved = await mainBots.save(slug, {
+          ...adoption.patch,
+          label: input.label ?? "",
+          shape: input.shape ?? "sphere",
+          color: input.color ?? "teal",
+          ...(input.material !== undefined ? { material: input.material } : {}),
+          ...(input.avatarDefinition ? { avatarDefinition: input.avatarDefinition } : {}),
+          ...(picture ? { avatarImage: await storeAvatarImage({ workspaceRoot: dir, slug }, picture) } : {}),
+          section: input.section ?? null,
+          pinned: Boolean(input.pinned),
+          hidden: false,
+          primary: Boolean(input.primary),
+          notifications: true,
+          model: input.model ?? null,
+          createdAt: new Date().toISOString(),
+        }, { create: true });
+        await writeMcpConfig(dir, slug, undefined, saved.executorApproval, { environmentId: requestedEnv, projectId: adoption.project.id }).catch(() => {});
+        nodeSync.scheduleSync();
+        return saved;
+      },
+    });
+  }
   const project = (await t3Projects()).find((candidate) => candidate.id === projectId);
   if (!project) throw Object.assign(new Error("That T3 project isn't on this machine."), { status: 404 });
   const dir = project.workspaceRoot!;
@@ -1383,9 +1482,20 @@ const botRoutes = () => (cachedBotRoutes ??= createBotRoutes({
   saveBot,
   createBot,
   selectMainBot: mainBots.select,
-  removeBot: syncAfter(mainBots.remove),
+  removeBot: syncAfter(async (slug: string) => {
+    const existing = await getBot(slug).catch(() => null);
+    const bots = await mainBots.remove(slug);
+    if (existing?.projectId) {
+      void clearBotMcpViaT3({ pool: environmentPool, environmentId: existing.activeEnvironmentId ?? existing.environmentId, projectId: existing.projectId }).catch(() => {});
+    }
+    return bots;
+  }),
   archivedBotIdentities,
   adoptableProjects,
+  remoteAdoptableProjects: async () => {
+    const [{ machines: list }, bots, localId] = await Promise.all([machines.list({ maxAge: 5_000 }), listBots(), localEnvironmentId().catch(() => null)]);
+    return listRemoteAdoptableProjects({ machines: list, pool: environmentPool, existingAdopted: takenProjects(bots, localId) });
+  },
   adoptProject,
   releaseAdopted: syncAfter(releaseAdopted),
   readAvatarImage,
