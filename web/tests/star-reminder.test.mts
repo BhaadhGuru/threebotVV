@@ -30,6 +30,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     saved = { ...saved, ...patch };
     return new Response(JSON.stringify(saved), { status: 200, headers: { "content-type": "application/json" } });
   }
+  if (String(input).endsWith("/api/settings")) return new Response(JSON.stringify(saved), { status: 200, headers: { "content-type": "application/json" } });
   return new Response("{}", { status: 404 });
 };
 
@@ -92,6 +93,7 @@ test("real usage means a Bot's finished turn ended with its reply", () => {
   assert.equal(used({ alpha: bot }, { "t-alpha": finished }, asked), false, "only the user has spoken");
   assert.equal(used({ alpha: bot }, { "t-alpha": running }, reply), false, "reply still streaming");
   assert.equal(used({ alpha: bot }, {}, reply), false, "a cached roster line alone, before the conversation loads");
+  assert.equal(used({ alpha: bot }, { "t-alpha": finished }, { "t-alpha": { ...reply["t-alpha"], kind: "sent", text: "Messaged Beta: hi" } }), false, "messaged another Bot");
   assert.equal(used({ alpha: bot }, { "t-alpha": finished }, reply), true);
   assert.equal(used({ alpha: { ...bot, mainThreadId: null } }, { "t-alpha": finished }, reply), false, "someone else's thread");
 });
@@ -161,9 +163,10 @@ test("× dismisses for good, even when the gateway can't save it", async () => {
   }
   // The gateway refused the save: this browser still keeps it away after a reload.
   const refusing = globalThis.fetch;
-  globalThis.fetch = async () => new Response("{}", { status: 500 });
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => init?.method === "PUT" ? new Response("{}", { status: 500 }) : refusing(input, init);
   try {
     localStorage.clear();
+    saved = {};
     const again = await mount({ settings: settings(), ...answered });
     try {
       await act(async () => again.card()!.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click());
@@ -173,5 +176,18 @@ test("× dismisses for good, even when the gateway can't save it", async () => {
     try { assert.equal(reload.card(), null); } finally { await act(async () => reload.root.unmount()); }
   } finally {
     globalThis.fetch = refusing;
+  }
+});
+
+test("a device with a stale copy asks the gateway first, and stays quiet if another device dismissed it", async () => {
+  saved = { starReminderDismissed: true };
+  const { root, card } = await mount({ settings: settings(), ...answered });
+  try {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    assert.equal(card(), null);
+    assert.equal(localStorage.getItem(STAR_DISMISSED_KEY), "1", "remembered here too");
+    assert.deepEqual(puts, []);
+  } finally {
+    await act(async () => root.unmount());
   }
 });

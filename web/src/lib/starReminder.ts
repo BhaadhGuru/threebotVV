@@ -13,7 +13,9 @@ export const STAR_DISMISSED_KEY = "bot.starReminder.dismissed";
 export function hasCompletedReply(bots: Record<string, Bot>, threads: Record<string, ThreadShell>, previews: Record<string, ThreadPreview>): boolean {
   return Object.values(bots).some((bot) => {
     const id = bot.mainThreadId;
-    return Boolean(id && threads[id]?.latestRunCompletedAt && previews[id]?.role === "assistant");
+    const preview = id ? previews[id] : undefined;
+    // "sent" lines are the Bot messaging another Bot, not a reply to the user.
+    return Boolean(id && threads[id]?.latestRunCompletedAt && preview?.role === "assistant" && (preview.kind === "text" || preview.kind === "attachment"));
   });
 }
 
