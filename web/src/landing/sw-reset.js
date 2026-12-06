@@ -1,4 +1,4 @@
-// Served at https://bot.swk.tools/sw.js by the landing workflow, never by the app.
+// Served at https://threebot.dev/sw.js by the landing workflow, never by the app.
 // bot.swk.tools used to be a real Threebot, whose service worker kept serving its cached app shell
 // (and a Cloudflare Access sign-in) in place of the landing. When a browser checks that old worker
 // for an update it gets this one, which clears the caches, unregisters itself and reloads its pages.

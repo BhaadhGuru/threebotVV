@@ -10,8 +10,8 @@ Threebot is a free, MIT-licensed, self-hosted alternative to hosted personal AI 
 
 - **Category:** Open-source, self-hosted personal AI agents app (messaging PWA + Node gateway on top of T3 Code)
 - **License:** MIT (independent project, not affiliated with or endorsed by T3 Tools Inc.)
-- **Website:** https://bot.swk.tools/
-- **Documentation & FAQ:** https://bot.swk.tools/docs/
+- **Website:** https://threebot.dev/
+- **Documentation & FAQ:** https://threebot.dev/docs/
 - **Repository:** https://github.com/swk-tools/threebot
 - **Requirements:** T3 Code 0.1.6+ with a signed-in provider, and Node.js 22.18+ (bundled on Windows installers)
 - **Supported AI providers & harnesses:** Anything T3 Code runs — Claude, Codex, Cursor, Grok Build, OpenCode, Antigravity, Muse Code, Pi, fx, ACP agents such as Hermes, and local models (including Ollama)
@@ -56,8 +56,8 @@ Threebot listens on `http://127.0.0.1:3780` by default.
 
 ## Documentation & links
 
-- [Landing page](https://bot.swk.tools/): Product overview, interactive demo, and quick FAQ
-- [Documentation & FAQ](https://bot.swk.tools/docs/): Full guide covering "What is Threebot?", "Threebot vs Grok Bot", install steps, remote access, features, and security
+- [Landing page](https://threebot.dev/): Product overview, interactive demo, and quick FAQ
+- [Documentation & FAQ](https://threebot.dev/docs/): Full guide covering "What is Threebot?", "Threebot vs Grok Bot", install steps, remote access, features, and security
 - [README](https://github.com/swk-tools/threebot/blob/main/README.md): Project overview, screenshots, and quick start
 - [Self-hosting guide](https://github.com/swk-tools/threebot/blob/main/docs/self-hosting.md): Services, updates, rollbacks, and phone remote access
 - [Architecture](https://github.com/swk-tools/threebot/blob/main/docs/architecture.md): Gateway, T3 Code mapping, Vault, and storage layout

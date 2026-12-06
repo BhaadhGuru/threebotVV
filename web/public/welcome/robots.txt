@@ -1,5 +1,5 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://bot.swk.tools/sitemap.xml
-# LLM-readable summary: https://bot.swk.tools/llms.txt
+Sitemap: https://threebot.dev/sitemap.xml
+# LLM-readable summary: https://threebot.dev/llms.txt

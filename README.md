@@ -4,7 +4,7 @@
 
 <p align="center"><b>Your Bot is a T3 thread.</b><br />Open-source, self-hosted personal AI agents on T3 Code, on your own subscriptions.</p>
 
-<p align="center"><a href="https://bot.swk.tools/"><b>Website</b></a> · <a href="https://bot.swk.tools/docs/">Docs</a> · <a href="https://bot.swk.tools/llms.txt">llms.txt</a> · <a href="https://t3.codes">T3 Code</a></p>
+<p align="center"><a href="https://threebot.dev/"><b>Website</b></a> · <a href="https://threebot.dev/docs/">Docs</a> · <a href="https://threebot.dev/llms.txt">llms.txt</a> · <a href="https://t3.codes">T3 Code</a></p>
 
 ![The ball looking over the Threebot desktop app](docs/assets/hero.webp)
 
