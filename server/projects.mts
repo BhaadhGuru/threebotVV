@@ -5,6 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { flushStoreSnapshot } from "./store-snapshot.mts";
 import type { ThreebotDb } from "./db.mts";
 
 export type Kind = "project" | "task" | "machine" | "service" | "repo" | "note" | "link";
@@ -237,26 +238,30 @@ export function actorLabel(actor: Actor | null | undefined): string {
   return actor.name || actor.slug || "A Bot";
 }
 
-export function createProjects({ file, now = () => new Date().toISOString(), db }: { file: string; now?: () => string; db?: ThreebotDb }) {
+export function createProjects({ file, now = () => new Date().toISOString(), db, onChange }: { file: string; now?: () => string; db?: ThreebotDb; onChange?: () => void }) {
   // null until load() runs; everything that reads it awaits load() first.
   let state: BoardState = null!;
   let writing: Promise<unknown> = Promise.resolve();
   const listeners = new Set<(event: ProjectsEvent) => void>();
 
+  function fromDatabase(db: ThreebotDb): BoardState {
+    const version = Number(db.getMeta("projects:version") ?? "0") || 0;
+    const seq = Number(db.getMeta("projects:seq") ?? "0") || 0;
+    const itemRows = db.raw.prepare("SELECT data FROM projects_items").all() as Array<{ data: string }>;
+    const actRows = db.raw.prepare("SELECT data FROM projects_activity ORDER BY seq ASC").all() as Array<{ data: string }>;
+    const items: Record<string, Item> = {};
+    for (const row of itemRows) {
+      const item = JSON.parse(row.data) as Item;
+      items[item.id] = item;
+    }
+    const activity = actRows.map((row) => JSON.parse(row.data) as ActivityEntry);
+    return { version, seq, items, activity };
+  }
+
   async function load(): Promise<BoardState> {
     if (state) return state;
     if (db) {
-      const version = Number(db.getMeta("projects:version") ?? "0") || 0;
-      const seq = Number(db.getMeta("projects:seq") ?? "0") || 0;
-      const itemRows = db.raw.prepare("SELECT data FROM projects_items").all() as Array<{ data: string }>;
-      const actRows = db.raw.prepare("SELECT data FROM projects_activity ORDER BY seq ASC").all() as Array<{ data: string }>;
-      const items: Record<string, Item> = {};
-      for (const row of itemRows) {
-        const item = JSON.parse(row.data) as Item;
-        items[item.id] = item;
-      }
-      const activity = actRows.map((row) => JSON.parse(row.data) as ActivityEntry);
-      state = { version, seq, items, activity };
+      state = fromDatabase(db);
       return state;
     }
     try {
@@ -269,21 +274,22 @@ export function createProjects({ file, now = () => new Date().toISOString(), db 
     return state;
   }
 
-  async function persist() {
+  async function persist(next = state, incomingTime?: number) {
     if (db) {
       db.transaction(() => {
-        db.setMeta("projects:version", String(state.version));
-        db.setMeta("projects:seq", String(state.seq));
+        db.recordSnapshotTime("projects", incomingTime);
+        db.setMeta("projects:version", String(next.version));
+        db.setMeta("projects:seq", String(next.seq));
         db.raw.prepare("DELETE FROM projects_items").run();
         const insertItem = db.raw.prepare(
           "INSERT INTO projects_items (id, kind, title, status, area, archived, pinned, updated_at, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         );
-        for (const item of Object.values(state.items)) {
+        for (const item of Object.values(next.items)) {
           insertItem.run(item.id, item.kind, item.title, item.status ?? null, item.area ?? null, item.archived ? 1 : 0, item.pinned ? 1 : 0, item.updatedAt, JSON.stringify(item));
         }
         db.raw.prepare("DELETE FROM projects_activity").run();
         const insertAct = db.raw.prepare("INSERT INTO projects_activity (seq, at, item_id, data) VALUES (?, ?, ?, ?)");
-        for (const entry of state.activity) {
+        for (const entry of next.activity) {
           insertAct.run(entry.seq, entry.at, entry.itemId, JSON.stringify(entry));
         }
       });
@@ -291,7 +297,7 @@ export function createProjects({ file, now = () => new Date().toISOString(), db 
     }
     const tmp = `${file}.${process.pid}.tmp`;
     await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(tmp, JSON.stringify(state), { mode: 0o600 });
+    await fs.writeFile(tmp, JSON.stringify(next), { mode: 0o600 });
     await fs.rename(tmp, file);
   }
 
@@ -439,6 +445,7 @@ export function createProjects({ file, now = () => new Date().toISOString(), db 
         state.version += 1;
         record(entries);
         await persist();
+        onChange?.();
         const event: ProjectsEvent = { version: state.version, items: structuredClone(changed), removed: [], activity: entries };
         emit(event);
         return { version: state.version, items: event.items };
@@ -479,6 +486,7 @@ export function createProjects({ file, now = () => new Date().toISOString(), db 
       state.version += 1;
       record(entries);
       await persist();
+      onChange?.();
       const event: ProjectsEvent = { version: state.version, items: structuredClone(moved), removed: gone, activity: entries };
       emit(event);
       return { version: state.version, removed: gone };
@@ -500,7 +508,31 @@ export function createProjects({ file, now = () => new Date().toISOString(), db 
     return () => listeners.delete(listener);
   }
 
-  return { snapshot, save, remove, get, list, subscribe, activity: async () => (await load()).activity.slice() };
+  async function flushSnapshot() {
+    if (!db) return;
+    const committed = fromDatabase(db);
+    await flushStoreSnapshot(db, "projects", file, committed, !committed.version && !Object.keys(committed.items).length);
+  }
+
+  function reload(writeIncoming?: () => Promise<boolean>) {
+    return exclusive(async () => {
+      await load();
+      if (writeIncoming) {
+        await flushSnapshot();
+        if (!await writeIncoming()) return false;
+      }
+      const next = JSON.parse(await fs.readFile(file, "utf8")) as BoardState;
+      if (!Number.isSafeInteger(next?.version) || !Number.isSafeInteger(next.seq) || !next.items ||
+          typeof next.items !== "object" || Array.isArray(next.items) || !Array.isArray(next.activity)) throw new Error("Invalid projects snapshot");
+      if (db) await persist(next, Math.round((await fs.stat(file)).mtimeMs));
+      const removed = Object.keys(state.items).filter((id) => !Object.hasOwn(next.items, id));
+      state = next;
+      emit({ version: state.version, items: structuredClone(Object.values(state.items)), removed, activity: state.activity.slice() });
+      return true;
+    });
+  }
+
+  return { flushSnapshot: () => exclusive(flushSnapshot), reload, snapshot, save, remove, get, list, subscribe, activity: async () => (await load()).activity.slice() };
 }
 
 export type ProjectStore = ReturnType<typeof createProjects>;

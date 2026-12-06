@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createRouter, type SendFn } from "./router.mts";
 import type { EventStream } from "./events.mts";
 import type { EnvironmentTarget } from "../environment-routes.mts";
+import type { AuditInput } from "../db.mts";
 import type { Machine } from "../machines.mts";
 import type { HandoffService } from "../handoff.mts";
 import type { NodeSync } from "../node-sync.mts";
@@ -24,6 +25,7 @@ export function createMachineRoutes({
   snapshotBot,
   nodeSync,
   selfNodeInfo,
+  recordAudit,
   events,
   send,
   readBody,
@@ -46,6 +48,7 @@ export function createMachineRoutes({
   failoverBot?: (slug: string, input: { targetEnvironmentId?: string; userMessage?: string }) => Promise<unknown>;
   snapshotBot?: (slug: string) => Promise<unknown>;
   nodeSync?: NodeSync;
+  recordAudit?: (entry: AuditInput) => void;
   selfNodeInfo?: () => Promise<{ id: string; label: string; url: string }>;
   events: EventStream;
   send: SendFn;
@@ -154,14 +157,16 @@ export function createMachineRoutes({
     if (!handoff) return send(res, 409, { error: "Thread handoff is not available." });
     requireJson(req);
     const body = await readBody(req, 16_384);
-    const result = await handoff.start({
+    const input = {
       sourceEnvironmentId: typeof body?.sourceEnvironmentId === "string" ? body.sourceEnvironmentId : undefined,
       threadId: String(body?.threadId ?? ""),
       targetEnvironmentId: String(body?.targetEnvironmentId ?? ""),
       projectId: typeof body?.projectId === "string" ? body.projectId : undefined,
       turnItemId: typeof body?.turnItemId === "string" ? body.turnItemId : undefined,
       botSlug: typeof body?.botSlug === "string" ? body.botSlug : undefined,
-    });
+    };
+    const result = await handoff.start(input);
+    recordAudit?.({ action: "handoff.start", botSlug: input.botSlug, threadId: input.threadId, target: input.targetEnvironmentId, details: { state: result.handoff.state } });
     if (result.bot) events.emit("bots", { action: "moved", slug: result.bot.slug });
     return send(res, 200, result, { "cache-control": "no-store" });
   });
@@ -226,6 +231,7 @@ export function createMachineRoutes({
       code: String(body?.code ?? ""),
       self,
     });
+    recordAudit?.({ action: "cluster.join", target: result.peer.id, details: { clusterId: result.clusterId } });
     events.emit("bots", { action: "synced" });
     events.emit("machines", { action: "cluster" });
     return send(res, 200, result, { "cache-control": "no-store" });
@@ -272,6 +278,7 @@ export function createMachineRoutes({
  */
 export function createClusterPeerRoutes({
   nodeSync,
+  recordAudit,
   selfLabel,
   onSynced,
   send,
@@ -279,6 +286,7 @@ export function createClusterPeerRoutes({
   requireJson,
 }: {
   nodeSync: NodeSync;
+  recordAudit?: (entry: AuditInput) => void;
   selfLabel: () => Promise<{ id: string; label: string }>;
   onSynced?: (paths: string[]) => Promise<unknown> | unknown;
   send: SendFn;
@@ -296,6 +304,7 @@ export function createClusterPeerRoutes({
       label: String(body?.label ?? ""),
       url: String(body?.url ?? ""),
     });
+    recordAudit?.({ action: "cluster.join", target: String(body?.id || body?.label || "peer"), details: { clusterId: redeemed.clusterId } });
     const me = await selfLabel().catch(() => ({ id: "local", label: "Threebot" }));
     return send(res, 200, { ...redeemed, peerId: me.id, peerLabel: me.label }, { "cache-control": "no-store" });
   });

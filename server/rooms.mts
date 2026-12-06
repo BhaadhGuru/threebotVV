@@ -3,6 +3,7 @@
 // the user's messages. Bot replies are never stored here; they live in each member's T3 thread.
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { flushStoreSnapshot } from "./store-snapshot.mts";
 import type { ThreebotDb } from "./db.mts";
 import { randomBytes } from "node:crypto";
 
@@ -279,34 +280,34 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
   let cache: RoomsFile | null = null;
   let queue: Promise<unknown> = Promise.resolve();
 
+  function normalized(rooms: Room[]): RoomsFile {
+    return {
+      version: 1,
+      rooms: rooms.map((room) => ({
+        ...room,
+        members: Array.isArray(room.members) ? room.members : [],
+        formerMembers: Array.isArray(room.formerMembers) ? room.formerMembers : [],
+        turns: Array.isArray(room.turns) ? room.turns : [],
+      })),
+    };
+  }
+
+  function fromDatabase(db: ThreebotDb): RoomsFile {
+    const rows = db.raw.prepare("SELECT data FROM rooms").all() as Array<{ data: string }>;
+    const rooms = rows.map((row) => JSON.parse(row.data) as Room).filter((room) => !!room && typeof room.id === "string");
+    return normalized(rooms);
+  }
+
   async function load(): Promise<RoomsFile> {
     if (cache) return cache;
     if (db) {
-      const rows = db.raw.prepare("SELECT data FROM rooms").all() as Array<{ data: string }>;
-      const rooms = rows.map((row) => JSON.parse(row.data) as Room).filter((room) => !!room && typeof room.id === "string");
-      cache = {
-        version: 1,
-        rooms: rooms.map((room) => ({
-          ...room,
-          members: Array.isArray(room.members) ? room.members : [],
-          formerMembers: Array.isArray(room.formerMembers) ? room.formerMembers : [],
-          turns: Array.isArray(room.turns) ? room.turns : [],
-        })),
-      };
+      cache = fromDatabase(db);
       return cache;
     }
     try {
       const raw = JSON.parse(await fs.readFile(file, "utf8")) as Partial<RoomsFile>;
       const rooms = Array.isArray(raw.rooms) ? raw.rooms.filter((room): room is Room => !!room && typeof room.id === "string") : [];
-      cache = {
-        version: 1,
-        rooms: rooms.map((room) => ({
-          ...room,
-          members: Array.isArray(room.members) ? room.members : [],
-          formerMembers: Array.isArray(room.formerMembers) ? room.formerMembers : [],
-          turns: Array.isArray(room.turns) ? room.turns : [],
-        })),
-      };
+      cache = normalized(rooms);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       cache = { version: 1, rooms: [] };
@@ -314,9 +315,10 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
     return cache;
   }
 
-  async function save(next: RoomsFile): Promise<void> {
+  async function save(next: RoomsFile, incomingTime?: number): Promise<void> {
     if (db) {
       db.transaction(() => {
+        db.recordSnapshotTime("rooms", incomingTime);
         db.raw.prepare("DELETE FROM rooms").run();
         const insert = db.raw.prepare("INSERT INTO rooms (id, name, pinned, data) VALUES (?, ?, ?, ?)");
         for (const room of next.rooms) {
@@ -324,7 +326,7 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
         }
       });
       cache = next;
-      onChange?.();
+      if (incomingTime === undefined) onChange?.();
       return;
     }
     await fs.mkdir(path.dirname(file), { recursive: true });
@@ -345,10 +347,31 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
     return run;
   }
 
+  async function flushSnapshot() {
+    if (!db) return;
+    const committed = fromDatabase(db);
+    await flushStoreSnapshot(db, "rooms", file, committed, !committed.rooms.length);
+  }
+
   const clone = (room: Room): Room => JSON.parse(JSON.stringify(room)) as Room;
 
   return {
     file,
+    flushSnapshot: () => serialize(flushSnapshot),
+    reload(writeIncoming?: () => Promise<boolean>) {
+      return serialize(async () => {
+        if (writeIncoming) {
+          await flushSnapshot();
+          if (!await writeIncoming()) return false;
+        }
+        const raw = JSON.parse(await fs.readFile(file, "utf8"));
+        if (!Array.isArray(raw?.rooms)) throw new Error("Invalid rooms snapshot");
+        const next = normalized(raw.rooms);
+        if (db) await save(next, Math.round((await fs.stat(file)).mtimeMs));
+        else cache = next;
+        return true;
+      });
+    },
     async list(): Promise<Room[]> {
       const state = await load();
       return state.rooms.map(clone);

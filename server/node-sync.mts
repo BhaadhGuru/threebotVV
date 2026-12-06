@@ -9,6 +9,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { withFileLock } from "./file-lock.mts";
 import { safeOrigin } from "./machines.mts";
 
 export type ClusterPeer = {
@@ -113,6 +114,9 @@ export function createNodeSync({
   vaultFile,
   vaultKeyFile,
   sessionSecretFile,
+  onJoined,
+  beforeManifest,
+  applyFile,
   onApplied,
   fetcher = fetch,
   now = Date.now,
@@ -122,6 +126,10 @@ export function createNodeSync({
   vaultFile: string;
   vaultKeyFile: string;
   sessionSecretFile: string;
+  onJoined?: () => Promise<unknown>;
+  beforeManifest?: () => Promise<unknown>;
+  /** SQLite stores serialize compare, replacement, and cache reload with their local writers. */
+  applyFile?: (path: string, write: () => Promise<boolean>) => Promise<boolean>;
   onApplied?: (paths: string[]) => Promise<unknown> | unknown;
   fetcher?: FetchFn;
   now?: () => number;
@@ -133,6 +141,7 @@ export function createNodeSync({
   async function loadConfig(): Promise<ClusterConfig> {
     if (cachedConfig) return cachedConfig;
     const raw = await readFile(configFile, "utf8").catch(() => null);
+    if (cachedConfig) return cachedConfig; // Another caller may have initialized it during the read.
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as ClusterConfig;
@@ -150,9 +159,11 @@ export function createNodeSync({
   async function saveConfig(cfg: ClusterConfig) {
     cachedConfig = cfg;
     await mkdir(path.dirname(configFile), { recursive: true, mode: 0o700 });
-    const tmp = `${configFile}.${process.pid}.tmp`;
-    await writeFile(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
-    await rename(tmp, configFile);
+    await withFileLock(configFile, async () => {
+      const tmp = `${configFile}.${process.pid}.tmp`;
+      await writeFile(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+      await rename(tmp, configFile);
+    });
   }
 
   async function verifyBearer(header: string | undefined): Promise<boolean> {
@@ -220,12 +231,14 @@ export function createNodeSync({
       await mkdir(path.dirname(sessionSecretFile), { recursive: true });
       await writeFile(sessionSecretFile, body.sessionSecret, { mode: 0o600 });
     }
+    await onJoined?.();
     const synced = await syncWithPeer(peer).catch((e) => ({ pulled: 0, pushed: 0, error: (e as Error).message }));
     return { clusterId: cfg.clusterId, peer, synced };
   }
 
   /** Build a manifest of all portable replicated files on this node. */
   async function manifest(): Promise<SyncFileEntry[]> {
+    await beforeManifest?.();
     const relPaths: string[] = [];
     if (existsSync(vaultFile)) relPaths.push("vault.enc");
     for (const name of BOTAPP_SYNC_FILES) {
@@ -276,6 +289,10 @@ export function createNodeSync({
     const localEpoch = local.epoch ?? 0;
     const incomingEpoch = incoming.epoch ?? 0;
     if (incomingEpoch !== localEpoch) return incomingEpoch > localEpoch;
+    // SQLite snapshots may commit on two machines in the same millisecond.
+    if (incoming.mtimeMs === local.mtimeMs && (local.path === ".botapp/rooms.json" || local.path === ".botapp/projects.json")) {
+      return incoming.sha256 > local.sha256;
+    }
     return incoming.mtimeMs > local.mtimeMs;
   }
 
@@ -283,6 +300,11 @@ export function createNodeSync({
     if (!isAllowedSyncPath(rel)) throw failure("Forbidden sync path", 403);
     if (bytes.length > MAX_SYNC_FILE_BYTES) throw failure("File exceeds sync size limit", 413);
     const full = resolveSyncTarget(botsRoot, vaultFile, rel);
+    const write = () => writeIncomingFile(full, rel, bytes, mtimeMs, epoch);
+    return withFileLock(full, () => applyFile ? applyFile(rel, write) : write());
+  }
+
+  async function writeIncomingFile(full: string, rel: string, bytes: Buffer, mtimeMs: number, epoch?: number) {
     const local = await hashFile(full);
     let localEpoch: number | undefined;
     if (local && rel.endsWith("/.bot/bot.json")) {
@@ -299,10 +321,10 @@ export function createNodeSync({
     if (!shouldWrite) return false;
     await mkdir(path.dirname(full), { recursive: true });
     const tmp = `${full}.${process.pid}.sync.tmp`;
-    await writeFile(tmp, bytes);
+    await writeFile(tmp, bytes, { mode: 0o600 });
+    const time = new Date(mtimeMs);
+    await utimes(tmp, time, time);
     await rename(tmp, full);
-    const secs = Math.floor(mtimeMs / 1000);
-    await utimes(full, secs, secs).catch(() => {});
     return true;
   }
 
@@ -328,6 +350,7 @@ export function createNodeSync({
       const res = await fetcher(`${peer.url}/api/cluster/file?path=${encodeURIComponent(remote.path)}`, { redirect: "error", signal: AbortSignal.timeout(20_000), headers });
       if (!res.ok) continue;
       const bytes = Buffer.from(await res.arrayBuffer());
+      if (createHash("sha256").update(bytes).digest("hex") !== remote.sha256) continue;
       const wrote = await applyIncomingFile(remote.path, bytes, remote.mtimeMs, remote.epoch);
       if (wrote) { pulled++; appliedPaths.push(remote.path); }
     }
@@ -337,7 +360,7 @@ export function createNodeSync({
       const remote = remoteMap.get(local.path);
       if (remote && !incomingWins(remote, local)) continue;
       const data = await readSyncFile(local.path);
-      if (!data) continue;
+      if (!data || data.sha256 !== local.sha256) continue;
       const res = await fetcher(`${peer.url}/api/cluster/file`, {
         method: "PUT",
         redirect: "error",
@@ -372,6 +395,26 @@ export function createNodeSync({
     return results;
   }
 
+  // Batch local writes, including changes made while a peer sync is in flight.
+  let syncTimer: NodeJS.Timeout | undefined;
+  let syncingChanges = false;
+  let changesPending = false;
+  function scheduleSync() {
+    changesPending = true;
+    if (syncTimer || syncingChanges) return;
+    syncTimer = setTimeout(async () => {
+      syncTimer = undefined;
+      changesPending = false;
+      syncingChanges = true;
+      try { await syncAll(); }
+      catch (error) { console.error("cluster sync", (error as Error).message); }
+      finally {
+        syncingChanges = false;
+        if (changesPending) scheduleSync();
+      }
+    }, 2_000).unref();
+  }
+
   async function status() {
     const cfg = await loadConfig();
     return {
@@ -399,6 +442,7 @@ export function createNodeSync({
     applyIncomingFile,
     syncWithPeer,
     syncAll,
+    scheduleSync,
     removePeer,
     stat: (rel: string) => stat(resolveSyncTarget(botsRoot, vaultFile, rel)),
   };
