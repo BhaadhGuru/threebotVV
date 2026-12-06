@@ -105,6 +105,17 @@ test('opening a large child bounds rendered history and earlier messages remain 
   assert.match(host.textContent, /Message 749/);
 });
 
+test('an entry that arrives between messages leaves a reader above it where they were', async () => {
+  const items = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`mid-${index}`, { ...message(`mid-${index}`, index * 2), text: `Message ${index}` }]));
+  await act(async () => useApp.setState({ threadData: { ...data, [childId]: { loaded: true, items, runs: {}, requests: {} } } }));
+  await render(alpha, childId);
+  await scroll(scroller(), 40);
+  const inserted = { ...message('mid-between', 9), text: 'Between' };
+  await act(async () => { useApp.setState({ threadData: { ...data, [childId]: { loaded: true, items: { ...items, [inserted.id]: inserted }, runs: {}, requests: {} } } }); height += 200; });
+  assert.ok(host.querySelector('[data-chat-entry="mid-between"]'));
+  assert.equal(scroller().scrollTop, 40);
+});
+
 test('scrolling up loads earlier messages until one load fails, and the button tries again', async (t) => {
   const seen = new Set<() => void>();
   const install = (value: unknown) => Object.defineProperty(globalThis, 'IntersectionObserver', { configurable: true, value });

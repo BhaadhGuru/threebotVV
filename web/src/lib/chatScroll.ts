@@ -46,7 +46,7 @@ export function useChatScroll({ threadKey, loaded, entries }: { threadKey: strin
   const written = useRef(new WeakMap<HTMLElement, Offset>());
   const [showJump, setShowJump] = useState(!view.followLatest);
   const [, refreshHistory] = useState(0);
-  const shown = useRef<{ key: string; count: number; last?: string } | null>(null);
+  const shown = useRef<{ key: string; count: number; first?: string; last?: string } | null>(null);
   // Keep the oldest displayed entry when new content arrives. Initial snapshots
   // start at the latest batch; unrelated shell updates never expand history.
   if (loaded) {
@@ -111,10 +111,12 @@ export function useChatScroll({ threadKey, loaded, entries }: { threadKey: strin
   // number of entries. Readers away from the bottom keep their position.
   useLayoutEffect(() => {
     const before = shown.current, current = active.current, element = scroller.current;
-    const last = visibleEntries.at(-1)?.id;
-    shown.current = { key: threadKey, count: visibleEntries.length, last };
-    // More entries above the same last one: earlier messages arrived, so move down by their height.
-    if (element && current && !view.followLatest && before?.key === threadKey && before.last === last && visibleEntries.length > before.count) {
+    const first = visibleEntries[0]?.id, last = visibleEntries.at(-1)?.id;
+    shown.current = { key: threadKey, count: visibleEntries.length, first, last };
+    // Entries above the same first and last ones: earlier messages arrived, so move down by their height.
+    // An entry inserted lower down leaves the old first one in place and must not move the reader.
+    const added = visibleEntries.length - (before?.count ?? 0);
+    if (element && current && !view.followLatest && before?.key === threadKey && before.last === last && added > 0 && visibleEntries[added]?.id === before.first) {
       // Browsers that also hold the position themselves would move twice.
       element.style.overflowAnchor = "none";
       view.top = element.scrollTop + element.scrollHeight - current.height;
