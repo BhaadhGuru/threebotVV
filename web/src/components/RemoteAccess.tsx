@@ -9,7 +9,7 @@ import { ReleaseNotesView } from "./ReleaseNotes";
 import { Group, Row } from "./SettingsParts";
 import { IconButton, Pill, Spinner, Switch } from "./ui";
 
-const ACCESS_GUIDE = "https://github.com/RokaSwK/threebot/blob/main/docs/cloudflare-access.md";
+const ACCESS_GUIDE = "https://github.com/swk-tools/threebot/blob/main/docs/cloudflare-access.md";
 const message = (error: unknown) => (error instanceof Error ? error.message : "Something went wrong");
 
 async function copy(text: string) {

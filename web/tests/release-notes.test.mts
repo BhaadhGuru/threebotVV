@@ -30,7 +30,7 @@ await writeFile(file, entryChunk(bundle).code);
 const { h, renderToStaticMarkup, ReleaseNotesView } = await import(pathToFileURL(file).href);
 after(async () => { await rm(dir, { recursive: true, force: true }); });
 
-const pr = (n: number) => `https://github.com/RokaSwK/threebot/pull/${n}`;
+const pr = (n: number) => `https://github.com/swk-tools/threebot/pull/${n}`;
 
 // What scripts/release-notes.mts writes, which is T3 Code's format.
 const T3_FORMAT = `**v0.1.7** · 5 changes from 3 contributors
@@ -53,7 +53,7 @@ const T3_FORMAT = `**v0.1.7** · 5 changes from 3 contributors
 ## New Contributors
 * @mertbozkir made their first contribution in ${pr(43)}
 
-**Full Changelog**: https://github.com/RokaSwK/threebot/compare/v0.1.6...v0.1.7
+**Full Changelog**: https://github.com/swk-tools/threebot/compare/v0.1.6...v0.1.7
 
 </details>
 `;
@@ -68,7 +68,7 @@ const GITHUB_GENERATED = `## What's Changed
 ## New Contributors
 * @mertbozkir made their first contribution in ${pr(43)}
 
-**Full Changelog**: https://github.com/RokaSwK/threebot/compare/v0.1.5...v0.1.6`;
+**Full Changelog**: https://github.com/swk-tools/threebot/compare/v0.1.5...v0.1.6`;
 
 test("reads T3 Code's format: header, highlights, Plus N more, changelog with authors, people without bots", () => {
   const notes = parseReleaseNotes(T3_FORMAT);
@@ -149,7 +149,7 @@ test("avatars and profiles are GitHub URLs built from a checked login", () => {
 });
 
 test("the view shows the header, highlights, Plus N more, contributors, the changelog with authors and View on GitHub", () => {
-  const html = renderToStaticMarkup(h(ReleaseNotesView, { release: { version: "0.1.7", url: "https://github.com/RokaSwK/threebot/releases/tag/v0.1.7", notes: T3_FORMAT, publishedAt: null } }));
+  const html = renderToStaticMarkup(h(ReleaseNotesView, { release: { version: "0.1.7", url: "https://github.com/swk-tools/threebot/releases/tag/v0.1.7", notes: T3_FORMAT, publishedAt: null } }));
   assert.match(html, /v0\.1\.7<\/span><span[^>]*>· 5 changes from 3 contributors/);
   assert.match(html, /Web Push\. <\/span><span[^>]*>Get a notification/);
   assert.match(html, /Plus 3 more changes\./);
@@ -162,14 +162,14 @@ test("the view shows the header, highlights, Plus N more, contributors, the chan
 
 test("a highlight's bold span shows as written, even when it ends in a comma or mid-sentence", () => {
   const notes = "**v0.1.34** · 2 changes from 1 contributor\n\n- **Choose which Bots get each server,** and copy servers from a linked machine.\n- **Gemini Bots get the Vault and Executor tools** again.\n\n<details>\n<summary>Full changelog</summary>\n\n</details>\n";
-  const html = renderToStaticMarkup(h(ReleaseNotesView, { release: { version: "0.1.34", url: "https://github.com/RokaSwK/threebot/releases/tag/v0.1.34", notes, publishedAt: null } }));
+  const html = renderToStaticMarkup(h(ReleaseNotesView, { release: { version: "0.1.34", url: "https://github.com/swk-tools/threebot/releases/tag/v0.1.34", notes, publishedAt: null } }));
   assert.match(html, /Choose which Bots get each server, <\/span><span[^>]*>and copy servers/);
   assert.match(html, /Gemini Bots get the Vault and Executor tools <\/span><span[^>]*>again\./);
   assert.doesNotMatch(html, /server,\.|tools\. /);
 });
 
 test("the view renders a malicious body as text", () => {
-  const html = renderToStaticMarkup(h(ReleaseNotesView, { release: { version: "6.6.6", url: "https://github.com/RokaSwK/threebot/releases/tag/v6.6.6", notes: MALICIOUS, publishedAt: null } }));
+  const html = renderToStaticMarkup(h(ReleaseNotesView, { release: { version: "6.6.6", url: "https://github.com/swk-tools/threebot/releases/tag/v6.6.6", notes: MALICIOUS, publishedAt: null } }));
   // (The view's own icons are SVG, so look for the body's onload instead of <svg.)
   for (const bad of ["<script", "onerror", "onload", "<iframe", "javascript:", "evil.test", "onclick", "onmouseover"]) assert.ok(!html.includes(bad), `no ${bad}`);
   // The decoded `<script>` from `&lt;script&gt;` would come out escaped, but the parser drops brackets anyway.

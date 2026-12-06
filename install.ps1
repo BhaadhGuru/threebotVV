@@ -1,8 +1,8 @@
-# Install Threebot on Windows:  irm https://raw.githubusercontent.com/RokaSwK/threebot/main/install.ps1 | iex
+# Install Threebot on Windows:  irm https://raw.githubusercontent.com/swk-tools/threebot/main/install.ps1 | iex
 # (Or download Threebot-Setup-<version>.exe from the releases for a one-click install.)
 # Downloads a release, checks its SHA-256, installs it in %THREEBOT_HOME%\runtime\versions.
 $ErrorActionPreference = "Stop"
-$Repo = "RokaSwK/threebot"
+$Repo = "swk-tools/threebot"
 $HomeDir = if ($env:THREEBOT_HOME) { $env:THREEBOT_HOME } else { Join-Path $env:USERPROFILE ".threebot" }
 $BinDir = if ($env:THREEBOT_INSTALL_BIN_DIR) { $env:THREEBOT_INSTALL_BIN_DIR } else { Join-Path $env:USERPROFILE ".local\bin" }
 $BaseUrl = if ($env:THREEBOT_RELEASE_BASE_URL) { $env:THREEBOT_RELEASE_BASE_URL } else { "https://github.com/$Repo/releases/download" }

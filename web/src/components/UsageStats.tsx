@@ -5,7 +5,7 @@ import { toast, useApp } from "../store";
 import { Group, Row } from "./SettingsParts";
 import { Modal, Pill, Spinner, Switch } from "./ui";
 
-export const PRIVACY_URL = "https://github.com/RokaSwK/threebot/blob/main/PRIVACY.md";
+export const PRIVACY_URL = "https://github.com/swk-tools/threebot/blob/main/PRIVACY.md";
 const SUMMARY = "Once a day, a random install ID, the Threebot, T3 Code and Node versions, your OS, how many Bots and routines you have (in ranges), which features are on, and how many tokens your Bots used per model. Never messages, names, titles, files, Vault items, apps, emails or addresses.";
 
 function blockedText(blockedBy: TelemetryStatus["blockedBy"]) {

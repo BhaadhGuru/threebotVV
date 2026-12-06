@@ -6,7 +6,7 @@
   #define MyAppVersion "0.0.0"
 #endif
 #define MyAppPublisher "Threebot Authors"
-#define MyAppURL "https://github.com/RokaSwK/threebot"
+#define MyAppURL "https://github.com/swk-tools/threebot"
 #define MyAppExeName "Threebot.exe"
 #ifndef MySourceDir
   #define MySourceDir "..\dist\windows\Threebot-" + MyAppVersion + "-win64"

@@ -717,7 +717,7 @@ function fixtureTranscribe(body: Buffer): { status: number; body: Record<string,
 export function fixtureReleases(current: string) {
   const [major, minor, patch] = current.split(/[.-]/).map(Number);
   const next = `${major}.${minor}.${patch + 1}`, previous = `${major}.${minor}.${Math.max(0, patch - 1)}`;
-  const repo = 'https://github.com/RokaSwK/threebot';
+  const repo = 'https://github.com/swk-tools/threebot';
   const pr = (n: number) => `${repo}/pull/${n}`;
   const asset = (v: string, name: string) => ({ name, browser_download_url: `http://127.0.0.1:9/v${v}/${name}` });
   const release = (v: string, body: string, publishedAt: string) => ({ tag_name: `v${v}`, draft: false, prerelease: false, body, html_url: `${repo}/releases/tag/v${v}`, published_at: publishedAt,
