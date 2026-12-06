@@ -163,11 +163,19 @@ export function createMcpServers({ rpc, envRpc, mcpTool, directMachines }: {
   // T3 Code before MCP server settings (late 2026) has no `mcpServers`; the app then shows nothing to manage.
   const supported = (value: any) => Boolean(value && typeof value.mcpServers === "object" && value.mcpServers);
 
+const isInternalBotMcp = (name: string, entry: T3Entry | undefined) =>
+  name === "bot" && entry?.transport?.type === "http" && typeof entry.transport.url === "string" && entry.transport.url.endsWith("/mcp/bot");
+const viewProjectServers = (servers: T3Servers = {}) =>
+  viewServers(Object.fromEntries(Object.entries(servers).filter(([name, entry]) => !isInternalBotMcp(name, entry))));
+
   async function list(environmentId?: string | null) {
     const value = await settings(environmentId);
     if (!supported(value)) return { supported: false, servers: {}, projects: {} };
     const projects = Object.fromEntries(Object.entries(value.projectSettingsOverrides ?? {})
-      .flatMap(([id, entry]: [string, any]) => (entry?.mcpServers && Object.keys(entry.mcpServers).length ? [[id, viewServers(entry.mcpServers)]] : [])));
+      .flatMap(([id, entry]: [string, any]) => {
+        const filtered = entry?.mcpServers ? viewProjectServers(entry.mcpServers) : {};
+        return Object.keys(filtered).length ? [[id, filtered]] : [];
+      }));
     const gateway = await gatewayServers(environmentId).catch(() => null);
     return { supported: true, servers: viewServers(value.mcpServers), projects, ...(gateway?.supported ? { gateway } : {}) };
   }
@@ -208,7 +216,7 @@ export function createMcpServers({ rpc, envRpc, mcpTool, directMachines }: {
     let saved;
     try { saved = await callRpc(environmentId, "server.updateSettings", { patch: { projectSettingsOverrides: { [projectId]: { ...current, mcpServers: servers } } } }); }
     catch (error) { throw cleanError(error, secretsIn(input), `T3 Code didn't save ${name}`); }
-    return { supported: true, servers: viewServers(saved?.projectSettingsOverrides?.[projectId]?.mcpServers ?? {}) };
+    return { supported: true, servers: viewProjectServers(saved?.projectSettingsOverrides?.[projectId]?.mcpServers ?? {}) };
   });
 
   /** What a project's (or thread's) sessions get. Null when this T3 Code can't say (`tools.list` is newer). */

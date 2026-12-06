@@ -98,6 +98,7 @@ import { createVaultRoutes } from "./routes/vault.mts";
 import { createAuthRoutes } from "./routes/auth.mts";
 import { createBotRoutes } from "./routes/bots.mts";
 import { createClusterPeerRoutes, createMachineRoutes } from "./routes/machines.mts";
+import { createTailscaleServiceRoutes } from "./routes/tailscale-service.mts";
 import { createMcpRoutes } from "./routes/mcp.mts";
 import { createMcpServers } from "./mcp-servers.mts";
 import { createWebhookRoutes } from "./routes/webhooks.mts";
@@ -1521,6 +1522,13 @@ const botRoutes = () => (cachedBotRoutes ??= createBotRoutes({
   readBody,
   requireJson,
 }));
+const tailscaleServiceRoutes = createTailscaleServiceRoutes({
+  access: remoteAccess,
+  status: accessStatus,
+  send,
+  readBody,
+  blocked: () => (secondaryProfile ? "Remote access is only available for the Personal profile" : null),
+});
 let cachedMachineRoutes: ReturnType<typeof createMachineRoutes> | null = null;
 const machineRoutes = () => (cachedMachineRoutes ??= createMachineRoutes({
   machines,
@@ -1626,6 +1634,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (await machineRoutes().handle(req, res, url)) return;
+    if (await tailscaleServiceRoutes.handle(req, res, url)) return;
     if (await mcpRoutes().handle(req, res, url)) return;
     const profileRoute = /^\/api\/profiles(?:\/([a-z][a-z0-9-]{0,31})(?:\/(restart))?)?$/.exec(p);
     // Settings → Beta → User profiles: while it's off, the default profile has no profiles at all.
