@@ -8,6 +8,7 @@ import { buildOnce, entryChunk, isModule } from "./support.mts";
 import { fileURLToPath } from "node:url";
 
 const chatPath = fileURLToPath(new URL("../src/components/Chat.tsx", import.meta.url));
+const chatComposerPath = fileURLToPath(new URL("../src/components/ChatComposer.tsx", import.meta.url));
 const composerPath = fileURLToPath(new URL("../src/components/ComposerActions.tsx", import.meta.url));
 const behaviorPath = fileURLToPath(new URL("../src/lib/chatBehavior.ts", import.meta.url));
 const storePath = fileURLToPath(new URL("../src/store.ts", import.meta.url));
@@ -19,7 +20,8 @@ const bundle = await buildOnce({
     name: "mobile-chat-test",
     resolveId: (id) => id.endsWith("virtual:mobile-chat-test") ? "\0mobile-chat-test" : undefined,
     load: (id) => id === "\0mobile-chat-test" ? `
-      export { Composer, BotBubble, AttachmentList } from ${JSON.stringify(chatPath)};
+      export { ChatComposer as Composer } from ${JSON.stringify(chatComposerPath)};
+      export { BotBubble, AttachmentList } from ${JSON.stringify(chatPath)};
       export { ComposerActions } from ${JSON.stringify(composerPath)};
       export * from ${JSON.stringify(behaviorPath)};
       export { useApp } from ${JSON.stringify(storePath)};
@@ -29,7 +31,7 @@ const bundle = await buildOnce({
     ` : undefined,
     // Exercise the real components without making their implementation public app APIs.
     transform: (code, id) => isModule(id, chatPath)
-      ? { code: code + "\nexport { Composer, AttachmentList };", map: null }
+      ? { code: code + "\nexport { AttachmentList };", map: null }
       : undefined,
   }],
   ssr: { noExternal: true },

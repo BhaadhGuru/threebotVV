@@ -1,23 +1,11 @@
-import { Component, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Avatar } from "./components/Avatar";
-import { BotMap } from "./components/BotMap";
 import { Chat } from "./components/Chat";
 import { RemoteThread } from "./components/RemoteThread";
-import { ComputerOverlay } from "./components/Computer";
-import { ConnectApps } from "./components/ConnectApps";
 import { Details } from "./components/Details";
-import { DeleteBotDialog, NewBotDialog, RenameBotDialog } from "./components/NewBotDialog";
-import { AdoptProjectDialog } from "./components/AdoptProjectDialog";
-import { SearchDialog } from "./components/SearchDialog";
-import { MobileDialog } from "./components/MobileDialog";
-import { SettingsDialog } from "./components/SettingsDialog";
 import { UsageStatsPrompt } from "./components/UsageStats";
 import { Sidebar } from "./components/Sidebar";
 import { useAutoUpdateNotice } from "./components/RemoteAccess";
-import { ProjectsPage } from "./components/Projects";
-import { RoomDialog } from "./components/Rooms";
-import { RoomView } from "./components/RoomView";
-import { WorkPage } from "./components/Work";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Modal, Pill, Spinner } from "./components/ui";
@@ -29,6 +17,21 @@ import { navigationFor, navigationUrl, readNavigation, restoreNavigation } from 
 import { runBackGuard } from "./lib/backGuard";
 import "./home-avatar.css";
 import { DEFAULT_PALETTE, isDarkMode, PALETTES } from "./lib/themes";
+
+const BotMap = lazy(() => import("./components/BotMap").then((module) => ({ default: module.BotMap })));
+const ComputerOverlay = lazy(() => import("./components/ComputerOverlay").then((module) => ({ default: module.ComputerOverlay })));
+const ConnectApps = lazy(() => import("./components/ConnectApps").then((module) => ({ default: module.ConnectApps })));
+const DeleteBotDialog = lazy(() => import("./components/NewBotDialog").then((module) => ({ default: module.DeleteBotDialog })));
+const NewBotDialog = lazy(() => import("./components/NewBotDialog").then((module) => ({ default: module.NewBotDialog })));
+const RenameBotDialog = lazy(() => import("./components/NewBotDialog").then((module) => ({ default: module.RenameBotDialog })));
+const AdoptProjectDialog = lazy(() => import("./components/AdoptProjectDialog").then((module) => ({ default: module.AdoptProjectDialog })));
+const SearchDialog = lazy(() => import("./components/SearchDialog").then((module) => ({ default: module.SearchDialog })));
+const MobileDialog = lazy(() => import("./components/MobileDialog").then((module) => ({ default: module.MobileDialog })));
+const SettingsDialog = lazy(() => import("./components/SettingsDialog").then((module) => ({ default: module.SettingsDialog })));
+const ProjectsPage = lazy(() => import("./components/Projects").then((module) => ({ default: module.ProjectsPage })));
+const RoomDialog = lazy(() => import("./components/RoomDialog").then((module) => ({ default: module.RoomDialog })));
+const RoomView = lazy(() => import("./components/RoomView").then((module) => ({ default: module.RoomView })));
+const WorkPage = lazy(() => import("./components/Work").then((module) => ({ default: module.WorkPage })));
 
 function useTheme() {
   const theme = useApp((s) => s.settings?.theme ?? "dark");
@@ -166,27 +169,29 @@ function Shell() {
       <div className={narrow && (bot || page) ? "hidden" : "contents"}><Sidebar wide={narrow} /></div>
       {!narrow && !sidebarCompact && <ColumnDivider column="sidebar" />}
       <main className={narrow ? bot || page ? "flex min-w-0 flex-1 overflow-hidden" : "hidden" : "flex min-w-0 flex-1 overflow-hidden rounded-tl-[14px] border-t border-l border-line"}>
-        {page === "projects" ? (
-          <ErrorBoundary key="projects"><ProjectsPage narrow={narrow} onBack={narrow ? () => history.back() : undefined} /></ErrorBoundary>
-        ) : page === "map" ? (
-          <BotMap narrow={narrow} onBack={narrow ? () => history.back() : () => useApp.setState({ page: null })} />
-        ) : page === "work" ? (
-          <WorkPage onBack={narrow ? () => history.back() : undefined} />
-        ) : page === "room" && selectedRoom ? (
-          <ErrorBoundary key={`room:${selectedRoom}`}><RoomView roomId={selectedRoom} onBack={narrow ? () => history.back() : undefined} /></ErrorBoundary>
-        ) : bot ? (
-          <ErrorBoundary key={bot.slug}>
-            {remoteLinked && activeThreadId
-              ? <RemoteThread bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />
-              : <Chat bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />}
-            {detailsOpen && <div className={narrow ? "fixed inset-0 z-40 flex justify-end bg-[var(--overlay)]" : "contents"} onClick={(event) => { if (narrow && event.target === event.currentTarget) setDetailsOpen(false); }}>
-              {!narrow && <ColumnDivider key="divider" column="details" />}
-              <Details key="details" bot={bot} threadId={remoteLinked ? botMainThreadKey(bot) : activeThreadId} />
-            </div>}
-          </ErrorBoundary>
-        ) : settings ? (
-          <Welcome />
-        ) : null}
+        <Suspense fallback={<div className="grid flex-1 place-items-center bg-chat text-muted"><Spinner size={18} /></div>}>
+          {page === "projects" ? (
+            <ErrorBoundary key="projects"><ProjectsPage narrow={narrow} onBack={narrow ? () => history.back() : undefined} /></ErrorBoundary>
+          ) : page === "map" ? (
+            <BotMap narrow={narrow} onBack={narrow ? () => history.back() : () => useApp.setState({ page: null })} />
+          ) : page === "work" ? (
+            <WorkPage onBack={narrow ? () => history.back() : undefined} />
+          ) : page === "room" && selectedRoom ? (
+            <ErrorBoundary key={`room:${selectedRoom}`}><RoomView roomId={selectedRoom} onBack={narrow ? () => history.back() : undefined} /></ErrorBoundary>
+          ) : bot ? (
+            <ErrorBoundary key={bot.slug}>
+              {remoteLinked && activeThreadId
+                ? <RemoteThread bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />
+                : <Chat bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />}
+              {detailsOpen && <div className={narrow ? "fixed inset-0 z-40 flex justify-end bg-[var(--overlay)]" : "contents"} onClick={(event) => { if (narrow && event.target === event.currentTarget) setDetailsOpen(false); }}>
+                {!narrow && <ColumnDivider key="divider" column="details" />}
+                <Details key="details" bot={bot} threadId={remoteLinked ? botMainThreadKey(bot) : activeThreadId} />
+              </div>}
+            </ErrorBoundary>
+          ) : settings ? (
+            <Welcome />
+          ) : null}
+        </Suspense>
       </main>
       <Dialogs />
     </div>
@@ -278,20 +283,22 @@ function Dialogs() {
   const bots = useApp((s) => s.bots);
   return (
     <>
-      {typeof dialog === "object" && dialog?.kind === "computer" && <ComputerOverlay slug={dialog.slug} />}
-      {dialog === "new-bot" && <NewBotDialog />}
-      {dialog === "adopt-project" && <AdoptProjectDialog />}
-      {dialog === "settings" && <SettingsDialog />}
-      {dialog === "search" && <SearchDialog />}
-      {dialog === "mobile" && <MobileDialog />}
-      {dialog === "connect-apps" && <ConnectApps />}
-      {typeof dialog === "object" && dialog?.kind === "connect-apps" && <ConnectApps initialUrl={dialog.url} />}
-      {typeof dialog === "object" && dialog?.kind === "rename-bot" && <RenameBotDialog slug={dialog.slug} />}
-      {typeof dialog === "object" && dialog?.kind === "room" && <RoomDialog roomId={dialog.id} />}
-      {typeof dialog === "object" && dialog?.kind === "delete-bot" && (bots[dialog.slug]?.primary && Object.keys(bots).length > 1
-        ? <MainBotDialog intent={{ kind: "delete", slug: dialog.slug }} />
-        : <DeleteBotDialog slug={dialog.slug} />)}
-      {typeof dialog === "object" && dialog?.kind === "main-bot" && <MainBotDialog intent={dialog.intent} initialSlug={dialog.initialSlug} />}
+      <Suspense fallback={null}>
+        {typeof dialog === "object" && dialog?.kind === "computer" && <ComputerOverlay slug={dialog.slug} />}
+        {dialog === "new-bot" && <NewBotDialog />}
+        {dialog === "adopt-project" && <AdoptProjectDialog />}
+        {dialog === "settings" && <SettingsDialog />}
+        {dialog === "search" && <SearchDialog />}
+        {dialog === "mobile" && <MobileDialog />}
+        {dialog === "connect-apps" && <ConnectApps />}
+        {typeof dialog === "object" && dialog?.kind === "connect-apps" && <ConnectApps initialUrl={dialog.url} />}
+        {typeof dialog === "object" && dialog?.kind === "rename-bot" && <RenameBotDialog slug={dialog.slug} />}
+        {typeof dialog === "object" && dialog?.kind === "room" && <RoomDialog roomId={dialog.id} />}
+        {typeof dialog === "object" && dialog?.kind === "delete-bot" && (bots[dialog.slug]?.primary && Object.keys(bots).length > 1
+          ? <MainBotDialog intent={{ kind: "delete", slug: dialog.slug }} />
+          : <DeleteBotDialog slug={dialog.slug} />)}
+        {typeof dialog === "object" && dialog?.kind === "main-bot" && <MainBotDialog intent={dialog.intent} initialSlug={dialog.initialSlug} />}
+      </Suspense>
       <UsageStatsPrompt />
       {toastMsg && <div className="pop-in fixed bottom-6 left-1/2 z-[70] w-max max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-2xl bg-pill px-4 py-2 text-[13px] text-pill-fg shadow-[var(--shadow-pop)]" role="status">{toastMsg}{toastLink && <> <a href={toastLink.href} target="_blank" rel="noopener noreferrer" onClick={toastLink.open && ((e) => { e.preventDefault(); toastLink.open!(); useApp.setState({ toast: null, toastLink: null }); })} className="font-medium underline underline-offset-2">{toastLink.label}</a></>}</div>}
     </>

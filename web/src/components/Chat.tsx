@@ -1,7 +1,7 @@
-import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
 import { defaultUrlTransform, type ExtraProps } from "react-markdown";
-import { ArrowDown, ArrowUp, AudioLines, ChevronDown, ChevronLeft, Eraser, Globe, MessageCircle, Mic, Monitor, PanelRight, Square, X } from "lucide-react";
+import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Globe, Monitor, PanelRight } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent } from "./BotMention";
@@ -14,24 +14,20 @@ import { fileGlyphKind, fileTypeLabel, messageFileLinks, soloFileLinkParagraph, 
 import { FileCard as DocumentCard } from "./FileCard";
 import { MessageFileStack } from "./MessageFileStack";
 import { RichMarkdown } from "./RichMarkdown";
-import { BoardItemChip } from "./Projects";
+import { BoardItemChip } from "./BoardItemChip";
 import { parseItemLink } from "../lib/projects";
 import { ChatMessageActions } from "./ChatMessageActions";
-import { ChatAttachmentList, PendingAttachments } from "./ChatAttachments";
-import { ComposerActions, type ComposerAction } from "./ComposerActions";
+import { ChatAttachmentList } from "./ChatAttachments";
+import { ChatComposer } from "./ChatComposer";
+import { ChatBanners } from "./ChatBanners";
 import { MessageImages } from "./ImageViewer";
 import { ExecutorConnectCard } from "./ExecutorConnectCard";
-import { useVoiceSettings, VoiceDock, voiceChatSupported } from "./VoiceDock";
-import { requestMicrophone, readVoiceSettings, voiceLang } from "../lib/voiceChat";
-import { appendDictation, dictationEngine, speechLanguage, speechProblem, speechStatus, SPEECH_SAMPLE_RATE, startRecording, transcribe, type Recording } from "../lib/t3Speech";
-import { cloudTranscription, PROVIDER_LABELS, transcribeInCloud } from "../lib/cloudSpeech";
-import { startLiveDictation, type LiveDictation } from "../lib/cloudLive";
+import { VoiceDock, voiceChatSupported } from "./VoiceDock";
+import { requestMicrophone } from "../lib/voiceChat";
 import { isExecutorUrl } from "../lib/executor";
-import { IconButton, Spinner } from "./ui";
-import { ActivityAvatar, useReportLocalActivity } from "./ActivityAvatar";
-import { botMainThreadKey, botReferenceKey, canStartFresh, openDialog, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, refreshBots, selectThread, sendMessage, setDetailsOpen, startSideChat, toast, useApp, useProjectsOn, watchThread } from "../store";
-import { api } from "../lib/api";
-import { findOnlinePeerNode, switchToNodeUrl, type KnownNode } from "../lib/nodeFailover";
+import { IconButton } from "./ui";
+import { ActivityAvatar } from "./ActivityAvatar";
+import { botMainThreadKey, botReferenceKey, openDialog, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
 import { threadKey, threadTarget } from "../lib/t3";
 import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
@@ -41,22 +37,19 @@ import { buildEntries, isActiveRun, modelSwitches, workingPhrases, type Entry } 
 import { ownConversationRoutines, readRoutineReports, reportKey, type RoutineReport } from "../lib/routineReports";
 import { threadMode } from "../lib/routines";
 import { getTriggerDisplayModelName } from "../lib/modelTraits";
-import { canStartSideChat, parseSideCommand } from "../lib/sideChats";
 import { SideChatPill, SideChatSheet } from "./SideChat";
 import type { Bot } from "../lib/types";
-import { composerFocusBehavior, isClearCommand, listNewline, MOBILE_CHAT_QUERY, replaceText, splitBubbles } from "../lib/chatBehavior";
+import { splitBubbles } from "../lib/chatBehavior";
 import { chatDraft } from "../lib/chatDrafts";
-import { citation, parseReply, replyLabel, withReply } from "../lib/reply";
-import { activeWork, messageCommand, useRuntimeWork, useWorkCommand } from "../lib/runtimeApi";
-import { QueuedWork, WorkFeedback } from "./QueuedWork";
+import { replyLabel } from "../lib/reply";
+import { useRuntimeWork } from "../lib/runtimeApi";
+import { QueuedWork } from "./QueuedWork";
 import { PlanMessage, PlanItemMessage } from "./PlanMessage";
 import { GoalCard } from "./GoalCard";
 import { TaskChanges } from "./TaskChanges";
 import { ChildApprovals, ForceStop } from "./RunControls";
 import { BotThreadsCard } from "./BotThreads";
-import { MentionMenu } from "./MentionMenu";
 import { UserMessageText } from "./UserMessageText";
-import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
 import { useChatScroll } from "../lib/chatScroll";
 import "../mobile-chat.css";
 
@@ -83,44 +76,10 @@ const ArtifactPlan = memo(function ArtifactPlan({ threadId, plan }: { threadId: 
   return inTranscript || beforeLoaded ? null : <PlanMessage plan={plan} />;
 });
 
-function StopAllButton({ threadId }: { threadId: string }) {
-  const state = useRuntimeWork(threadId);
-  const shell = useApp(s => s.threads[threadId]);
-  const action = useWorkCommand(`${threadId}:${shell?.activeRunId}:${shell?.pendingRuntimeRequest?.id}:${state.runs.filter(run => ["preparing", "running", "starting", "waiting"].includes(run.status)).map(run => `${run.id}:${run.status}`).join(",")}:${state.background}`);
-  return <div className="composer-stop relative"><IconButton disabled={action.disabled} onClick={() => void action.send({ type: "thread.stop", threadId, stopDelegatedTasks: true })} className="size-9 bg-pill text-pill-fg hover:bg-pill hover:text-pill-fg hover:opacity-90" title="Stop" aria-label="Stop"><Square size={13} fill="currentColor" /></IconButton>{action.state === "error" && <div className="absolute right-0 bottom-full z-20 w-52 rounded-xl bg-elevated p-2 shadow-lg"><WorkFeedback action={action} /></div>}</div>;
-}
-
 export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded = false }: { bot: Bot; threadId?: string | null; onBack?: () => void; embedded?: boolean }) {
   useEffect(() => (threadId ? watchThread(threadId) : undefined), [threadId]);
   const data = useApp((s) => (threadId ? s.threadData[threadId] : undefined));
   const offline = useApp((s) => s.offline);
-  const machines = useApp((s) => s.machines);
-  const [failoverBusy, setFailoverBusy] = useState(false);
-  const [peerNode, setPeerNode] = useState<KnownNode | null>(null);
-  useEffect(() => {
-    if (!offline) { setPeerNode(null); return; }
-    let live = true;
-    void findOnlinePeerNode().then((found) => { if (live) setPeerNode(found); });
-    return () => { live = false; };
-  }, [offline]);
-  const activeEnvId = bot.activeEnvironmentId ?? bot.environmentId ?? "local";
-  const activeMachine = machines?.find((m) => m.environmentId === activeEnvId || (activeEnvId === "local" && m.local));
-  const failoverCandidate = !bot.adopted && activeMachine && activeMachine.status !== "online"
-    ? machines?.find((m) => m.status === "online" && (m.route === "local" || m.route === "direct") && m.environmentId !== activeMachine.environmentId)
-    : undefined;
-  const runFailover = async () => {
-    if (!failoverCandidate || failoverBusy) return;
-    setFailoverBusy(true);
-    try {
-      const res = await api.failoverBot(bot.slug, { targetEnvironmentId: failoverCandidate.environmentId });
-      toast(`${bot.name} is now active on ${res.target.label}`);
-      await refreshBots();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Couldn't continue on another machine");
-    } finally {
-      setFailoverBusy(false);
-    }
-  };
   const shell = useApp((s) => (threadId ? s.threads[threadId] : undefined));
   const threads = useApp((s) => s.threads);
   const identity = threadId ? threadIdentity(bot, threadId, threads) : bot;
@@ -288,32 +247,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       >
         <WorkspaceFileContext value={workspace}>
         <div className={clsx("chat-messages mx-auto flex w-full max-w-[960px] flex-col px-4 pb-4", embedded ? "pt-3" : "pt-16")}>
-          {offline && peerNode && (
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px]">
-              <span className="text-muted">This Threebot host isn't answering, but <strong className="text-fg">{peerNode.label}</strong> is online.</span>
-              <a href={switchToNodeUrl(peerNode.url)} className="rounded-full bg-pill px-3 py-1 text-[12.5px] font-medium text-pill-fg">Switch to {peerNode.label}</a>
-            </div>
-          )}
-          {!offline && !isChild && failoverCandidate && activeMachine && (
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px]">
-              <span className="text-muted"><strong className="text-fg">{activeMachine.label}</strong> is {activeMachine.status === "asleep" ? "asleep" : "offline"}. Continue talking to {bot.name} on <strong className="text-fg">{failoverCandidate.label}</strong>?</span>
-              <button type="button" disabled={failoverBusy} onClick={() => void runFailover()} className="rounded-full bg-pill px-3 py-1 text-[12.5px] font-medium text-pill-fg disabled:opacity-50">
-                {failoverBusy ? "Starting…" : `Continue on ${failoverCandidate.label}`}
-              </button>
-            </div>
-          )}
-          {!data?.loaded && threadId && (data?.copyChecked && offline ? (
-            // Nothing kept for this conversation, and no network to ask: say it instead of spinning.
-            // Online, an empty spinner is honest: the snapshot is on its way.
-            <div className="mx-auto flex w-full max-w-[320px] flex-col items-center py-16 text-center" role="status">
-              <h2 className="text-[16px] font-medium">Not on this device yet</h2>
-              <p className="mt-1 text-[13.5px] text-muted">It will load when the gateway is reachable.</p>
-            </div>
-          ) : (
-            <div className="flex justify-center py-10 text-muted">
-              <Spinner size={18} />
-            </div>
-          ))}
+          <ChatBanners bot={bot} threadId={threadId} data={data} isChild={isChild} offline={offline} />
           {greeting && !embedded && (
             <BotBubble text={`Hey${settings?.userName ? ` ${settings.userName}` : ""}, good to meet you. What do you want me around for? Anything concrete, or more of a general sidekick?`} />
           )}
@@ -353,7 +287,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
 
       {threadId && !embedded && <SideChatPill parentThreadId={threadId} />}
       {voiceChat && threadId && <VoiceDock bot={identity === bot ? bot : { ...bot, ...identity }} threadId={threadId} observation={voiceObservation} onEnd={() => setVoiceChat(false)} />}
-      {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">Archived Bot · This conversation is read-only.</div> : <Composer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat} onVoiceChat={async () => {
+      {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">Archived Bot · This conversation is read-only.</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat} onVoiceChat={async () => {
         if (!threadId || !voiceChatSupported()) return;
         const problem = await requestMicrophone();
         if (problem) toast(problem); else setVoiceChat(true);
@@ -596,467 +530,6 @@ function AttachmentList({ attachments, align, onAsk }: { attachments: unknown[];
 /** What the agent is doing right now, shown under its name. Quiet states show nothing. */
 function statusLine(status: string) {
   return status === "working" ? "Working…" : status === "waiting" ? "Waiting for you" : status === "failed" ? "Something went wrong" : "";
-}
-
-// ---------- composer ----------
-function useMobileChat() {
-  const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_CHAT_QUERY).matches);
-  useEffect(() => {
-    const media = window.matchMedia(MOBILE_CHAT_QUERY);
-    const update = () => setMobile(media.matches);
-    update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
-  return mobile;
-}
-
-function Composer({ bot, threadId, citeTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[] }) {
-  const draft = chatDraft(bot, threadId);
-  const { text, attachments: atts, sending, failed, replyTo, fresh } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
-  const { setText, addFiles, setReply, setFresh } = draft;
-  const specialSend = useWorkCommand(`${threadId}:${text}:${atts.map(item => item.attachment.id).join(",")}`);
-  const submitGoal = async () => {
-    if (!threadId || sending || atts.some(item => item.state === "uploading")) return;
-    const saved = draft.getSnapshot();
-    const goal = /^\/goal(?:\s|$)/.test(saved.text.trim()) && !saved.attachments.length;
-    const command = messageCommand(threadId, goal ? saved.text.trim() : withReply(saved.text.trim(), saved.replyTo), working, { attachments: saved.attachments.flatMap(item => item.state === "ready" ? [{ type: item.attachment.type, id: item.attachment.id, name: item.attachment.name, mimeType: item.attachment.mimeType, sizeBytes: item.attachment.sizeBytes }] : []) });
-    await specialSend.send(command, () => {
-      if (draft.getSnapshot().text === saved.text) setText("");
-      if (draft.getSnapshot().replyTo === saved.replyTo) setReply(null);
-      for (const item of saved.attachments) draft.removeAttachment(item.attachment.id);
-    });
-  };
-  const sideChatsOn = useApp((s) => !embedded && s.runtimeFeatures.sideChats && canStartSideChat(threadId ? s.threads[threadId] : null));
-  const submitSide = async (prompt: string) => {
-    if (!threadId) return;
-    if (atts.length) return toast("Side chats can't take attachments yet");
-    const saved = text;
-    setText("");
-    if (!await startSideChat(bot, threadId, prompt) && !draft.getSnapshot().text) setText(saved);
-  };
-  const side = embedded ? null : parseSideCommand(text);
-  const freshOn = useApp((s) => !embedded && canStartFresh(threadId, s));
-  const startFresh = () => { setFresh(true); ta.current?.focus({ preventScroll: true }); };
-  // The screen's own lines in the composer's menu; the files belong to the shared component.
-  const composerActions: ComposerAction[] = [
-    ...(sideChatsOn ? [{ key: "side-chat", label: "Side chat", icon: MessageCircle, onSelect: () => void startSideChat(bot, threadId!) }] : []),
-    ...(freshOn && !fresh ? [{ key: "start-fresh", label: "Start fresh", icon: Eraser, onSelect: startFresh }] : []),
-  ];
-  const clearCommand = () => {
-    if (!freshOn) return toast(embedded ? "Side chats can't start fresh" : "Starting fresh needs a newer T3 Code");
-    setText("");
-    startFresh();
-  };
-  const submit = () => {
-    // Enter reaches this too, so the offline guard belongs here and not only on the Send button.
-    if (offline) return;
-    return !atts.length && isClearCommand(text) ? clearCommand() : side ? void submitSide(side.prompt) : /^\/goal(?:\s|$)/.test(text.trim()) && !atts.length ? void submitGoal() : draft.submit();
-  };
-  const [listening, setListening] = useState(false);
-  useReportLocalActivity(threadId, listening ? "listening" : atts.some((item) => item.state === "uploading") ? "uploading" : sending ? "sending" : null);
-  const settings = useVoiceSettings();
-  const activeRec = useRef<any>(null);
-  const ta = useRef<HTMLTextAreaElement>(null);
-  const shellRef = useRef<HTMLDivElement>(null);
-  const mobile = useMobileChat();
-  const focus = useMemo(() => composerFocusBehavior(mobile), [mobile]);
-  // Mentions: `@` opens the list of visible Bots and picking one inserts plain text.
-  const allBots = useApp((s) => s.bots);
-  const mentionCandidates: MentionBot[] = useMemo(() => {
-    if (availableBots) return availableBots;
-    return Object.values(allBots).filter((candidate) => candidate.slug !== bot.slug);
-  }, [availableBots, allBots, bot.slug]);
-  const archived = useApp((s) => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId || (threadId ? !!s.threads[threadId]?.archivedAt : false));
-  const isComposing = useRef(false);
-  const composingData = useRef("");
-  const mentionListId = useId();
-  const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
-  /** The exact text the menu was dismissed for with Escape; cleared on the next edit. */
-  const mentionDismissed = useRef<string | null>(null);
-  const suggestions = useMemo(() => (mention ? mentionSuggestions(mention.query, mentionCandidates) : []), [mention, mentionCandidates]);
-
-  const recomputeMention = useCallback((value: string, cursor: number | null) => {
-    if (archived || cursor === null || value === mentionDismissed.current) {
-      setMention(null);
-      return;
-    }
-    const active = activeMentionQuery(value, cursor, mentionCandidates);
-    if (!active) {
-      setMention(null);
-      return;
-    }
-    setMention((previous) => {
-      const list = mentionSuggestions(active.query, mentionCandidates);
-      const index = previous ? Math.min(previous.index, Math.max(0, list.length - 1)) : 0;
-      return { start: active.start, query: active.query, index };
-    });
-  }, [archived, mentionCandidates]);
-
-  const mentionCursor = (el: HTMLTextAreaElement, composing: boolean) =>
-    mentionCaret(el.value, el.selectionStart, el.selectionEnd, composing ? composingData.current : null);
-
-  const pickMention = useCallback((picked: MentionBot) => {
-    const el = ta.current;
-    if (!el) return;
-    el.focus({ preventScroll: true });
-    const cursor = mentionCursor(el, isComposing.current) ?? el.selectionStart;
-    const edit = mentionEdit(el.value, cursor, picked);
-    if (isComposing.current) {
-      // Mobile soft keyboards keep an active IME composition for the word after `@`:
-      // execCommand("insertText") can collide with the underlined composition and duplicate it.
-      isComposing.current = false;
-      composingData.current = "";
-      el.setRangeText(edit.insert, edit.from, edit.to, "end");
-      setText(el.value);
-    } else {
-      replaceText(el, edit, setText);
-    }
-    setMention(null);
-  }, [setText]);
-  useEffect(() => {
-    focus.onEntry(ta.current);
-  }, [draft, focus]);
-  const replying = !!replyTo;
-  useEffect(() => {
-    if (!citeTo) return;
-    citeTo.current = (quote) => {
-      const el = ta.current, insert = el && citation(el.value, quote);
-      if (!el || !insert) return;
-      // Like Reply, Cite is the explicit request for the keyboard; the quote lands at the end with the caret after it.
-      focus.onPointerDown(el);
-      el.focus({ preventScroll: true });
-      replaceText(el, { from: el.value.length, to: el.value.length, insert }, setText);
-    };
-    return () => { citeTo.current = null; };
-  }, [citeTo, focus, setText]);
-  useEffect(() => {
-    if (!replying || !ta.current) return;
-    // Choosing Reply is the explicit request for the keyboard.
-    focus.onPointerDown(ta.current);
-    ta.current.focus({ preventScroll: true });
-  }, [replying, focus]);
-  useEffect(() => {
-    const el = ta.current;
-    if (el) {
-      el.style.height = "0px";
-      el.style.height = Math.min(el.scrollHeight, 120) + "px";
-    }
-  }, [text, draft]);
-
-  const t3Voice = useApp((s) => s.runtimeFeatures.voiceTranscription);
-  const [transcribing, setTranscribing] = useState(false);
-  const starting = useRef(false);
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; activeRec.current?.abort?.(); activeRec.current = null; }; }, []);
-
-  const dictate = async () => {
-    if (transcribing || starting.current) return;
-    if (listening && activeRec.current) {
-      activeRec.current.stop?.();
-      activeRec.current = null;
-      setListening(false);
-      return;
-    }
-    // Checking T3 and the microphone takes a moment; a second tap then must not start another recording.
-    starting.current = true;
-    try { await startDictation(); } finally { starting.current = false; }
-  };
-
-  const startDictation = async () => {
-    const SR = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
-    const currentLang = voiceLang(readVoiceSettings());
-    // A hosted model (OpenAI or Gemini), when chosen in Settings, wins over the browser and T3.
-    const cloud = globalThis.MediaRecorder ? await cloudTranscription().catch(() => null) : null;
-    if (cloud?.provider === "openai") return dictateLive(currentLang);
-    if (cloud?.provider) return dictateRecorded(currentLang, (pcm) => transcribeInCloud(pcm, currentLang), `${PROVIDER_LABELS[cloud.provider]} couldn't transcribe that.`);
-    const engine = dictationEngine({ browser: !!SR, t3: t3Voice && !!globalThis.MediaRecorder, preferT3: readVoiceSettings().t3 });
-    if (!engine) return toast("Voice input isn't available in this browser");
-    if (engine === "t3") {
-      const language = speechLanguage(currentLang);
-      const problem = await speechStatus().then((status) => speechProblem(status, language), () => "Couldn't reach T3 Code's transcription.");
-      if (!problem) return dictateRecorded(currentLang, (pcm) => transcribe(pcm, language), "T3 Code couldn't transcribe that.");
-      if (!SR) return toast(problem);
-      toast(`${problem} Using the browser's voice input.`);
-    }
-    const problem = await requestMicrophone();
-    if (problem) return toast(problem);
-    if (!mounted.current) return;
-
-    const rec = new SR();
-    activeRec.current = rec;
-    rec.continuous = false;
-    rec.interimResults = true;
-    rec.lang = currentLang;
-    let accumulated = "";
-    const baseText = draft.getSnapshot().text;
-    let written = baseText;
-    rec.onresult = (ev: any) => {
-      // Typing or sending while listening wins: stop rather than overwrite the draft or refill it.
-      if (draft.getSnapshot().text !== written) {
-        if (activeRec.current === rec) activeRec.current = null;
-        rec.abort?.();
-        setListening(false);
-        return;
-      }
-      const results = Array.from(ev.results ?? []);
-      accumulated = results.map((result: any) => result[0]?.transcript || "").join(" ").trim();
-      if (accumulated) {
-        written = appendDictation(baseText, accumulated, currentLang);
-        setText(written);
-      }
-    };
-    rec.onerror = (ev: any) => {
-      if (ev.error !== "no-speech" && ev.error !== "aborted") {
-        toast(`Voice input error: ${ev.error}`);
-      } else if (ev.error === "no-speech" && !accumulated) {
-        toast(`Didn't hear anything (${currentLang})`);
-      }
-    };
-    rec.onend = () => {
-      if (activeRec.current === rec) activeRec.current = null;
-      setListening(false);
-    };
-    setListening(true);
-    try {
-      rec.start();
-    } catch (e: any) {
-      setListening(false);
-      activeRec.current = null;
-      toast(`Could not start voice input: ${e?.message || e}`);
-    }
-  };
-
-  /** Streams to OpenAI through the gateway; the text lands in the draft while you speak. */
-  const dictateLive = async (currentLang: string) => {
-    const problem = await requestMicrophone();
-    if (problem) return toast(problem);
-    if (!mounted.current) return;
-    const target = draft;
-    const baseText = target.getSnapshot().text;
-    let written = baseText;
-    let session: LiveDictation | null = null;
-    const handle = {
-      // The second tap stops the microphone; the last phrase still arrives, so wait for it.
-      stop: () => { setTranscribing(true); session?.stop(); },
-      abort: () => session?.cancel(),
-    };
-    try {
-      session = await startLiveDictation({
-        lang: currentLang,
-        onText: (spoken) => {
-          // Typing or sending while dictating wins: stop rather than overwrite the draft.
-          if (target.getSnapshot().text !== written) { session?.stop(); return; }
-          written = appendDictation(baseText, spoken, currentLang);
-          target.setText(written);
-        },
-        onError: (message) => toast(message),
-        onLimit: () => toast("Dictation stopped after 5 minutes."),
-        onEnd: () => {
-          if (activeRec.current === handle) activeRec.current = null;
-          if (mounted.current) { setListening(false); setTranscribing(false); }
-        },
-      });
-    } catch (e: any) { return toast(`Could not start voice input: ${e?.message || e}`); }
-    if (!mounted.current) return session.cancel();
-    activeRec.current = handle;
-    setListening(true);
-  };
-
-  /** Records until the second tap, then T3 Code or a hosted model transcribes it and the text joins the draft. */
-  const dictateRecorded = async (currentLang: string, transcribeRecording: (pcm: Float32Array) => Promise<string>, failure: string) => {
-    const problem = await requestMicrophone();
-    if (problem) return toast(problem);
-    const target = draft;
-    let finished = false;
-    const finish = async () => {
-      if (finished) return;
-      finished = true;
-      if (activeRec.current === handle) activeRec.current = null;
-      setListening(false);
-      setTranscribing(true);
-      try {
-        const pcm = await recording!.stop();
-        if (pcm.length < SPEECH_SAMPLE_RATE / 4) return toast(`Didn't hear anything (${currentLang})`);
-        const spoken = await transcribeRecording(pcm);
-        if (!spoken) return toast(`Didn't hear anything (${currentLang})`);
-        target.setText(appendDictation(target.getSnapshot().text, spoken, currentLang));
-      } catch (e: any) {
-        toast(e?.message || failure);
-      } finally { setTranscribing(false); }
-    };
-    const handle = { stop: () => void finish(), abort: () => { finished = true; recording?.cancel(); } };
-    let recording: Recording | null = null;
-    try { recording = await startRecording(() => void finish()); }
-    catch (e: any) { return toast(`Could not start voice input: ${e?.message || e}`); }
-    if (!mounted.current) return recording.cancel();
-    activeRec.current = handle;
-    setListening(true);
-  };
-
-  return (
-    <div className="chat-composer shrink-0 px-5 pb-5">
-      <div
-        className="composer-content mx-auto w-full max-w-[820px]"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
-          if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
-        }}
-      >
-        <div ref={shellRef} className="composer-shell relative rounded-[22px] border border-line bg-elevated focus-within:border-line-strong">
-          {mention && !archived && suggestions.length > 0 && (
-            <MentionMenu
-              id={mentionListId}
-              bots={suggestions}
-              query={mention.query}
-              activeIndex={mention.index}
-              onPick={pickMention}
-              onHover={(index) => setMention((current) => current ? { ...current, index } : null)}
-            />
-          )}
-          <div className="px-3"><WorkFeedback action={specialSend} /></div>
-          {sending && <p role="status" className="px-3 text-[12px] text-muted">Sending…</p>}
-          {failed.map((message) => (
-            <div key={message.id} role="group" aria-label="Unsent message" className="min-w-0 border-b border-line px-3 py-2 text-[12.5px]">
-              <p className="text-danger">Delivery not confirmed</p>
-              <p className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words">{parseReply(message.text).text}</p>
-              {message.attachments.map((attachment) => <p key={attachment.id} className="truncate">{attachment.name}</p>)}
-              <div className="flex flex-wrap gap-3 pt-1">
-                <button disabled={sending} onClick={() => draft.retry(message.id)} aria-label="Retry failed message" className="hover:underline disabled:opacity-50">Retry</button>
-                <button disabled={sending || !!text || atts.length > 0} onClick={() => draft.restore(message.id)} aria-label="Edit failed message" className="hover:underline disabled:opacity-50">Edit{(text || atts.length > 0) ? " (clear draft first)" : ""}</button>
-                <button onClick={() => draft.discard(message.id)} aria-label="Discard failed message" className="text-muted hover:underline">Discard</button>
-              </div>
-            </div>
-          ))}
-          <PendingAttachments items={atts} onRemove={draft.removeAttachment} />
-          {fresh && freshOn && <div className="composer-reply composer-fresh" role="status"><span>Your next message starts a fresh session. {bot.name} won't see earlier messages, only its memory and files.</span><button type="button" aria-label="Keep the current session" title="Keep the current session" onClick={() => setFresh(false)}><X size={16} aria-hidden="true" /></button></div>}
-          {replyTo && <div className="composer-reply"><span title={replyTo}>{replyLabel(replyTo)}</span><button type="button" aria-label="Cancel reply" onClick={() => setReply(null)}><X size={16} aria-hidden="true" /></button></div>}
-          {offline && (
-            <p className="composer-offline px-3 pt-1.5 text-[11.5px] text-muted">You're offline. Your draft is kept here until the connection is back.</p>
-          )}
-          <div className="composer-controls flex items-end gap-1.5 p-1.5" data-expanded={replying}>
-            <ComposerActions mobile={mobile} onFiles={addFiles} actions={composerActions} resetKey={`${bot.slug}:${threadId ?? ""}`} />
-            <textarea
-              ref={ta}
-              readOnly={mobile}
-              enterKeyHint={mobile ? "enter" : undefined}
-              aria-autocomplete="list"
-              aria-controls={mention && suggestions.length > 0 ? mentionListId : undefined}
-              aria-expanded={mention && suggestions.length > 0 ? true : undefined}
-              aria-activedescendant={mention && suggestions.length > 0 ? `${mentionListId}-opt-${mention.index}` : undefined}
-              onPointerDown={(e) => focus.onPointerDown(e.currentTarget)}
-              onPointerCancel={(e) => focus.onPointerCancel(e.currentTarget)}
-              onClick={(e) => focus.onClick(e.currentTarget)}
-              onFocus={(e) => focus.onFocus(e.currentTarget)}
-              onBlur={(e) => {
-                focus.onBlur(e.currentTarget);
-                setMention(null);
-              }}
-              value={text}
-              rows={1}
-              onCompositionStart={() => {
-                isComposing.current = true;
-                composingData.current = "";
-              }}
-              onCompositionUpdate={(e) => {
-                composingData.current = e.data ?? "";
-                const target = e.currentTarget;
-                recomputeMention(target.value, mentionCursor(target, true));
-              }}
-              onCompositionEnd={(e) => {
-                isComposing.current = false;
-                composingData.current = "";
-                recomputeMention(e.currentTarget.value, mentionCursor(e.currentTarget, false));
-              }}
-              onSelect={(e) => recomputeMention(e.currentTarget.value, mentionCursor(e.currentTarget, isComposing.current))}
-              onChange={(e) => {
-                const target = e.currentTarget;
-                // Typing ends the Escape dismissal.
-                mentionDismissed.current = null;
-                setText(target.value);
-                recomputeMention(target.value, mentionCursor(target, isComposing.current));
-              }}
-              onPaste={(e) => {
-                const files = Array.from(e.clipboardData.files);
-                if (files.length) {
-                  e.preventDefault();
-                  addFiles(files);
-                }
-              }}
-              onKeyDown={(e) => {
-                // Keys typed into an IME composition belong to the IME, not to sending or the menu.
-                if (isComposing.current || e.nativeEvent.isComposing) return;
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                  e.preventDefault();
-                  submit();
-                  return;
-                }
-                if (mention && suggestions.length > 0) {
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    setMention((current) => current ? { ...current, index: (current.index + 1) % suggestions.length } : null);
-                    return;
-                  }
-                  if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    setMention((current) => current ? { ...current, index: (current.index - 1 + suggestions.length) % suggestions.length } : null);
-                    return;
-                  }
-                  if (e.key === "Enter" || e.key === "Tab") {
-                    e.preventDefault();
-                    const picked = suggestions[mention.index];
-                    if (picked) pickMention(picked);
-                    return;
-                  }
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    mentionDismissed.current = e.currentTarget.value;
-                    setMention(null);
-                    return;
-                  }
-                }
-                // A new line in a list item continues the list: Shift+Enter on desktop, Enter on mobile.
-                if (e.key === "Enter" && (mobile || e.shiftKey)) {
-                  const el = e.currentTarget;
-                  const edit = listNewline(el.value, el.selectionStart, el.selectionEnd);
-                  if (edit) {
-                    e.preventDefault();
-                    replaceText(el, edit, setText);
-                    return;
-                  }
-                }
-                if (!mobile && e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  submit();
-                }
-              }}
-              placeholder={embedded ? "Ask on the side" : `Ask ${bot.name}`}
-              className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none placeholder:text-faint"
-            />
-            {!inVoiceChat && <IconButton onClick={dictate} aria-pressed={listening} aria-busy={transcribing} disabled={transcribing} className={clsx("composer-dictate size-9", listening ? "bg-danger text-white hover:bg-danger hover:text-white animate-pulse" : "bg-hover text-muted")} title={transcribing ? "Transcribing…" : "Start voice input"} aria-label={transcribing ? "Transcribing" : `Start voice input (${voiceLang(settings)})`}>
-              {transcribing ? <Spinner /> : <Mic size={16} />}
-            </IconButton>}
-            {threadId && <ComposerRunAction threadId={threadId} working={working} hasDraft={!!text.trim() || atts.length > 0} inVoiceChat={inVoiceChat || embedded} onVoiceChat={onVoiceChat} />}
-            {(text.trim() || atts.length > 0) && <IconButton onClick={submit} disabled={offline || sending || specialSend.disabled || atts.some((item) => item.state === "uploading")} className="size-9 bg-pill text-pill-fg hover:bg-pill hover:text-pill-fg hover:opacity-90" title={offline ? "You're offline. Reconnect to send." : "Send"}>
-              <ArrowUp size={17} />
-            </IconButton>}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** A receipt clears the draft, but only work state decides whether Stop disappears. */
-function ComposerRunAction({ threadId, working, hasDraft, inVoiceChat, onVoiceChat }: { threadId: string; working: boolean; hasDraft: boolean; inVoiceChat: boolean; onVoiceChat: () => void }) {
-  const state = useRuntimeWork(threadId);
-  const shell = useApp(s => s.threads[threadId]);
-  const status = shell?.activityRunStatus ?? shell?.status;
-  const running = working || !!shell?.activeRunId || !!activeWork(state) || state.background || !!shell?.pendingRuntimeRequest || ["preparing", "starting", "running", "waiting"].includes(status ?? "");
-  if (running) return <StopAllButton threadId={threadId} />;
-  if (hasDraft || inVoiceChat) return null;
-  return <IconButton onClick={onVoiceChat} className="size-9 bg-pill text-pill-fg hover:bg-pill hover:text-pill-fg hover:opacity-90" title="Start voice chat"><AudioLines size={17} /></IconButton>;
 }
 
 // ---------- file viewer ----------

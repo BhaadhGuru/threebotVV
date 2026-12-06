@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
-  Archive, ArchiveRestore, ArrowLeft, Bot as BotIcon, Box, Check, ChevronRight, Circle, CircleDot, Copy, ExternalLink, FileText, FolderGit2, FolderKanban,
+  Archive, ArchiveRestore, ArrowLeft, Bot as BotIcon, Box, Check, ChevronRight, Circle, Copy, ExternalLink, FolderGit2, FolderKanban,
   Link2, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Search, Server, Sparkles, Trash2, X,
 } from "lucide-react";
 import { Avatar } from "./Avatar";
@@ -12,19 +12,19 @@ import { openProjects, select, selectThread, toast, useApp } from "../store";
 import { chatDraft } from "../lib/chatDrafts";
 import { parseThreadLink } from "../lib/botMessages";
 import {
-  KIND_LABEL, PRIORITIES, SETUP_REQUEST, STATUSES, STATUS_LABEL, activityText, actorName, areasOf, askAboutText, childrenOf, deleteItems, dueLabel, ensureBoard, followBoard,
+  KIND_LABEL, PRIORITIES, SETUP_REQUEST, STATUSES, STATUS_LABEL, activityText, actorName, areasOf, askAboutText, childrenOf, deleteItems, dueLabel, followBoard,
   inArea, isOpenTask, itemUrl, matchesSearch, saveItems, sortItems, sortTasks, timeAgo, useBoard,
   type BoardItem, type BoardLink, type ItemInput, type Kind,
 } from "../lib/projects";
 import type { Bot, RunStatus, ThreadShell } from "../lib/types";
 import { isWorkflowStep } from "../lib/workflowSteps";
+import { KIND_ICON } from "./BoardItemChip";
 import "./projects.css";
 
 // The Projects page: everything the user is working on, kept by them and their Bots together.
 // The overview shows to-dos, projects, machines with what runs on each, what's running in T3
 // right now and who changed what. Any item opens in a panel where every property is editable.
 
-const KIND_ICON: Record<Kind, typeof Box> = { project: FolderKanban, task: CircleDot, machine: Server, service: Box, repo: FolderGit2, note: FileText, link: Link2 };
 const ACTIVE_RUN: RunStatus[] = ["preparing", "queued", "starting", "running", "waiting"];
 
 const report = (promise: Promise<unknown>) => promise.catch((error: unknown) => toast(error instanceof Error ? error.message : "Couldn't save that"));
@@ -835,21 +835,5 @@ function LinkRow({ link, itemsById, onRemove }: { link: BoardLink; itemsById: Re
         : <span className="flex min-w-0 flex-1 items-center gap-2.5">{content}</span>}
       <button className="projects-remove grid size-6 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg" aria-label={`Remove link ${label}`} onClick={onRemove}><X size={12} /></button>
     </li>
-  );
-}
-
-// ---------- item links in chat ----------
-
-/** A Projects item link in a chat message: the item's title, opening it in the app. */
-export function BoardItemChip({ id, children }: { id: string; children?: ReactNode }) {
-  useEffect(() => ensureBoard(), []);
-  const item = useBoard((s) => s.items[id]);
-  const Icon = item ? KIND_ICON[item.kind] : FolderKanban;
-  return (
-    <button className="projects-chat-chip" onClick={() => openProjects(id)} title="Open in Projects">
-      <Icon size={13} aria-hidden="true" />
-      <span>{item?.title ?? children}</span>
-      {item?.kind === "task" && item.status === "done" && <Check size={12} aria-label="done" />}
-    </button>
   );
 }

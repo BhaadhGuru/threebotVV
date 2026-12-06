@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { after, afterEach, beforeEach, test } from "node:test";
 import { MessageChannel } from "node:worker_threads";
 import { Window } from "happy-dom";
-import { buildOnce, domWindow, entryChunk, isModule } from "./support.mts";
+import { buildOnce, domWindow, entryChunk } from "./support.mts";
 import { fileURLToPath } from "node:url";
 
 const channels: any[] = [];
@@ -41,12 +41,10 @@ const bundle = await buildOnce({
         ? `
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
-      export { Composer } from ${JSON.stringify(`${src}components/Chat.tsx`)};
+      export { ChatComposer as Composer } from ${JSON.stringify(`${src}components/ChatComposer.tsx`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};`
         : undefined,
-    transform: (code, id) =>
-      isModule(id, `${src}components/Chat.tsx`) ? { code: `${code}\nexport { Composer };`, map: null } : undefined,
   }],
   ssr: { noExternal: true },
   build: { ssr: "virtual:composer-mentions", write: false },
