@@ -51,7 +51,8 @@ async function gateway(t: TestContext, executorEnv: Record<string, string> = {},
     await writeFile(path.join(dir, '.codex/config.toml'), '[mcp_servers.executor]\nurl="https://old-backup.invalid/mcp"\n');
   }
   const fakeT3 = await startFakeT3(root);
-  const socket = net.createServer(); socket.listen(0, '127.0.0.1'); await once(socket, 'listening'); const port = (socket.address() as AddressInfo).port; await new Promise((resolve) => socket.close(resolve));
+  const freePort = async () => { const socket = net.createServer(); socket.listen(0, '127.0.0.1'); await once(socket, 'listening'); const free = (socket.address() as AddressInfo).port; await new Promise((resolve) => socket.close(resolve)); return free; };
+  let port = 0;
   let child: ChildProcessByStdio<null, Readable, Readable> | undefined, stdout = '', stderr = '';
   t.after(async () => {
     if (child?.exitCode === null) { const exit = once(child, 'exit'); child.kill(); await exit; }
@@ -66,19 +67,27 @@ async function gateway(t: TestContext, executorEnv: Record<string, string> = {},
     }
     return original(input, init);
   };`);
-  child = spawn(process.execPath, ['--import', pathToFileURL(networkGuard).href, fileURLToPath(new URL('./gateway.mts', import.meta.url))], {
-    env: { PATH: path.dirname(process.execPath), HOME: path.join(root, 'home'), CODEX_HOME: path.join(root, 'codex'), HOST: '127.0.0.1', PORT: String(port), BOTS_ROOT: botsRoot,
-      T3_URL: `http://127.0.0.1:${fakeT3.port}`, T3_TOKEN: 'fixture-t3-token', BOT_MCP_TOKEN: 'fixture-bot-token', BOT_PASSWORD: PASSWORD,
-      VAULT_FILE: path.join(root, 'vault.enc'), VAULT_KEY_FILE: path.join(root, 'vault-key'), T3_SECRETS_DIR: path.join(root, 'secrets'), ...executorEnv },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  child.stderr.on('data', (chunk) => { stderr += chunk; });
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Disposable gateway failed to start')), 5000);
-    child.once('error', (error) => { clearTimeout(timer); reject(error); });
-    child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`Disposable gateway exited ${code}`)); });
-    child.stdout.on('data', (chunk) => { stdout += chunk; if (stdout.includes('bot gateway on')) { clearTimeout(timer); resolve(); } });
-  });
+  // The free port is released before the gateway binds it, so a test running alongside can take it first; try another then.
+  for (let attempt = 1; ; attempt++) {
+    port = await freePort(); stdout = ''; stderr = '';
+    const started = spawn(process.execPath, ['--import', pathToFileURL(networkGuard).href, fileURLToPath(new URL('./gateway.mts', import.meta.url))], {
+      env: { PATH: path.dirname(process.execPath), HOME: path.join(root, 'home'), CODEX_HOME: path.join(root, 'codex'), HOST: '127.0.0.1', PORT: String(port), BOTS_ROOT: botsRoot,
+        T3_URL: `http://127.0.0.1:${fakeT3.port}`, T3_TOKEN: 'fixture-t3-token', BOT_MCP_TOKEN: 'fixture-bot-token', BOT_PASSWORD: PASSWORD,
+        VAULT_FILE: path.join(root, 'vault.enc'), VAULT_KEY_FILE: path.join(root, 'vault-key'), T3_SECRETS_DIR: path.join(root, 'secrets'), ...executorEnv },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child = started;
+    started.stderr.on('data', (chunk) => { stderr += chunk; });
+    const exited = await new Promise<number | null | undefined>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Disposable gateway failed to start\n${stderr}`)), 5000);
+      started.once('error', (error) => { clearTimeout(timer); reject(error); });
+      started.once('exit', (code) => { clearTimeout(timer); resolve(code); });
+      started.stdout.on('data', (chunk) => { stdout += chunk; if (stdout.includes('bot gateway on')) { clearTimeout(timer); resolve(undefined); } });
+    });
+    if (exited === undefined) break;
+    if (attempt < 5 && /EADDRINUSE/.test(stderr)) continue;
+    throw new Error(`Disposable gateway exited ${exited}\n${stderr}`);
+  }
   const base = `http://127.0.0.1:${port}`;
   let cookie: string | undefined;
   const request = async (route: string, method = 'GET', body?: unknown, authenticated = true) => {

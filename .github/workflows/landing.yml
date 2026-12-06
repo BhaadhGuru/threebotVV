@@ -1,5 +1,5 @@
 name: Landing page
-# Publishes the public landing page (web/public/welcome) to GitHub Pages at bot.swk.tools, apart from
+# Publishes the public landing page (web/public/welcome) to GitHub Pages at threebot.dev, apart from
 # anyone's own Threebot. The page keeps its /welcome/... paths, with a copy at the root.
 on:
   push:
@@ -46,7 +46,7 @@ jobs:
           cp install.sh _site/install.sh
           # Retires the old app's service worker in browsers that visited bot.swk.tools when it was a Threebot.
           cp web/src/landing/sw-reset.js _site/sw.js
-          printf 'bot.swk.tools\n' > _site/CNAME
+          printf 'threebot.dev\n' > _site/CNAME
           touch _site/.nojekyll
       # The page reads the latest release live; this writes it in too, for when GitHub can't be reached.
       - name: Write in the latest release
