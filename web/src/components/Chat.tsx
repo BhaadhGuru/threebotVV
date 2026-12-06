@@ -330,13 +330,15 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
 function ThreadReport({ entry, bot }: { entry: Extract<Entry, { kind: "thread-report" }>; bot: Bot }) {
   const [open, setOpen] = useState(false);
   const bodyId = useId();
-  const remote = entry.sender?.environmentId ?? null;
+  // Subscribed so the badge drops once the machines load and name this machine's own environment id.
+  useApp((s) => s.machines);
+  const remote = entry.sender?.environmentId ? threadTarget(threadKey({ threadId: entry.sender.threadId, environmentId: entry.sender.environmentId })).environmentId ?? null : null;
   return (
     <div className="thread-report fade-up flex flex-col items-center px-2 py-3 text-[12.5px] text-muted">
       <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((value) => !value)} className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1 hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2">
         <span className="shrink-0">Message from</span>
         {/* The sender's name gives way last: the summary shrinks first, then the machine. */}
-        <span className="min-w-[4ch] max-w-[60%] shrink-[0.1] truncate text-fg" title={entry.title}>{entry.title}</span>
+        <span className="min-w-[4ch] shrink-[0.1] truncate text-fg" title={entry.title}>{entry.title}</span>
         {remote && <MachineBadge environmentId={remote} className="min-w-0 shrink-[0.5]" />}
         {entry.summary && <span className="min-w-0 flex-1 basis-0 truncate text-left" title={entry.summary}>· {entry.summary}</span>}
         <ChevronDown size={13} aria-hidden="true" className={clsx("shrink-0 transition-transform", open && "rotate-180")} />

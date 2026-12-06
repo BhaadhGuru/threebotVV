@@ -81,3 +81,13 @@ test("the user's own messages stay bubbles", () => {
   assert.deepEqual(kinds(entries), ["user"]);
   assert.equal(entries[0].text, "From me: hello");
 });
+
+test("a known title wins over a colon later in the first line, and the summary keeps identifiers", () => {
+  const linkedSender = { environmentId: "env-air", threadId: "mcp:launch:remote", title: "Sample review" };
+  const entries = buildEntries([message("From Sample review. Status: PR #12 fixes fix_auth in `web`.", { linkedSender })], ctx);
+  assert.equal(entries[0].title, "Sample review");
+  assert.equal(entries[0].summary, "Status: PR #12 fixes fix_auth in web.");
+  const titled = buildEntries([message("## Report from TrueNAS: done", { senderThreadId: "mcp:launch:abc" })], { ...ctx, threadTitle: () => "Truenas" });
+  assert.equal(titled[0].title, "Truenas");
+  assert.equal(titled[0].summary, "Report from TrueNAS: done");
+});

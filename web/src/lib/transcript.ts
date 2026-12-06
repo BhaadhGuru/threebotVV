@@ -62,7 +62,7 @@ function linkedSender(item: TurnItem): { threadId: string; environmentId: string
 
 /** The report's first line, without markdown marks, short enough for one line. */
 export function reportSummary(text: string) {
-  const line = text.split("\n").map((part) => part.replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim()).find(Boolean) ?? "";
+  const line = text.split("\n").map((part) => part.replace(/^\s*(?:#{1,6}\s+|>\s*)+/, "").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim()).find(Boolean) ?? "";
   return line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line;
 }
 
@@ -181,13 +181,14 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
           }
           // Launched threads, delegated tasks and threads on other machines report back as one line that opens.
           const raw = i.text ?? "";
-          const m = SENDER_PREFIX.exec(raw);
           const sender: ReportSender | null = linked ? { threadId: linked.threadId, environmentId: linked.environmentId }
             : typeof i.senderThreadId === "string" && i.senderThreadId ? { threadId: i.senderThreadId, environmentId: null } : null;
           const known = linked?.title ?? (sender && !sender.environmentId ? ctx.threadTitle?.(sender.threadId) : undefined);
-          const title = m?.[1].trim() || known || "Another thread";
-          // "From <title>. …" (no colon) names the sender too; the line already says who it's from.
-          const body = m ? raw.slice(m[0].length) : known && raw.toLowerCase().startsWith(`from ${known.toLowerCase()}.`) ? raw.slice(known.length + 6) : raw;
+          // A known title wins; only its own "From <title>:" or "From <title>." lead is cut from the summary.
+          // Otherwise "From <name>:" names the sender.
+          const lead = known ? new RegExp(`^From ${known.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[:.]\\s*`, "i").exec(raw) : SENDER_PREFIX.exec(raw);
+          const title = known || lead?.[1]?.trim() || "Another thread";
+          const body = lead ? raw.slice(lead[0].length) : raw;
           out.push({ kind: "thread-report", id: i.id, at, title, summary: reportSummary(body), text: raw, sender });
           break;
         }
