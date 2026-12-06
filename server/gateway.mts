@@ -1,6 +1,7 @@
 // Serves the Threebot app, authenticates its clients, and connects Bots to their T3 environments.
 import { MAX_WS_PAYLOAD } from "./ws-limits.mts";
 import { createDevServerScanner, forViewer, viewerReach } from "./dev-servers.mts";
+import { detectStuckThread, type WatchdogSignal } from "./watchdog.mts";
 import { createCloudTranscription, LIVE_CONNECT_MS, MAX_AUDIO_BYTES, MAX_LIVE_FRAME_BYTES, relayLiveDictation } from "./cloud-transcription.mts";
 import http, { type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from "node:net";
@@ -459,6 +460,30 @@ async function startSelfUpdate({ target, onExit }: { target?: string; onExit?: (
   child.on("exit", (code) => { updating = null; if (process.platform !== "linux") onExit?.(latest!.version, code); });
   return { started: true, version: latest!.version };
 }
+
+// Stuck-thread notices for this machine's active threads, read once a minute (see watchdog.mts).
+const watchdogNotices = new Map<string, WatchdogSignal>();
+let watchdogScanning = false;
+async function scanWatchdog() {
+  if (watchdogScanning || remoteOnly) return;
+  watchdogScanning = true;
+  try {
+    const threads = await shellThreads(false);
+    const active = threads.filter((thread) => !thread.archivedAt && (thread.pendingRuntimeRequest || ['running', 'waiting', 'starting', 'preparing'].includes(thread.activityRunStatus ?? thread.status)));
+    const ids = new Set(active.map((thread) => thread.id));
+    for (const id of watchdogNotices.keys()) if (!ids.has(id)) watchdogNotices.delete(id);
+    for (const thread of active) {
+      try {
+        const client = await withTimeout(t3rpc(), 10_000, 'T3 timed out');
+        const projection = await withTimeout(client.call('orchestration.getThreadProjection', { threadId: thread.id }), 15_000, 'T3 timed out');
+        const notice = detectStuckThread(projection as Parameters<typeof detectStuckThread>[0]);
+        if (notice) watchdogNotices.set(thread.id, notice); else watchdogNotices.delete(thread.id);
+      } catch { watchdogNotices.delete(thread.id); }
+    }
+  } catch { watchdogNotices.clear(); } finally { watchdogScanning = false; }
+}
+setTimeout(() => void scanWatchdog(), 5_000).unref();
+setInterval(() => void scanWatchdog(), 60_000).unref();
 
 /** The Bot threads a restart would interrupt, from one look at T3's thread list. */
 async function busyThreads() {
@@ -1728,6 +1753,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (p === "/api/config") return send(res, 200, { botsRoot: cfg.botsRoot, accessLogout: Boolean(process.env.CF_ACCESS_TEAM_DOMAIN) && !onTailnet(req, exposure), executorUrl: executorConfig.profile?.credential ? executorConfig.profile.publicUrl : null, sandbox: sandbox.mode });
+    if (p === "/api/watchdog" && req.method === "GET") return send(res, 200, Object.fromEntries(watchdogNotices), { "cache-control": "no-store" });
     if (p === "/api/audit" && req.method === "GET") {
       const botSlug = url.searchParams.get("bot") ?? undefined;
       const limit = Number(url.searchParams.get("limit") ?? 100);

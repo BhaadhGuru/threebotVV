@@ -6,6 +6,7 @@ import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent } from "./BotMention";
 import { BotExchange } from "./BotExchange";
+import { WatchdogNotice } from "./WatchdogNotice";
 import { ApprovalCard, AutomatedCard, DateSep, ErrorLine, EventLine, FileCard, MessageTime, PageCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ToolImage, useBotsByThread } from "./Cards";
 import { McpSignInCard } from "./McpServers";
 import { DevServerPill, runningServers, useDevServers } from "./DevServers";
@@ -263,6 +264,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
             </div>
           ))}
           {threadId && <ConversationWork threadId={threadId} readOnly={archived} />}
+          {threadId && <WatchdogNotice bot={bot} threadId={threadId} active={!offline && data?.stale !== true && (working || !!shell?.pendingRuntimeRequest)} />}
           {threadId && !archived && <ChildApprovals bot={bot} threadId={threadId} />}
           {threadId && <ForceStop threadId={threadId} items={items} readOnly={archived} />}
           {working && (
