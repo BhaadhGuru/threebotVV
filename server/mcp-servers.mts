@@ -3,6 +3,8 @@
 // as a `sensitive` value (T3 moves it to its secret store), and every answer shows it only as `{ stored }`.
 // See docs/mcp.md for the T3 contract this follows.
 
+import { McpVerifyError, verifyMcpServer as probeMcpServer, type VerifyServer, type VerifyValue } from "./mcp-verify.mts";
+
 /** A value as the app sees it: plain text, or a secret it can only know is there. */
 export type McpValue = string | { stored: boolean };
 /** A value the app sends: plain text, a new secret, or "keep the stored one". */
@@ -145,6 +147,14 @@ function cleanError(error: unknown, secrets: string[], fallback: string) {
   return failure(message && message.length < 400 ? `${fallback}: ${message}` : `${fallback}.`, 502);
 }
 
+/** A T3 transport as the verifier takes it. A redacted secret stays `{ stored }`, never a value. */
+function verifyTransport(transport: T3Transport): VerifyServer {
+  const values = (variables: T3Variable[] = []) => Object.fromEntries(variables.map((variable): [string, VerifyValue] => [variable.name,
+    isSecret(variable) ? (variable.valueRedacted || !variable.value ? { stored: true } : { secret: variable.value }) : variable.value]));
+  if (transport.type === "stdio") return { command: transport.command, args: [...(transport.args ?? [])], env: values(transport.env) };
+  return { url: transport.url, headers: values(transport.headers) };
+}
+
 export function createMcpServers({ rpc, envRpc, mcpTool, directMachines }: {
   rpc: Rpc;
   /** Optional multi-environment RPC router (EnvironmentPool.call) so MCP settings & Labs MCP Gateway work on any paired machine. */
@@ -195,6 +205,35 @@ const viewProjectServers = (servers: T3Servers = {}) =>
     catch (error) { throw cleanError(error, secretsIn(input), `T3 Code didn't save ${name}`); }
     return { supported: true, servers: viewServers(saved?.mcpServers ?? {}) };
   });
+
+  /**
+   * Check a proposed entry without saving it. A disabled server needs no handshake. The answer
+   * never carries a secret; `auth-required` is a reachable HTTP server that needs its sign-in.
+   */
+  const verify = async (name: string, input: McpServerInput, projectId?: string, environmentId?: string | null) => {
+    checkName(name);
+    if (!isRecord(input)) throw failure("Give the server's command or URL.");
+    if (projectId !== undefined && !/^[\w:.-]{1,256}$/.test(projectId)) throw failure("Invalid project.");
+    const value = await settings(environmentId);
+    if (!supported(value)) throw failure("This T3 Code can't manage MCP servers. Update T3 Code first.", 409);
+    // Switching a server off is not a connection change: nothing to start.
+    if (input.enabled === false && input.command === undefined && input.url === undefined) return { supported: true, skipped: true, status: "skipped" as const, transport: "none" as const, toolCount: 0 };
+    // The handshake runs here, so a server for another machine (its own commands, its own network) isn't checked from this one.
+    if (environmentId && environmentId !== "local" && !(await directMachines?.().catch(() => []))?.some((m) => m.environmentId === environmentId && m.local)) {
+      toT3Entry(input, own(projectId ? own(value.projectSettingsOverrides, projectId)?.mcpServers : value.mcpServers, name));
+      return { supported: true, skipped: true, status: "skipped" as const, transport: "none" as const, toolCount: 0, message: "This server runs on another machine, so it wasn't checked from here." };
+    }
+    const current = projectId ? own(value.projectSettingsOverrides, projectId)?.mcpServers : value.mcpServers;
+    const entry = toT3Entry(input, own(current, name));
+    if (entry.enabled === false) return { supported: true, skipped: true, status: "skipped" as const, transport: "none" as const, toolCount: 0 };
+    try {
+      const report = await probeMcpServer(verifyTransport(entry.transport!));
+      return { supported: true, skipped: false, ...report };
+    } catch (error) {
+      if (error instanceof McpVerifyError) throw failure(error.message, error.status);
+      throw failure("Couldn't verify the server.", 502);
+    }
+  };
 
   /** A project's entry: its own server (`command`/`url`), only `{ enabled }` to switch the environment's, or null to inherit. */
   const saveProject = (projectId: string, name: string, input: McpServerInput | null, environmentId?: string | null) => serial(async () => {
@@ -396,6 +435,6 @@ const viewProjectServers = (servers: T3Servers = {}) =>
     }
   }
 
-  return { list, save, saveProject, effective, linked, signIn, gatewayServers, gatewaySignIn, syncToFleet };
+  return { list, save, saveProject, verify, effective, linked, signIn, gatewayServers, gatewaySignIn, syncToFleet };
 }
 export type McpServers = ReturnType<typeof createMcpServers>;

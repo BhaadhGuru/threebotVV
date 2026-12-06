@@ -22,6 +22,11 @@ export type McpList = {
 };
 export type McpEffective = { name: string; enabled: boolean };
 export type McpSyncResult = { results: Array<{ environmentId: string; label: string; synced: string[]; needsSecrets: string[]; error?: string }> };
+/** A staged handshake before saving. `auth-required` is reachable but needs its sign-in, not a failure. */
+export type McpVerify = {
+  supported: boolean; skipped: boolean; status: "ok" | "auth-required" | "skipped";
+  transport: "stdio" | "http" | "none"; toolCount: number; protocolVersion?: string; withheld?: string[]; message?: string;
+};
 
 async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...init, headers: init.body ? { "content-type": "application/json" } : undefined });
@@ -42,6 +47,8 @@ const envQuery = (environmentId?: string) => (environmentId && environmentId !==
 export const mcpApi = {
   list: (environmentId?: string) => req<McpList>(`/api/mcp${envQuery(environmentId)}`),
   save: (server: string, input: McpServerInput, environmentId?: string) => req<{ servers: Record<string, McpServer> }>(`/api/mcp/servers/${name(server)}${envQuery(environmentId)}`, { method: "PUT", body: JSON.stringify(input) }),
+  /** Initialize + tools/list against the edited copy; nothing is saved. */
+  verify: (server: string, input: McpServerInput, projectId?: string, environmentId?: string) => req<McpVerify>(`/api/mcp/verify${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server, ...(projectId ? { projectId } : {}), input }) }),
   remove: (server: string, environmentId?: string) => req<{ servers: Record<string, McpServer> }>(`/api/mcp/servers/${name(server)}${envQuery(environmentId)}`, { method: "DELETE" }),
   saveForBot: (projectId: string, server: string, input: McpServerInput, environmentId?: string) => req<{ servers: Record<string, McpServer> }>(`/api/mcp/projects/${name(projectId)}/servers/${name(server)}${envQuery(environmentId)}`, { method: "PUT", body: JSON.stringify(input) }),
   inherit: (projectId: string, server: string, environmentId?: string) => req<{ servers: Record<string, McpServer> }>(`/api/mcp/projects/${name(projectId)}/servers/${name(server)}${envQuery(environmentId)}`, { method: "DELETE" }),
