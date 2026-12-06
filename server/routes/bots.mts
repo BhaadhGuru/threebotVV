@@ -8,6 +8,25 @@ import type { TemplateSettings } from "../bot-template.mts";
 import type { InstructionsTarget } from "../instructions.mts";
 import type { MemoryTidyFrequency } from "../memory-tidy.mts";
 
+const ENVIRONMENT_ID = /^[a-zA-Z0-9_-]{1,128}$/;
+const badRequest = (message: string) => Object.assign(new Error(message), { status: 400 });
+
+/** A machine named in a request: undefined when none is named, "local" for this one, or a valid environmentId. */
+export function environmentParam(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (value === "local") return "local";
+  if (typeof value !== "string" || !ENVIRONMENT_ID.test(value)) throw badRequest("Invalid machine.");
+  return value;
+}
+
+/** The request body with its `environmentId` checked: kept for another machine, dropped for this one. */
+function withEnvironment(body: unknown) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body;
+  const { environmentId: raw, ...rest } = body as Record<string, unknown>;
+  const environmentId = environmentParam(raw);
+  return environmentId && environmentId !== "local" ? { ...rest, environmentId } : rest;
+}
+
 export function createBotRoutes({
   appDir,
   listBots,
@@ -18,6 +37,7 @@ export function createBotRoutes({
   removeBot,
   archivedBotIdentities,
   adoptableProjects,
+  remoteAdoptableProjects,
   adoptProject,
   releaseAdopted,
   readAvatarImage,
@@ -52,6 +72,8 @@ export function createBotRoutes({
   removeBot: (slug: string) => Promise<Bot[]>;
   archivedBotIdentities: (trashDir: string) => Promise<Array<{ slug: string; workspaceRoot: string; [key: string]: any }>>;
   adoptableProjects: () => Promise<unknown[]>;
+  /** Projects on other online, directly paired machines (see remote-bots.mts); absent lists only this machine's. */
+  remoteAdoptableProjects?: () => Promise<unknown[]>;
   adoptProject: (input: any) => Promise<unknown>;
   releaseAdopted: (slug: string) => Promise<unknown>;
   readAvatarImage: (bot: Bot, urlPath: string) => Promise<Buffer>;
@@ -164,18 +186,27 @@ export function createBotRoutes({
 
   router.post("/api/bots", async ({ req, res }) => {
     requireJson(req);
-    const created = await createBot(await readBody(req, avatarBodyLimit));
+    const created = await createBot(withEnvironment(await readBody(req, avatarBodyLimit)));
     events.emit("bots", { action: "created", slug: created.slug });
     return send(res, 200, created);
   });
 
-  router.get("/api/adoptable-projects", async ({ res }) => {
-    return send(res, 200, { projects: await adoptableProjects() }, { "cache-control": "no-store" });
+  router.get("/api/adoptable-projects", async ({ res, url }) => {
+    const only = environmentParam(url.searchParams.get("environmentId"));
+    // One machine failing must not hide the others: this machine's error only surfaces when nothing else answered.
+    const [local, remote] = await Promise.allSettled([
+      only && only !== "local" ? Promise.resolve([]) : adoptableProjects(),
+      !remoteAdoptableProjects || only === "local" ? Promise.resolve([]) : remoteAdoptableProjects(),
+    ]);
+    if (local.status === "rejected" && (remote.status === "rejected" || remote.value.length === 0)) throw local.reason;
+    const all = [...(local.status === "fulfilled" ? local.value : []), ...(remote.status === "fulfilled" ? remote.value : [])];
+    const projects = only ? all.filter((project) => ((project as { environmentId?: string }).environmentId ?? "local") === only) : all;
+    return send(res, 200, { projects }, { "cache-control": "no-store" });
   });
 
   router.post("/api/bots/adopt", async ({ req, res }) => {
     requireJson(req);
-    const adopted = await adoptProject(await readBody(req, avatarBodyLimit));
+    const adopted = await adoptProject(withEnvironment(await readBody(req, avatarBodyLimit)));
     events.emit("bots", { action: "adopted" });
     return send(res, 200, adopted);
   });

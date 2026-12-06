@@ -221,11 +221,13 @@ function mutateBots<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
-export async function createBot(input: { name: string; label?: string; instructions?: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarDefinition?: unknown; model?: ModelSelection | null; section?: string | null; primary?: boolean }) {
+/** `environmentId`: the machine to host the Bot on; absent (or "local") is this one. */
+export async function createBot(input: { name: string; label?: string; instructions?: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarDefinition?: unknown; model?: ModelSelection | null; section?: string | null; primary?: boolean; environmentId?: string | null }) {
   const model = input.model ?? defaultModel();
   if (!model) throw new Error("No agent provider is ready on T3");
   const bot = await mutateBots(async () => {
-    const created = await api.createBot({ ...input, section: input.section ?? null, model });
+    const { environmentId, ...rest } = input;
+    const created = await api.createBot({ ...rest, section: input.section ?? null, model, ...(environmentId && environmentId !== "local" ? { environmentId } : {}) });
     if (isCustomColor(input.color)) rememberColor(input.color);
     publishBots(await api.bots());
     if (!created.mainThreadId) throw new Error("The Bot was created but T3 didn't start its conversation");
@@ -255,10 +257,12 @@ export function updateBot(slug: string, patch: Partial<Bot>) {
   });
 }
 
-export async function adoptProject(input: { projectId: string; threadId: string | null; name: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarDefinition?: unknown; primary?: boolean }) {
+/** `environmentId`: the machine the project is on; absent (or "local") is this one. */
+export async function adoptProject(input: { projectId: string; threadId: string | null; name: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarDefinition?: unknown; primary?: boolean; environmentId?: string | null }) {
   const model = defaultModel();
   const bot = await mutateBots(async () => {
-    const created = await api.adoptProject({ ...input, section: null, model });
+    const { environmentId, ...rest } = input;
+    const created = await api.adoptProject({ ...rest, section: null, model, ...(environmentId && environmentId !== "local" ? { environmentId } : {}) });
     if (isCustomColor(input.color)) rememberColor(input.color);
     publishBots(await api.bots());
     if (!created.mainThreadId) throw new Error("The Bot was made but T3 didn't start its conversation");
