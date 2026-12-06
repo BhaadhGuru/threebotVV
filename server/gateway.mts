@@ -1,5 +1,6 @@
 // Serves the Threebot app, authenticates its clients, and connects Bots to their T3 environments.
 import { MAX_WS_PAYLOAD } from "./ws-limits.mts";
+import { discoverDevServers } from "./dev-servers.mts";
 import { createCloudTranscription, LIVE_CONNECT_MS, MAX_AUDIO_BYTES, MAX_LIVE_FRAME_BYTES, relayLiveDictation } from "./cloud-transcription.mts";
 import http, { type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from "node:net";
@@ -1626,6 +1627,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith("/api/") || p.startsWith("/t3/")) {
       if (!(await authed(req))) return send(res, 401, { error: "login required" });
     }
+    if (p === "/api/dev-servers" && req.method === "GET") return send(res, 200, await discoverDevServers(await listBots()), { "cache-control": "no-store" });
     if (p === "/api/events" && req.method === "GET") {
       events.handle(req, res);
       return;
