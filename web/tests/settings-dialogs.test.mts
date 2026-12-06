@@ -817,6 +817,32 @@ test("New Bot opens collapsed, and More options still saves every field and impo
   assert.equal(posted[0].color, "blue", "the imported color is kept");
 });
 
+test("New Bot offers a host machine only with another online direct machine, and sends its environmentId", async (t) => {
+  const machine = (environmentId, over = {}) => ({ environmentId, label: environmentId, local: false, status: "online", lastSeenAt: null, t3Version: null, threebotVersion: null, laptop: false, route: "direct", paired: true, lastError: null, ...over });
+  useApp.setState({ bots: { existing: { slug: "existing", name: "Existing", shape: "sphere", color: "teal", createdAt: "2026-01-01", mainThreadId: null } }, machines: [machine("env-local", { local: true, route: "local" }), machine("env-linked", { route: "linked" }), machine("env-asleep", { status: "asleep" })] });
+  t.mock.method(t3, "dispatch", async () => ({}));
+  const posted = [];
+  const handleSettings = handleRequest;
+  handleRequest = async (url, init) => {
+    if (url === "/api/bots" && init.method === "POST") { const body = JSON.parse(init.body); posted.push(body); return Response.json({ slug: "made", createdAt: "2026-01-02", mainThreadId: "thread-made", ...body }); }
+    if (url === "/api/bots") return Response.json({ bots: [] });
+    return handleSettings(url, init);
+  };
+  await render(h(NewBotDialog));
+  await click(document.querySelector(".new-bot-more-toggle"));
+  assert.equal(labeled("Host machine"), null, "no other machine can host a Bot");
+  await act(async () => { useApp.setState({ machines: [...useApp.getState().machines, machine("env-nas", { label: "NAS" })] }); });
+  const host = labeled<HTMLSelectElement>("Host machine");
+  assert.deepEqual([...host.options].map((o) => o.textContent), ["This machine", "NAS"]);
+  assert.equal(host.value, "", "defaults to this machine");
+  await select("Host machine", "env-nas");
+  await input(labeled("Name your Bot"), "Remote Bot");
+  await click(button("Create"));
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].environmentId, "env-nas");
+  useApp.setState({ machines: null });
+});
+
 test("Payments reports its unsupported boundary and never offers card entry", async () => {
   useApp.setState({ settingsPane: "vault" }); await render();
   await click([...document.querySelectorAll("button")].find((button) => button.textContent.startsWith("Payments")));

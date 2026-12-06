@@ -44,7 +44,16 @@ export type Bot = {
 };
 
 /** A T3 project on this machine that could become a Bot. */
-export type AdoptableProject = { id: string; title: string; workspaceRoot: string; environmentId: string; archived: boolean; exists: boolean; git: boolean };
+export type AdoptableProject = {
+  id: string; title: string; workspaceRoot: string;
+  /** "local", or the T3 environmentId of the machine the project is on. */
+  environmentId: string;
+  /** The machine's name, for a project on another machine. */
+  machineLabel?: string;
+  archived: boolean; exists: boolean; git: boolean;
+  /** A project on another machine: the threads it could keep as its main conversation. */
+  threads?: Array<{ id: string; title: string; updatedAt: string | null }>;
+};
 
 /** A machine as Settings → Machines lists it (server/machines.mts). */
 export type Machine = {

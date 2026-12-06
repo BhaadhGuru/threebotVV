@@ -1,12 +1,12 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, FolderGit2, Pencil } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderGit2, Laptop, Pencil, Server } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { AvatarEditorDialog, AvatarPicker, type AvatarDraft } from "./AvatarEditor";
 import { Modal, Pill, Spinner } from "./ui";
 import { createBot, defaultModel, deleteBot, ensureBotSection, openDialog, releaseBot, toast, updateBot, useApp } from "../store";
 import { DEFAULT_AVATAR } from "../lib/character";
 import { sharedObjects } from "../lib/objectAvatars";
-import type { Bot } from "../lib/types";
+import type { Bot, Machine } from "../lib/types";
 import { useAvatarDrawing } from "./useAvatarDrawing";
 import { composeBotInstructions, BOT_INSTRUCTIONS_MAX } from "../lib/botInstructions";
 import { BOT_TEMPLATES, parseBotBundle, type BotTemplate } from "../lib/botTemplates";
@@ -16,11 +16,23 @@ export { AvatarPicker } from "./AvatarEditor";
 
 const SECTION_PREFIX = "section:";
 
+/** Other machines that can host a Bot: online and paired directly (a session there, not only T3's link). */
+export function botHostMachines(machines: Machine[] | null | undefined): Machine[] {
+  return (machines ?? []).filter((machine) => !machine.local && machine.route === "direct" && machine.status === "online");
+}
+
 export function NewBotDialog() {
   const bots = useApp((s) => s.bots);
   const rooms = useApp((s) => s.rooms);
   const savedSections = useApp((s) => s.settings?.sections);
   const sections = useMemo(() => availableSections(savedSections, bots, rooms), [savedSections, bots, rooms]);
+  const machines = useApp((s) => s.machines);
+  // This machine is always a host, so one other online direct machine makes two to choose from.
+  const hosts = useMemo(() => botHostMachines(machines), [machines]);
+  const [hostChoice, setHostChoice] = useState("");
+  // A machine that went offline or was unpaired since it was picked falls back to this one.
+  const host = hosts.find((machine) => machine.environmentId === hostChoice) ?? null;
+  const moreSummary = host ? `On ${host.label} · section, role, instructions, look` : hosts.length ? "Machine, section, role, instructions, look" : "Section, role, instructions, look";
   const first = Object.keys(bots).length === 0;
   const [name, setName] = useState(first ? "Threebot" : "");
   const [sectionChoice, setSectionChoice] = useState("");
@@ -72,6 +84,7 @@ export function NewBotDialog() {
       const section = newSection ? await ensureBotSection(sectionName) : sectionChoice.slice(SECTION_PREFIX.length) || null;
       await createBot({
         name: name.trim(), label: label.trim(), section, instructions, ...avatar, model: defaultModel(), primary: first,
+        ...(host ? { environmentId: host.environmentId } : {}),
       });
       if (first) await updateBot(Object.values(useApp.getState().bots)[0].slug, { pinned: true });
       close();
@@ -106,9 +119,17 @@ export function NewBotDialog() {
         <div className="new-bot-more mx-5 mt-2">
           <button type="button" aria-expanded={more} aria-controls="new-bot-more-panel" onClick={() => setMore(!more)} className="new-bot-more-toggle flex min-h-11 w-full items-center gap-2 rounded-xl px-3 text-left text-[13.5px] text-muted hover:bg-hover hover:text-fg">
             <ChevronRight size={14} aria-hidden="true" className={more ? "shrink-0 rotate-90 transition-transform" : "shrink-0 transition-transform"} /> <span className="shrink-0 whitespace-nowrap">More options</span>
-            <span className="ml-auto min-w-0 truncate text-[12px] font-normal text-faint">Section, role, instructions, look</span>
+            <span className="ml-auto min-w-0 truncate text-[12px] font-normal text-faint">{moreSummary}</span>
           </button>
           {more && <div id="new-bot-more-panel" className="new-bot-more-panel space-y-3 px-1 pt-2 pb-1">
+            {hosts.length > 0 && <span className="relative block w-full">
+              <select aria-label="Host machine" value={host?.environmentId ?? ""} disabled={busy} onChange={(e) => setHostChoice(e.target.value)} className="new-bot-host h-9 w-full rounded-xl border border-line px-9 text-[14px] outline-none focus:border-line-strong">
+                <option value="">This machine</option>
+                {hosts.map((machine) => <option key={machine.environmentId} value={machine.environmentId}>{machine.label}</option>)}
+              </select>
+              {host?.laptop ? <Laptop size={15} aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted" /> : <Server size={15} aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted" />}
+              <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" />
+            </span>}
             <span className="relative block w-full">
               <select aria-label="Section" value={sectionChoice} disabled={busy} onChange={(e) => setSectionChoice(e.target.value)} className="new-bot-section h-9 w-full rounded-xl border border-line px-9 text-[14px] outline-none focus:border-line-strong">
                 <option value="">Unassigned</option>

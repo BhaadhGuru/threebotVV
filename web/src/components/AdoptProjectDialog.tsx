@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { Avatar } from "./Avatar";
 import { AvatarEditorDialog, AvatarPicker, type AvatarDraft } from "./AvatarEditor";
 import { Modal, Pill, Spinner } from "./ui";
+import { MachineBadge } from "./MachineBadge";
 import { adoptProject, openDialog, toast, updateBot, useApp } from "../store";
 import { api } from "../lib/api";
 import { DEFAULT_AVATAR } from "../lib/character";
@@ -11,12 +12,28 @@ import type { AdoptableProject } from "../lib/types";
 import { mainThreadChoices } from "../lib/adopt";
 
 
-/** "Make a Bot from a project": pick one of this machine's T3 projects, then name the Bot and pick its main thread. */
+const isRemote = (project: AdoptableProject) => Boolean(project.environmentId) && project.environmentId !== "local";
+
+/**
+ * "Make a Bot from a project": pick a T3 project on this machine or on any online, directly paired machine,
+ * then name the Bot and pick its main thread. A project on another machine stays there; the Bot is pinned to it.
+ */
 export function AdoptProjectDialog() {
   const [projects, setProjects] = useState<AdoptableProject[] | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [picked, setPicked] = useState<AdoptableProject | null>(null);
+  // "all", "local", or a machine's environmentId.
+  const [machineFilter, setMachineFilter] = useState("all");
+  const machines = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const project of projects ?? []) if (isRemote(project) && !seen.has(project.environmentId)) seen.set(project.environmentId, project.machineLabel ?? "Another machine");
+    return [...seen].map(([environmentId, label]) => ({ environmentId, label }));
+  }, [projects]);
+  const hasLocal = Boolean(projects?.some((project) => !isRemote(project)));
+  const filter = machineFilter === "all" || (machineFilter === "local" ? hasLocal : machines.some((m) => m.environmentId === machineFilter)) ? machineFilter : "all";
+  const shown = (projects ?? []).filter((project) => filter === "all" || (filter === "local" ? !isRemote(project) : project.environmentId === filter));
+  const multiMachine = machines.length + (hasLocal ? 1 : 0) > 1;
   const close = () => openDialog(null);
   useEffect(() => {
     let live = true;
@@ -28,17 +45,25 @@ export function AdoptProjectDialog() {
   return (
     <Modal onClose={close} onBack={() => openDialog("new-bot")} title="From an existing project" className="adopt-sheet w-[480px]">
       <div className="dialog-body px-4 pt-3 pb-4">
-        <p className="mb-3 text-[13px] text-muted">The Bot works in the project's own folder and keeps its files out of git.</p>
+        <p className="mb-3 text-[13px] text-muted">The Bot works in the project's own folder and keeps its files out of git.{machines.length > 0 && " A project on another machine stays there, and so does its Bot."}</p>
+        {multiMachine && <div role="group" aria-label="Machine" className="adopt-machines mb-3 flex flex-wrap gap-1.5">
+          {[{ environmentId: "all", label: "All machines" }, ...(hasLocal ? [{ environmentId: "local", label: "This machine" }] : []), ...machines].map((option) => (
+            <button key={option.environmentId} type="button" aria-pressed={filter === option.environmentId} onClick={() => setMachineFilter(option.environmentId)}
+              className={clsx("rounded-full border px-2.5 py-1 text-[11.5px]", filter === option.environmentId ? "border-line-strong bg-active text-fg" : "border-line text-muted hover:bg-hover hover:text-fg")}>
+              {option.label}
+            </button>
+          ))}
+        </div>}
         {error ? <div role="alert" className="grid gap-3 py-6 text-center text-[13px] text-muted">{error}<div><Pill variant="soft" onClick={() => setAttempt((n) => n + 1)}>Try again</Pill></div></div>
           : !projects ? <div role="status" className="grid h-32 place-items-center"><Spinner /></div>
-          : projects.length === 0 ? <p className="py-8 text-center text-[13.5px] text-muted">Every T3 project on this machine is a Bot already.</p>
+          : shown.length === 0 ? <p className="py-8 text-center text-[13.5px] text-muted">{machines.length ? "Every T3 project on your machines is a Bot already." : "Every T3 project on this machine is a Bot already."}</p>
           : <ul aria-label="Projects" className="adopt-projects overflow-hidden rounded-2xl border border-line bg-card/50">
-            {projects.map((project) => (
-              <li key={project.id} className="border-b border-line last:border-0">
+            {shown.map((project) => (
+              <li key={`${project.environmentId}:${project.id}`} className="border-b border-line last:border-0">
                 <button onClick={() => setPicked(project)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-hover">
                   <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-active text-muted">{project.git ? <FolderGit2 size={16} /> : <Folder size={16} />}</span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[14px]">{project.title}{project.archived && <span className="ml-2 text-[12px] text-muted">Archived</span>}</span>
+                    <span className="flex min-w-0 items-center gap-2"><span className="truncate text-[14px]">{project.title}</span>{project.archived && <span className="shrink-0 text-[12px] text-muted">Archived</span>}{isRemote(project) && <MachineBadge environmentId={project.environmentId} fallback={project.machineLabel} />}</span>
                     <span className="block truncate font-mono text-[12px] text-muted" title={project.workspaceRoot}>{project.workspaceRoot}</span>
                   </span>
                   <ChevronRight size={18} className="shrink-0 text-muted" />
@@ -55,7 +80,9 @@ function AdoptProjectForm({ project, onBack }: { project: AdoptableProject; onBa
   const bots = useApp((s) => s.bots);
   const allThreads = useApp((s) => s.threads);
   const first = Object.keys(bots).length === 0;
-  const threads = useMemo(() => mainThreadChoices(Object.values(allThreads), project.id, project.workspaceRoot), [allThreads, project.id, project.workspaceRoot]);
+  const remote = isRemote(project);
+  // The app has no live view of another machine's threads: that machine listed the ones its project could keep.
+  const threads = useMemo(() => remote ? (project.threads ?? []) : mainThreadChoices(Object.values(allThreads), project.id, project.workspaceRoot), [remote, project.threads, allThreads, project.id, project.workspaceRoot]);
   const [name, setName] = useState(project.title);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [avatar, setAvatar] = useState<AvatarDraft>({ ...DEFAULT_AVATAR });
@@ -65,7 +92,7 @@ function AdoptProjectForm({ project, onBack }: { project: AdoptableProject; onBa
     if (!name.trim() || busy) return;
     setBusy(true);
     try {
-      const bot = await adoptProject({ projectId: project.id, threadId, name: name.trim(), ...avatar, primary: first });
+      const bot = await adoptProject({ projectId: project.id, threadId, name: name.trim(), ...avatar, primary: first, ...(remote ? { environmentId: project.environmentId } : {}) });
       if (first) await updateBot(bot.slug, { pinned: true });
       openDialog(null);
     } catch (e) {
@@ -90,7 +117,10 @@ function AdoptProjectForm({ project, onBack }: { project: AdoptableProject; onBa
           <button type="button" aria-label="Edit Bot avatar" onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} definition={avatar.avatarDefinition} size={120} state="idle" /></button>
           <input aria-label="Name your Bot" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} placeholder="Name your Bot"
             className="mt-3 h-10 w-full rounded-xl border border-line bg-transparent text-center text-[14px] outline-none placeholder:text-faint focus:border-line-strong" />
-          <p className="mt-2 max-w-full truncate font-mono text-[12px] text-muted" title={project.workspaceRoot}>{project.workspaceRoot}</p>
+          <p className="mt-2 flex max-w-full min-w-0 items-center gap-2">
+            <span className="truncate font-mono text-[12px] text-muted" title={project.workspaceRoot}>{project.workspaceRoot}</span>
+            {remote && <MachineBadge environmentId={project.environmentId} fallback={project.machineLabel} />}
+          </p>
         </div>
         <div className="mt-4 mb-2 text-[12.5px] text-muted">Main conversation</div>
         <ul aria-label="Main conversation" className="adopt-threads overflow-hidden rounded-2xl border border-line bg-card/50">
