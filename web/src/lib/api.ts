@@ -37,7 +37,11 @@ export type UpdateNotice = { kind: "updated" | "rolledBack" | "failed" | "waited
 export type ReleaseInfo = { version: string; url: string; notes: string; publishedAt: string | null };
 export type SystemInfo = { version: string; installed: boolean; service: boolean; latest: ReleaseInfo | null; current?: ReleaseInfo | null; updateAvailable: boolean; error: string | null; checkedAt: string | null;
   auto: boolean; waiting: { version: string; since: number } | null; notice: UpdateNotice | null };
-export type TailscaleState = { installed: boolean; running?: boolean; needsLogin?: boolean; state?: string; authUrl: string | null; dnsName?: string | null; https?: boolean; login?: string | null; enabled: boolean; fromEnv: boolean; users: string[]; url?: string; serving?: boolean; error?: string };
+/** The shared failover URL: a Tailscale Service (`svc:threebot`) this machine can host next to its own link. */
+export type TailscaleServiceState = { enabled: boolean; name: string; url: string | null; serving: boolean; approved: boolean; tagged: boolean; supported: boolean };
+export type TailscaleState = { installed: boolean; running?: boolean; needsLogin?: boolean; state?: string; authUrl: string | null; dnsName?: string | null; https?: boolean; login?: string | null; enabled: boolean; fromEnv: boolean; users: string[]; url?: string; serving?: boolean; error?: string;
+  /** Absent on a gateway from before the shared URL. */
+  service?: TailscaleServiceState };
 export type AccessState = {
   password: { set: boolean; fromEnv: boolean };
   tailscale: TailscaleState;
@@ -135,6 +139,7 @@ export const api = {
   access: () => req<AccessState>("/api/access"),
   setPassword: (password: string | null) => req<AccessState>("/api/access/password", { method: "PUT", body: JSON.stringify({ password }) }),
   tailscale: (on: boolean) => req<AccessState>("/api/access/tailscale", { method: "POST", body: JSON.stringify({ on }) }),
+  tailscaleService: (on: boolean) => req<AccessState>("/api/access/tailscale/service", on ? { method: "POST", body: "{}" } : { method: "DELETE" }),
   tunnel: (on: boolean) => req<AccessState>("/api/access/tunnel", { method: "POST", body: JSON.stringify({ on }) }),
   login: (password: string) => req("/api/login", { method: "POST", body: JSON.stringify({ password }) }),
   logout: () => req("/api/logout"),

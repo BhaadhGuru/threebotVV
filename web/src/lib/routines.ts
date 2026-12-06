@@ -1,4 +1,5 @@
-import { t3, uuid } from "./t3";
+import { environmentT3, uuid } from "./t3";
+import { tagTask } from "./remoteTasks";
 import { useApp } from "../store";
 import type { Bot, ModelSelection, ProjectShell, ScheduledTask, ThreadShell } from "./types";
 
@@ -112,6 +113,8 @@ export function chatModelSelection(bot: Bot): ModelSelection | null {
  */
 export async function setRoutineModel(task: ScheduledTask, bot: Bot, selection: ModelSelection): Promise<RoutineTask | null> {
   const existing = parseRoutineTask(task);
+  // The routine's conversation lives on the machine whose T3 owns the routine.
+  const client = environmentT3(task.environmentId);
   const destination = routineDestination(existing, bot);
   if (destination === "chat") {
     const chatModel = chatModelSelection(bot);
@@ -122,19 +125,19 @@ export async function setRoutineModel(task: ScheduledTask, bot: Bot, selection: 
     const runtimeMode = (chat?.runtimeMode as RoutineTask["runtimeMode"] | undefined) ?? existing.runtimeMode;
     const interactionMode = (chat?.interactionMode as RoutineTask["interactionMode"] | undefined) ?? existing.interactionMode;
     // The id marks it as the routine's own conversation, so the chat knows whose runs to report.
-    const launched = record(await t3.call<unknown>("orchestration.launchThread", { commandId: uuid(), threadId: `${ROUTINE_THREAD_PREFIX}${uuid()}`, projectId: bot.projectId, title: existing.title, modelSelection: selection, runtimeMode, interactionMode, workspaceStrategy: { type: "root" } }));
+    const launched = record(await client.call<unknown>("orchestration.launchThread", { commandId: uuid(), threadId: `${ROUTINE_THREAD_PREFIX}${uuid()}`, projectId: bot.projectId, title: existing.title, modelSelection: selection, runtimeMode, interactionMode, workspaceStrategy: { type: "root" } }));
     const threadId = nonempty(launched.threadId);
     try {
       return await saveRoutine(routineSaveInput(existing, { threadId, threadMode: threadMode(existing), workspaceStrategy: { type: "root" }, modelSelection: selection }));
     } catch (cause) {
       // The routine stayed in the chat; keep the thread this attempt created out of the way.
-      await t3.dispatch({ type: "thread.archive", threadId }).catch(() => {});
+      await client.dispatch({ type: "thread.archive", threadId }).catch(() => {});
       throw cause;
     }
   }
   if (destination === "own") {
     if (!existing.threadId) throw new Error("This routine has no conversation.");
-    await t3.dispatch({ type: "thread.model-selection.set", threadId: existing.threadId, modelSelection: selection });
+    await client.dispatch({ type: "thread.model-selection.set", threadId: existing.threadId, modelSelection: selection });
   }
   return saveRoutine(routineSaveInput(existing, { modelSelection: selection }));
 }
@@ -145,17 +148,20 @@ export async function moveRoutineToChat(task: ScheduledTask, bot: Bot): Promise<
   if (!bot.mainThreadId) throw new Error("This Bot has no conversation yet.");
   return saveRoutine(routineSaveInput(existing, { threadId: bot.mainThreadId, threadMode: threadMode(existing), workspaceStrategy: { type: "root" } }));
 }
-function reconcile(task: RoutineTask) { useApp.setState((s) => ({ tasks: s.tasks.some((t) => t.id === task.id) ? s.tasks.map((t) => t.id === task.id ? task : t) : [...s.tasks, task] })); return task; }
-export async function saveRoutine(input: RoutineInput) { const result = record(await t3.call<unknown>("scheduledTasks.upsert", input)); return reconcile(parseRoutineTask(result.task)); }
+/** The machine whose T3 owns a routine already in the list; undefined for this machine's, and for one not saved yet. */
+const machineOf = (id: string | undefined) => (id ? useApp.getState().tasks.find((t) => t.id === id)?.environmentId : undefined);
+/** T3's answer goes back into the list with the machine it came from, which T3 itself does not name. */
+function reconcile(parsed: RoutineTask, environmentId?: string) { const task = tagTask(parsed, environmentId); useApp.setState((s) => ({ tasks: s.tasks.some((t) => t.id === task.id) ? s.tasks.map((t) => t.id === task.id ? task : t) : [...s.tasks, task] })); return task; }
+export async function saveRoutine(input: RoutineInput) { const environmentId = machineOf(input.id); const result = record(await environmentT3(environmentId).call<unknown>("scheduledTasks.upsert", input)); return reconcile(parseRoutineTask(result.task), environmentId); }
 /** Runs keep posting in the same thread; a fresh session drops the earlier conversation from the model's context. Needs T3's `scheduledTaskThreadModes`. */
 export async function changeRoutineFreshSession(task: ScheduledTask, bot: Bot, fresh: boolean) {
   const existing = parseRoutineTask(task);
   if (threadMode(existing) === "new_thread") throw new Error("This routine starts a new conversation each run.");
   return saveRoutine({ ...routineInput({ task: existing, bot, title: existing.title, prompt: existing.prompt, schedule: existing.schedule, commandId: uuid() }), threadMode: fresh ? "fresh_session" : "continue" });
 }
-export async function changeRoutineEnabled(task: ScheduledTask, enabled: boolean) { const result = record(await t3.call<unknown>("scheduledTasks.setEnabled", { id: task.id, enabled })); return reconcile(parseRoutineTask(result.task)); }
-export async function testRoutine(task: ScheduledTask) { if (task.schedule.type === "webhook") throw new Error("Webhook routines run when their sender calls the private URL."); const result = record(await t3.call<unknown>("scheduledTasks.runNow", { id: task.id })); return reconcile(parseRoutineTask(result.task)); }
-export async function removeRoutine(task: ScheduledTask) { const result = record(await t3.call<unknown>("scheduledTasks.delete", { id: task.id })); if (result.id !== task.id) throw new Error("The server did not confirm deletion"); useApp.setState((s) => ({ tasks: s.tasks.filter((t) => t.id !== task.id) })); }
+export async function changeRoutineEnabled(task: ScheduledTask, enabled: boolean) { const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.setEnabled", { id: task.id, enabled })); return reconcile(parseRoutineTask(result.task), task.environmentId); }
+export async function testRoutine(task: ScheduledTask) { if (task.schedule.type === "webhook") throw new Error("Webhook routines run when their sender calls the private URL."); const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.runNow", { id: task.id })); return reconcile(parseRoutineTask(result.task), task.environmentId); }
+export async function removeRoutine(task: ScheduledTask) { const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.delete", { id: task.id })); if (result.id !== task.id) throw new Error("The server did not confirm deletion"); useApp.setState((s) => ({ tasks: s.tasks.filter((t) => t.id !== task.id) })); }
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export function scheduleText(task: Pick<ScheduledTask, "schedule">, zone = "auto") {
   const s = task.schedule;
@@ -176,7 +182,7 @@ export async function routineHistory(id: string, signal: AbortSignal): Promise<{
   return { observingSince: string(r.observingSince), incomplete: r.incomplete, observing: r.observing === true, rows: r.rows.map((v) => { const row = record(v); if (row.source !== "execution" && row.source !== "dispatch" && row.source !== "delivery") throw new Error("Invalid history source"); return { id: nonempty(row.id), taskId: nonempty(row.taskId), at: string(row.at), status: string(row.status), trigger: string(row.trigger), threadId: row.threadId === null ? null : string(row.threadId), runId: row.runId === null ? null : string(row.runId), source: row.source }; }) };
 }
 export async function webhookDeliveries(id: string) {
-  const result = record(await t3.call<unknown>("scheduledTasks.listWebhookDeliveries", { id, acceptAnyOutcome: true }));
+  const result = record(await environmentT3(machineOf(id)).call<unknown>("scheduledTasks.listWebhookDeliveries", { id, acceptAnyOutcome: true }));
   if (!Array.isArray(result.deliveries)) throw new Error("Webhook diagnostics unavailable");
   // Deliberately exclude bodies, query strings, headers, rendered prompts and errors.
   return result.deliveries.map((v) => { const d = record(v); return { id: nonempty(d.id), at: string(d.receivedAt), outcome: string(d.outcome), verified: d.signatureVerified === true }; });
@@ -186,4 +192,4 @@ export async function copyWebhookUrl(task: ScheduledTask) {
   if (!endpoint?.url) throw new Error("T3 has not published a reachable webhook URL. Configure its remote endpoint in T3.");
   await navigator.clipboard.writeText(endpoint.url);
 }
-export async function rotateWebhookToken(task: ScheduledTask) { const result = record(await t3.call<unknown>("scheduledTasks.rotateWebhookToken", { id: task.id })); return reconcile(parseRoutineTask(result.task)); }
+export async function rotateWebhookToken(task: ScheduledTask) { const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.rotateWebhookToken", { id: task.id })); return reconcile(parseRoutineTask(result.task), task.environmentId); }
