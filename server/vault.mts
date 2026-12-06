@@ -410,5 +410,11 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
       const repeated = logins.some(item => repeatedValues(item, "website").length > 1);
       return toCsv([[...LOGIN_CSV_HEADER, ...(repeated ? ["websites"] : [])], ...logins.map(l => [l.title, l.website, l.username, l.password, l.hints, ...(repeated ? [JSON.stringify(repeatedValues(l, "website"))] : [])])]);
     },
+    /** Drop cached vault items & key so a synced vault.enc / .vault-key takes effect without restart. */
+    reload() {
+      const run = queue.then(async () => { items = null; key = null; });
+      queue = run.catch(() => {});
+      return run;
+    },
   };
 }

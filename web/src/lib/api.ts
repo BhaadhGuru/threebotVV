@@ -37,7 +37,11 @@ export type UpdateNotice = { kind: "updated" | "rolledBack" | "failed" | "waited
 export type ReleaseInfo = { version: string; url: string; notes: string; publishedAt: string | null };
 export type SystemInfo = { version: string; installed: boolean; service: boolean; latest: ReleaseInfo | null; current?: ReleaseInfo | null; updateAvailable: boolean; error: string | null; checkedAt: string | null;
   auto: boolean; waiting: { version: string; since: number } | null; notice: UpdateNotice | null };
-export type TailscaleState = { installed: boolean; running?: boolean; needsLogin?: boolean; state?: string; authUrl: string | null; dnsName?: string | null; https?: boolean; login?: string | null; enabled: boolean; fromEnv: boolean; users: string[]; url?: string; serving?: boolean; error?: string };
+/** The shared failover URL: a Tailscale Service (`svc:threebot`) this machine can host next to its own link. */
+export type TailscaleServiceState = { enabled: boolean; name: string; url: string | null; serving: boolean; approved: boolean; tagged: boolean; supported: boolean };
+export type TailscaleState = { installed: boolean; running?: boolean; needsLogin?: boolean; state?: string; authUrl: string | null; dnsName?: string | null; https?: boolean; login?: string | null; enabled: boolean; fromEnv: boolean; users: string[]; url?: string; serving?: boolean; error?: string;
+  /** Absent on a gateway from before the shared URL. */
+  service?: TailscaleServiceState };
 export type AccessState = {
   password: { set: boolean; fromEnv: boolean };
   tailscale: TailscaleState;
@@ -135,6 +139,7 @@ export const api = {
   access: () => req<AccessState>("/api/access"),
   setPassword: (password: string | null) => req<AccessState>("/api/access/password", { method: "PUT", body: JSON.stringify({ password }) }),
   tailscale: (on: boolean) => req<AccessState>("/api/access/tailscale", { method: "POST", body: JSON.stringify({ on }) }),
+  tailscaleService: (on: boolean) => req<AccessState>("/api/access/tailscale/service", on ? { method: "POST", body: "{}" } : { method: "DELETE" }),
   tunnel: (on: boolean) => req<AccessState>("/api/access/tunnel", { method: "POST", body: JSON.stringify({ on }) }),
   login: (password: string) => req("/api/login", { method: "POST", body: JSON.stringify({ password }) }),
   logout: () => req("/api/logout"),
@@ -164,6 +169,28 @@ export const api = {
     return req<{ entries: AuditEntry[] }>(`/api/audit?${params.toString()}`).then((r) => r.entries);
   },
   revokeMcpToken: (slug: string) => req<{ ok: boolean; revoked: number }>(`/api/bots/${encodeURIComponent(slug)}/mcp-token/revoke`, { method: "POST", body: "{}" }),
+  autoPairMachine: (environmentId: string) => req<{ environmentId: string; baseUrl: string }>(`/api/machines/${encodeURIComponent(environmentId)}/auto-pair`, { method: "POST", body: "{}" }),
+  autoPairAllMachines: () => req<{ paired: Array<{ environmentId: string; baseUrl: string }> }>("/api/machines/auto-pair", { method: "POST", body: "{}" }),
+  handoffOptions: (threadId: string, environmentId?: string) => {
+    const params = new URLSearchParams({ threadId });
+    if (environmentId) params.set("environmentId", environmentId);
+    return req<{ supported: boolean; options: Array<{ environmentId: string; label: string; reachable?: boolean; projects?: Array<{ id: string; title: string; workspaceRoot?: string; matching?: boolean }> }> }>(`/api/handoff/options?${params.toString()}`, { cache: "no-store" });
+  },
+  handoffStart: (input: { sourceEnvironmentId?: string; threadId: string; targetEnvironmentId: string; projectId?: string; turnItemId?: string; botSlug?: string }) =>
+    req<{ handoff: { state: string; targetEnvironmentId?: string; targetProjectId?: string; targetThreadId?: string; error?: string | null }; bot?: Bot }>("/api/handoff/start", { method: "POST", body: JSON.stringify(input) }),
+  handoffCancel: (input: { environmentId?: string; threadId: string; turnItemId?: string }) =>
+    req("/api/handoff/cancel", { method: "POST", body: JSON.stringify(input) }),
+  handoffAdopt: (input: { environmentId?: string; threadId: string }) =>
+    req("/api/handoff/adopt", { method: "POST", body: JSON.stringify(input) }),
+  failoverBot: (slug: string, input: { targetEnvironmentId?: string; userMessage?: string } = {}) =>
+    req<{ bot: Bot; threadId: string; projectId: string; target: { environmentId: string; label: string } }>(`/api/bots/${encodeURIComponent(slug)}/failover`, { method: "POST", body: JSON.stringify(input) }),
+  snapshotBot: (slug: string) =>
+    req<{ ok: boolean; bytes?: number; reason?: string }>(`/api/bots/${encodeURIComponent(slug)}/snapshot`, { method: "POST", body: "{}" }),
+  clusterStatus: () => req<{ enabled: boolean; clusterId?: string; peers: Array<{ id: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null }>; activeJoinCode?: { expiresAt: string } | null }>("/api/cluster/status", { cache: "no-store" }),
+  clusterCreateJoinCode: () => req<{ code: string; expiresAt: string; clusterId: string }>("/api/cluster/join-code", { method: "POST", body: "{}" }),
+  clusterJoin: (peerUrl: string, code: string) => req<{ clusterId: string; peer: { id: string; label: string; url: string }; synced: { pulled: number; pushed: number; error?: string } }>("/api/cluster/join", { method: "POST", body: JSON.stringify({ peerUrl, code }) }),
+  clusterSync: () => req<{ results: Array<{ peer: string; pulled: number; pushed: number; error?: string }> }>("/api/cluster/sync", { method: "POST", body: "{}" }),
+  clusterRemovePeer: (peer: string) => req<{ peers: Array<{ id: string; label: string; url: string }> }>("/api/cluster/peers", { method: "DELETE", body: JSON.stringify({ peer }) }),
 };
 
 /** The JSON request helper `api` uses, shared with modules that own their own routes. */

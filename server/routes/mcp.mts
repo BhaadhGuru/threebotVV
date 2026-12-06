@@ -31,30 +31,45 @@ export function createMcpRoutes({ mcp, events, send, readBody, requireJson }: {
   };
   const changed = (scope: string) => events.emit("mcp", { action: "changed", scope });
 
-  router.get("/api/mcp", safe(() => mcp.list()));
-  router.put(new RegExp(`^/api/mcp/servers/${NAME}$`), safe(async ({ req, match }) => {
-    const result = await mcp.save(match![1], await body(req));
+  const envOf = (url: URL) => url.searchParams.get("environmentId") || undefined;
+
+  router.get("/api/mcp", safe(({ url }) => mcp.list(envOf(url))));
+  router.put(new RegExp(`^/api/mcp/servers/${NAME}$`), safe(async ({ req, url, match }) => {
+    const result = await mcp.save(match![1], await body(req), envOf(url));
     changed("environment");
     return result;
   }));
-  router.delete(new RegExp(`^/api/mcp/servers/${NAME}$`), safe(async ({ match }) => {
-    const result = await mcp.save(match![1], null);
+  router.delete(new RegExp(`^/api/mcp/servers/${NAME}$`), safe(async ({ url, match }) => {
+    const result = await mcp.save(match![1], null, envOf(url));
     changed("environment");
     return result;
   }));
-  router.put(new RegExp(`^/api/mcp/projects/${PROJECT}/servers/${NAME}$`), safe(async ({ req, match }) => {
-    const result = await mcp.saveProject(match![1], match![2], await body(req));
+  router.put(new RegExp(`^/api/mcp/projects/${PROJECT}/servers/${NAME}$`), safe(async ({ req, url, match }) => {
+    const result = await mcp.saveProject(match![1], match![2], await body(req), envOf(url));
     changed(match![1]);
     return result;
   }));
-  router.delete(new RegExp(`^/api/mcp/projects/${PROJECT}/servers/${NAME}$`), safe(async ({ match }) => {
-    const result = await mcp.saveProject(match![1], match![2], null);
+  router.delete(new RegExp(`^/api/mcp/projects/${PROJECT}/servers/${NAME}$`), safe(async ({ url, match }) => {
+    const result = await mcp.saveProject(match![1], match![2], null, envOf(url));
     changed(match![1]);
     return result;
   }));
-  router.get(new RegExp(`^/api/mcp/projects/${PROJECT}/effective$`), safe(async ({ match }) => ({ servers: await mcp.effective({ projectId: match![1] }) })));
+  router.get(new RegExp(`^/api/mcp/projects/${PROJECT}/effective$`), safe(async ({ url, match }) => ({ servers: await mcp.effective({ projectId: match![1] }, envOf(url)) })));
   router.get(/^\/api\/mcp\/machines\/([a-zA-Z0-9_-]{1,128})$/, safe(async ({ url, match }) => mcp.linked(match![1], url.searchParams.get("projectId") || undefined)));
-  router.post(/^\/api\/mcp\/sign-in\/(start|complete|check)$/, safe(async ({ req, match }) => mcp.signIn(match![1] as "start" | "complete" | "check", await body(req))));
+  router.post("/api/mcp/sync", safe(async ({ req }) => {
+    const input = await body(req);
+    const result = await mcp.syncToFleet(input);
+    changed("fleet");
+    return result;
+  }));
+  router.get("/api/mcp/gateway", safe(({ url }) => mcp.gatewayServers(envOf(url))));
+  router.post(/^\/api\/mcp\/gateway\/(start|complete|sign-out)$/, safe(async ({ req, url, match }) => {
+    const step = match![1] === "sign-out" ? "signOut" : match![1] as "start" | "complete";
+    const result = await mcp.gatewaySignIn(step, { ...(await body(req)), environmentId: envOf(url) });
+    changed("gateway");
+    return result;
+  }));
+  router.post(/^\/api\/mcp\/sign-in\/(start|complete|check)$/, safe(async ({ req, url, match }) => mcp.signIn(match![1] as "start" | "complete" | "check", { ...(await body(req)), environmentId: envOf(url) })));
 
   return { handle: router.handle };
 }

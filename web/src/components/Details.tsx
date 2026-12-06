@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowLeft, Brain, ChevronsRight, ChevronLeft, ChevronRight, CircleUser, Clock, FileText, Folder, Library as LibraryIcon, Monitor, Play, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRightLeft, Brain, ChevronsRight, ChevronLeft, ChevronRight, CircleUser, Clock, FileText, Folder, Library as LibraryIcon, Monitor, Play, Plus, Trash2 } from "lucide-react";
+import { api } from "../lib/api";
 import { ModelLabel, ModelPicker, modelDisplayName } from "./ModelPicker";
 import { CodingWorkRows } from "./MachinesPane";
 import { BotMcpSection } from "./McpServers";
@@ -16,7 +17,7 @@ import { AuditTimeline } from "./AuditTimeline";
 import { subagentStatus, threadIdentity } from "../lib/threadFamily";
 import { AvatarEditorDialog } from "./AvatarEditor";
 import { IconButton, Pill, Switch } from "./ui";
-import { botStatus, botThreadStatus, openDialog, refreshRoutineAlerts, refreshRoutineRuns, selectThread, setDetailsOpen, toast, updateBot, updateRoutineAlerts, useApp, setBotModel } from "../store";
+import { botMainThreadKey, botStatus, botThreadStatus, openDialog, refreshBots, refreshRoutineAlerts, refreshRoutineRuns, selectThread, setDetailsOpen, toast, updateBot, updateRoutineAlerts, useApp, setBotModel } from "../store";
 import { sharedObjects } from "../lib/objectAvatars";
 import { useAvatarDrawing } from "./useAvatarDrawing";
 import { ComputerScreen, DesktopCard, useBotTabs, useDesktop } from "./Computer";
@@ -188,6 +189,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
             {!showRoutines && !archived && <ModelSection bot={bot} threadId={threadId} />}
             {!showRoutines && !archived && <ConnectedAppsSection bot={bot} />}
             {!showRoutines && !archived && threadId === bot.mainThreadId && <BotMcpSection bot={bot} />}
+            {!showRoutines && !archived && (threadId === bot.mainThreadId || threadId === botMainThreadKey(bot)) && <BotMachineSection bot={bot} />}
             {!showRoutines && !archived && threadId === bot.mainThreadId && <CodingWorkSection bot={bot} />}
             {!showRoutines && !archived && <BotUsageLine bot={bot} />}
             {!showRoutines && threadId && <ThreadFamily bot={bot} threadId={threadId} />}
@@ -247,6 +249,74 @@ function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | null }) 
     ? t3.dispatch({ type: "thread.model-selection.set", threadId, modelSelection: selection })
     : setBotModel(bot.slug, selection)).catch((error: unknown) => toast(error instanceof Error ? error.message : "Couldn't change the model"));
   return <div className="details-model"><Section title="Model"><div className="flex min-h-11 items-center rounded-2xl bg-card px-2.5 py-1.5"><ModelPicker value={model} onChange={change} /></div></Section></div>;
+}
+
+/** Which machine hosts this Bot right now, plus native T3 ThreadHandoff ("Move to machine…"). */
+function BotMachineSection({ bot }: { bot: Bot }) {
+  const machines = useApp((s) => s.machines);
+  const [target, setTarget] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!machines || machines.length < 2) return null;
+  const activeId = bot.activeEnvironmentId ?? bot.environmentId ?? "local";
+  const current = machines.find((m) => m.environmentId === activeId || (activeId === "local" && m.local));
+  const others = machines.filter((m) => m.status === "online" && m.environmentId !== current?.environmentId && (m.route === "local" || m.route === "direct" || m.route === "linked"));
+  const offline = Boolean(current && current.status !== "online");
+
+  const moveBot = async () => {
+    const dest = target || others[0]?.environmentId;
+    if (!dest || !bot.mainThreadId) return;
+    setBusy(true);
+    try {
+      const sourceEnv = current?.local ? undefined : current?.environmentId;
+      await api.handoffStart({ sourceEnvironmentId: sourceEnv, threadId: bot.mainThreadId, targetEnvironmentId: dest, botSlug: bot.slug });
+      toast(`Moved ${bot.name} to ${others.find((m) => m.environmentId === dest)?.label ?? dest}`);
+      await refreshBots();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Couldn't move Bot");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const failover = async () => {
+    const dest = target || others.find((m) => m.route === "local" || m.route === "direct")?.environmentId;
+    setBusy(true);
+    try {
+      const res = await api.failoverBot(bot.slug, dest ? { targetEnvironmentId: dest } : {});
+      toast(`${bot.name} is now active on ${res.target.label}`);
+      await refreshBots();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Couldn't fail over Bot");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <div className="details-machine"><Section title="Active machine">
+    <div className="rounded-2xl bg-card px-3.5 py-3">
+      <div className="flex items-center justify-between gap-2 text-[13.5px]">
+        <span className="font-medium">{current?.label ?? "This machine"}</span>
+        <span className="text-[12px] text-muted">{offline ? "Offline" : "Online"}</span>
+      </div>
+      {!bot.adopted && others.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <select aria-label="Destination machine" value={target || others[0].environmentId} onChange={(e) => setTarget(e.target.value)}
+            className="h-8 flex-1 rounded-lg border border-line bg-elevated px-2 text-[12.5px] outline-none">
+            {others.map((m) => <option key={m.environmentId} value={m.environmentId}>{m.label}</option>)}
+          </select>
+          {offline ? (
+            <Pill variant="soft" disabled={busy} onClick={() => void failover()}>
+              {busy ? "Continuing…" : "Continue here"}
+            </Pill>
+          ) : (
+            <Pill variant="soft" disabled={busy || !bot.mainThreadId} onClick={() => void moveBot()} title="Move this Bot's conversation and workspace via T3 Thread Handoff">
+              <ArrowRightLeft size={13} /> {busy ? "Moving…" : "Move"}
+            </Pill>
+          )}
+        </div>
+      )}
+    </div>
+  </Section></div>;
 }
 
 /** This Bot's own "Where coding work runs", over the default in Settings → Machines. Shown once other machines exist. */

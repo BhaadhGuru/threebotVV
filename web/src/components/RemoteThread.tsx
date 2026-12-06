@@ -1,17 +1,17 @@
-// A thread on another machine that Threebot reaches only through T3's link (route "linked"): T3
-// forwards tool calls there, not a live connection, so this reads the conversation's messages over
-// the gateway every few seconds and sends with t3_thread_send. Machines with a direct route (paired
-// in Settings → Machines, or T3_ENVIRONMENTS_FILE) open in the normal live chat instead.
+// A thread on another machine that Threebot reaches through T3's link (route "linked"):
+// prefers T3's native live thread stream (`peerLinks.subscribeThread` via SSE) when available,
+// falling back to bounded polling (`t3_thread_read`). Offers 1-click direct pairing (`peerLinks.pairClient`)
+// to upgrade to a full live chat with workspace files and images.
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, Send } from "lucide-react";
+import { ChevronLeft, Send, Sparkles } from "lucide-react";
 import clsx from "clsx";
 import { api, type RemoteItem, type RemoteRead } from "../lib/api";
 import { threadTarget } from "../lib/t3";
 import type { Bot } from "../lib/types";
 import { RichMarkdown } from "./RichMarkdown";
 import { MachineBadge } from "./MachineBadge";
-import { IconButton, Spinner } from "./ui";
-import { machineOf, openDialog, selectThread, useApp } from "../store";
+import { IconButton, Pill, Spinner } from "./ui";
+import { loadMachines, machineOf, openDialog, selectThread, toast, useApp } from "../store";
 
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
@@ -25,12 +25,60 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [pairing, setPairing] = useState(false);
+  const [streaming, setStreaming] = useState(false);
   const position = useRef<number | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [refresh, setRefresh] = useState(0);
 
-  useEffect(() => { position.current = null; setItems([]); setThread(null); setLoaded(false); setError(null); }, [threadId]);
+  useEffect(() => { position.current = null; setItems([]); setThread(null); setLoaded(false); setError(null); setStreaming(false); }, [threadId]);
+
+  // Prefer T3's native live linked thread stream (`linkThreadStream`) when available; fall back to polling on error.
   useEffect(() => {
+    if (!machine?.canStreamLinked || typeof EventSource === "undefined") return;
+    let closed = false;
+    const es = new EventSource(`/api/machines/${encodeURIComponent(environmentId)}/threads/${encodeURIComponent(target.threadId)}/stream`);
+    es.addEventListener("hello", () => { if (!closed) { setStreaming(true); setError(null); } });
+    es.addEventListener("item", (ev) => {
+      if (closed) return;
+      try {
+        const msg = JSON.parse((ev as MessageEvent).data);
+        if (msg?.kind === "snapshot" && msg.snapshot) {
+          if (msg.snapshot.thread) {
+            const t = msg.snapshot.thread;
+            setThread({ threadId: String(t.id ?? target.threadId), title: String(t.title ?? "Thread"), status: String(t.status ?? "idle"), itemCount: Number(t.itemCount ?? 0), activeRunId: t.activeRunId ?? null, updatedAt: String(t.updatedAt ?? new Date().toISOString()) });
+          }
+          const raw = (msg.snapshot.visibleTurnItems ?? msg.snapshot.turnItems ?? []) as Array<Record<string, unknown>>;
+          const next: RemoteItem[] = raw
+            .filter((i) => i?.type === "user_message" || i?.type === "assistant_message")
+            .map((i, idx) => ({ itemId: String(i.id ?? idx), type: i.type as RemoteItem["type"], position: Number(i.position ?? idx), status: String(i.status ?? "completed"), text: String(i.text ?? "") }));
+          if (next.length) setItems(next);
+          setLoaded(true);
+        } else if (msg?.kind === "turnItem.upserted" && msg.item) {
+          const i = msg.item;
+          if (i.type === "user_message" || i.type === "assistant_message") {
+            setItems((current) => {
+              const byId = new Map(current.map((item) => [item.itemId, item]));
+              byId.set(String(i.id), { itemId: String(i.id), type: i.type, position: Number(i.position ?? byId.size), status: String(i.status ?? "running"), text: String(i.text ?? "") });
+              return [...byId.values()].sort((a, b) => a.position - b.position);
+            });
+          }
+        } else if (msg?.kind === "thread.updated" && msg.thread) {
+          const t = msg.thread;
+          setThread((prev) => ({ threadId: String(t.id ?? target.threadId), title: String(t.title ?? prev?.title ?? "Thread"), status: String(t.status ?? "idle"), itemCount: Number(t.itemCount ?? prev?.itemCount ?? 0), activeRunId: t.activeRunId ?? null, updatedAt: String(t.updatedAt ?? new Date().toISOString()) }));
+        }
+      } catch { /* ignore malformed stream events */ }
+    });
+    es.onerror = () => {
+      if (closed) return;
+      es.close();
+      setStreaming(false);
+    };
+    return () => { closed = true; es.close(); setStreaming(false); };
+  }, [environmentId, target.threadId, machine?.canStreamLinked]);
+
+  useEffect(() => {
+    if (streaming) return;
     let stopped = false;
     let timer: number | undefined;
     const poll = async () => {
@@ -58,7 +106,7 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
     };
     void poll();
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [environmentId, target.threadId, refresh]);
+  }, [environmentId, target.threadId, refresh, streaming]);
   useEffect(() => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }, [items.length]);
 
   const send = async () => {
@@ -68,6 +116,18 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
     try { await api.sendRemote(environmentId, target.threadId, text); setDraft(""); setRefresh((n) => n + 1); }
     catch (e) { setError(e instanceof Error ? e.message : "Couldn't send"); }
     finally { setSending(false); }
+  };
+  const autoConnect = async () => {
+    setPairing(true);
+    try {
+      await api.autoPairMachine(environmentId);
+      toast(`Connected directly to ${machine?.label ?? "machine"}`);
+      await loadMachines(true);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't connect directly");
+    } finally {
+      setPairing(false);
+    }
   };
   const working = !!thread && ACTIVE.has(thread.status);
   const back = () => onBack ? onBack() : selectThread(bot, bot.mainThreadId ?? threadId);
@@ -81,9 +141,17 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
       </header>
       <div ref={scroller} className="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <div className="mx-auto flex max-w-[760px] flex-col">
-          <p className="my-3 rounded-xl border border-line px-3 py-2 text-[12.5px] text-muted">
-            Read through T3's link to {machine?.label ?? "another machine"}. Files and pictures from its workspace show once you <button className="underline" onClick={() => { useApp.setState({ settingsPane: "machines" }); openDialog("settings"); }}>pair it directly</button>.
-          </p>
+          <div className="my-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line px-3 py-2 text-[12.5px] text-muted">
+            <span>
+              {streaming ? "Live stream" : "Read"} through T3's link to {machine?.label ?? "another machine"}. Files and pictures from its workspace show once you{" "}
+              <button className="underline" onClick={() => { useApp.setState({ settingsPane: "machines" }); openDialog("settings"); }}>pair it directly</button>.
+            </span>
+            {machine?.canAutoPair && (
+              <Pill variant="soft" disabled={pairing} onClick={() => void autoConnect()}>
+                <Sparkles size={13} /> {pairing ? "Connecting…" : "Connect directly"}
+              </Pill>
+            )}
+          </div>
           {!loaded && <div role="status" className="grid h-32 place-items-center"><Spinner /></div>}
           {error && <div role="alert" className="my-2 rounded-xl border border-line px-3 py-2 text-[13px] text-danger">{error}</div>}
           {items.length > 0 && items[0].position > 0 && <p className="mt-2 text-center text-[12px] text-muted">Showing the latest messages. Earlier ones are in T3 Code on {machine?.label ?? "that machine"}.</p>}

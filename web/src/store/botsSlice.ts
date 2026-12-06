@@ -4,8 +4,9 @@ import { DRAWING_OPTIONS, drawingModel, drawingPrompt, drawingResult, drawingTit
 import { rememberColor } from "../lib/recentColors";
 import { availableSections } from "../lib/sections";
 import { loadRoutineAlerts, loadRoutineRuns, saveRoutineAlerts, type RoutineRecord, type RoutineRunRef } from "../lib/routineAlerts";
-import { t3, threadClient, threadTarget, uuid, type StreamHandle } from "../lib/t3";
-import type { Bot, ModelSelection, ProjectShell, Run, Settings, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
+import { keepTasksOf, mergeTasks } from "../lib/remoteTasks";
+import { environmentT3, t3, threadClient, threadKey, threadTarget, uuid, type StreamHandle } from "../lib/t3";
+import type { Bot, Machine, ModelSelection, ProjectShell, Run, ScheduledTask, Settings, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
 import { deadline, GATEWAY_PATIENCE_MS, get, keepBoot, PREVIEWS_KEY, set, storeShared, useApp, type BotStatus, type State } from "./context";
 import { signedOut } from "./authSlice";
 import { forgetThreadCopy, interrupt, sendMessage, threadArrives } from "./threadsSlice";
@@ -122,30 +123,81 @@ export async function previewForThread(thread: ThreadShell): Promise<ThreadPrevi
 }
 
 let taskSub: StreamHandle | null = null;
+/** This machine's routines. The ones paired machines sent stay in the list (syncRemoteTasks keeps those). */
 export function subscribeTasks() {
   taskSub?.cancel();
-  taskSub = t3.stream("scheduledTasks.subscribe", {}, (it) => set({ tasks: it.tasks ?? [] }));
+  taskSub = t3.stream("scheduledTasks.subscribe", {}, (it) => set((s) => ({ tasks: mergeTasks(s.tasks, undefined, it.tasks ?? []) })));
 }
 
+type RemoteTaskSub = { handle: StreamHandle | null; cleanup: () => void };
+const remoteTaskSubs = new Map<string, RemoteTaskSub>();
+/**
+ * Routines on every online, directly paired machine, through that machine's own T3 and tagged with its
+ * `environmentId`. A machine that goes offline keeps its last list; one that is no longer paired takes
+ * its routines with it. Called with each fresh list of machines.
+ */
+export function syncRemoteTasks(machines: Machine[] | null | undefined) {
+  const direct = (machines ?? []).filter((machine) => !machine.local && machine.route === "direct");
+  const online = new Set(direct.filter((machine) => machine.status === "online").map((machine) => machine.environmentId));
+  for (const [envId, sub] of remoteTaskSubs) {
+    if (online.has(envId)) continue;
+    remoteTaskSubs.delete(envId);
+    sub.handle?.cancel();
+    sub.cleanup();
+  }
+  const kept = keepTasksOf(get().tasks, new Set(direct.map((machine) => machine.environmentId)));
+  if (kept !== get().tasks) set({ tasks: kept });
+  for (const envId of online) {
+    if (remoteTaskSubs.has(envId)) continue;
+    const client = environmentT3(envId);
+    const open = () => {
+      sub.handle?.cancel();
+      sub.handle = client.stream("scheduledTasks.subscribe", {}, (it) => {
+        // A stream cancelled above can still deliver what was already on the wire.
+        if (remoteTaskSubs.get(envId) === sub) set((s) => ({ tasks: mergeTasks(s.tasks, envId, it.tasks ?? []) }));
+      });
+    };
+    // The first connect already sends the stream below; only a socket that replaced it needs a new one.
+    const sub: RemoteTaskSub = { handle: null, cleanup: client.onReconnect(() => { if (remoteTaskSubs.get(envId) === sub && !sub.handle?.live()) open(); }) };
+    remoteTaskSubs.set(envId, sub);
+    open();
+  }
+}
+
+/** The T3 that owns a routine: a paired machine's routine never goes to this machine's T3. */
+const taskClient = (id: string) => environmentT3(get().tasks.find((task: ScheduledTask) => task.id === id)?.environmentId);
+
 export async function setTaskEnabled(id: string, enabled: boolean) {
-  await t3.call("scheduledTasks.setEnabled", { id, enabled });
+  await taskClient(id).call("scheduledTasks.setEnabled", { id, enabled });
 }
 
 export async function runTaskNow(id: string) {
-  await t3.call("scheduledTasks.runNow", { id });
+  await taskClient(id).call("scheduledTasks.runNow", { id });
 }
 
 export async function deleteTask(id: string) {
-  await t3.call("scheduledTasks.delete", { id });
+  await taskClient(id).call("scheduledTasks.delete", { id });
 }
 
 // ---------- selectors ----------
+/** The active thread key for a Bot, scoped to its active environment when hosted on another machine. */
+export function botMainThreadKey(bot: Pick<Bot, "mainThreadId" | "environmentId" | "activeEnvironmentId">): string | null {
+  if (!bot.mainThreadId) return null;
+  const env = bot.activeEnvironmentId ?? bot.environmentId;
+  return env && env !== "local" ? threadKey({ environmentId: env, threadId: bot.mainThreadId }) : bot.mainThreadId;
+}
+
 export function botProject(bot: Bot, s = get()) {
-  return bot.projectId ? s.projects[bot.projectId] : undefined;
+  if (!bot.projectId) return undefined;
+  const env = bot.activeEnvironmentId ?? bot.environmentId;
+  const scoped = env && env !== "local" ? s.projects[threadKey({ environmentId: env, threadId: bot.projectId })] : undefined;
+  return scoped ?? s.projects[bot.projectId];
 }
 
 export function mainThread(bot: Bot, s = get()) {
-  return bot.mainThreadId ? s.threads[bot.mainThreadId] : undefined;
+  if (!bot.mainThreadId) return undefined;
+  const key = botMainThreadKey(bot);
+  return (key ? s.threads[key] : undefined) ?? s.threads[bot.mainThreadId];
 }
 
 export function botReferenceKey(bot: Bot) {
@@ -209,11 +261,13 @@ function mutateBots<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
-export async function createBot(input: { name: string; label?: string; instructions?: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarDefinition?: unknown; model?: ModelSelection | null; section?: string | null; primary?: boolean }) {
+/** `environmentId`: the machine to host the Bot on; absent (or "local") is this one. */
+export async function createBot(input: { name: string; label?: string; instructions?: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarDefinition?: unknown; model?: ModelSelection | null; section?: string | null; primary?: boolean; environmentId?: string | null }) {
   const model = input.model ?? defaultModel();
   if (!model) throw new Error("No agent provider is ready on T3");
   const bot = await mutateBots(async () => {
-    const created = await api.createBot({ ...input, section: input.section ?? null, model });
+    const { environmentId, ...rest } = input;
+    const created = await api.createBot({ ...rest, section: input.section ?? null, model, ...(environmentId && environmentId !== "local" ? { environmentId } : {}) });
     if (isCustomColor(input.color)) rememberColor(input.color);
     publishBots(await api.bots());
     if (!created.mainThreadId) throw new Error("The Bot was created but T3 didn't start its conversation");
@@ -243,10 +297,12 @@ export function updateBot(slug: string, patch: Partial<Bot>) {
   });
 }
 
-export async function adoptProject(input: { projectId: string; threadId: string | null; name: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarDefinition?: unknown; primary?: boolean }) {
+/** `environmentId`: the machine the project is on; absent (or "local") is this one. */
+export async function adoptProject(input: { projectId: string; threadId: string | null; name: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarDefinition?: unknown; primary?: boolean; environmentId?: string | null }) {
   const model = defaultModel();
   const bot = await mutateBots(async () => {
-    const created = await api.adoptProject({ ...input, section: null, model });
+    const { environmentId, ...rest } = input;
+    const created = await api.adoptProject({ ...rest, section: null, model, ...(environmentId && environmentId !== "local" ? { environmentId } : {}) });
     if (isCustomColor(input.color)) rememberColor(input.color);
     publishBots(await api.bots());
     if (!created.mainThreadId) throw new Error("The Bot was made but T3 didn't start its conversation");

@@ -13,7 +13,7 @@ import {
 } from "../lib/t3";
 import { forgetRecords, readView, ROOM_VIEW_BYTES, writeView } from "../lib/threadCache";
 import { agentStatus, isProjectEnrichment } from "../lib/threadFamily";
-import type { Bot, ProjectShell, Run, RuntimeRequest, ScheduledTask, Subagent, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
+import type { Bot, Machine, ProjectShell, Run, RuntimeRequest, ScheduledTask, Subagent, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
 import { get, set, storeShared, useApp, type Attachment, type ThreadData } from "./context";
 import { botReferenceKey, isSnoozed, previewForThread, refreshPreviews, schedulePreviews } from "./botsSlice";
 import { linkedOnly } from "./authSlice";
@@ -22,7 +22,89 @@ import { select, toast } from "./uiSlice";
 export { t3http, environmentT3, environmentHttp, threadClient, threadKey, threadTarget };
 
 let shellSub: StreamHandle | null = null;
-const mainThreadIds = (s: { bots: Record<string, Bot> }) => new Set(Object.values(s.bots).map((bot) => bot.mainThreadId));
+const remoteShellSubs = new Map<string, { handle: StreamHandle; cleanup: () => void }>();
+const mainThreadIds = (s: { bots: Record<string, Bot> }) => new Set(Object.values(s.bots).flatMap((bot) => {
+  if (!bot.mainThreadId) return [];
+  const env = bot.activeEnvironmentId ?? bot.environmentId;
+  return env && env !== "local" ? [bot.mainThreadId, threadKey({ environmentId: env, threadId: bot.mainThreadId })] : [bot.mainThreadId];
+}));
+
+/** Maintain live shell subscriptions for every online directly paired remote T3 environment. */
+export function syncRemoteShells(machines: Machine[] | null | undefined) {
+  const activeDirect = new Set(
+    (machines ?? [])
+      .filter((m) => !m.local && m.route === "direct" && m.status === "online")
+      .map((m) => m.environmentId),
+  );
+  // Stop streams for environments that went offline, unpaired, or disappeared.
+  for (const [envId, sub] of remoteShellSubs) {
+    if (!activeDirect.has(envId)) {
+      sub.handle.cancel();
+      sub.cleanup();
+      remoteShellSubs.delete(envId);
+    }
+  }
+  const scopeKey = (envId: string, id: string) => threadKey({ environmentId: envId, threadId: id });
+  for (const envId of activeDirect) {
+    if (remoteShellSubs.has(envId)) continue;
+    const client = environmentT3(envId);
+    const open = () => {
+      const existing = remoteShellSubs.get(envId);
+      existing?.handle.cancel();
+      const handle = client.stream("orchestration.subscribeShell", { omitIdleSubagents: true }, (it) => {
+        if (it.kind === "snapshot") {
+          const snap = it.snapshot;
+          const projEntries = (snap.projects as ProjectShell[]).map((p) => [scopeKey(envId, p.id), { ...p, environmentId: envId }] as const);
+          if (isProjectEnrichment(it)) {
+            set((s) => ({ projects: { ...s.projects, ...Object.fromEntries(projEntries) } }));
+            return;
+          }
+          const threadEntries = listedThreads(snap.threads as ThreadShell[]).map((t) => [scopeKey(envId, t.id), { ...t, environmentId: envId }] as const);
+          set((s) => ({
+            projects: { ...s.projects, ...Object.fromEntries(projEntries) },
+            threads: { ...s.threads, ...Object.fromEntries(threadEntries) },
+          }));
+        } else if (it.kind === "project.updated") {
+          set((s) => ({ projects: { ...s.projects, [scopeKey(envId, it.project.id)]: { ...it.project, environmentId: envId } } }));
+        } else if (it.kind === "project.removed") {
+          set((s) => {
+            const projects = { ...s.projects };
+            delete projects[scopeKey(envId, it.projectId)];
+            return { projects };
+          });
+        } else if (it.kind === "thread.updated") {
+          if (isWorkflowStep(it.thread)) return;
+          const key = scopeKey(envId, it.thread.id);
+          const scoped: ThreadShell = { ...it.thread, environmentId: envId };
+          if (it.location === "archive") {
+            set((s) => ({ archivedThreads: { ...s.archivedThreads, [key]: scoped }, threads: { ...s.threads, [key]: scoped } }));
+            return;
+          }
+          set((s) => {
+            const archivedThreads = { ...s.archivedThreads };
+            delete archivedThreads[key];
+            return { archivedThreads, threads: { ...s.threads, [key]: scoped } };
+          });
+        } else if (it.kind === "thread.removed") {
+          const key = scopeKey(envId, it.threadId);
+          set((s) => {
+            const threads = { ...s.threads };
+            delete threads[key];
+            const archivedThreads = { ...s.archivedThreads };
+            delete archivedThreads[key];
+            return { threads, archivedThreads };
+          });
+        }
+      });
+      const current = remoteShellSubs.get(envId);
+      if (current) current.handle = handle;
+      else remoteShellSubs.set(envId, { handle, cleanup: () => {} });
+    };
+    const off = client.onReconnect(() => { if (remoteShellSubs.has(envId)) open(); });
+    remoteShellSubs.set(envId, { handle: { cancel: () => {}, done: Promise.resolve(), live: () => false }, cleanup: off });
+    open();
+  }
+}
 
 export function subscribeShell() {
   shellSub?.cancel();

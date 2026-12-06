@@ -8,9 +8,10 @@ import { vaultApi } from "../lib/vault";
 import { get, keepBoot, set, storeShared } from "./context";
 import { resumeGatewayEvents, startGatewayEvents } from "./events";
 import { notifyMcpChange } from "../lib/mcp";
-import { refreshBots, refreshRoutineAlerts, subscribeTasks } from "./botsSlice";
+import { refreshBots, refreshRoutineAlerts, subscribeTasks, syncRemoteTasks } from "./botsSlice";
 import { hydrateRooms, loadRoom, loadRooms, selectRoom } from "./roomsSlice";
-import { flushCache, flushPendingOutbox, loadArchivedThreads, resubscribeThreads, subscribeShell } from "./threadsSlice";
+import { rememberNodes } from "../lib/nodeFailover";
+import { flushCache, flushPendingOutbox, loadArchivedThreads, resubscribeThreads, subscribeShell, syncRemoteShells } from "./threadsSlice";
 import { openBotMap, openWork } from "./uiSlice";
 
 let booted = false;
@@ -274,6 +275,15 @@ export async function loadMachines(fresh = false) {
     const selected = get().selectedThreadId;
     const target = selected ? threadTarget(selected) : null;
     set({ machines: result.machines, ...(target && !target.environmentId && target.threadId !== selected ? { selectedThreadId: target.threadId } : {}) });
+    syncRemoteShells(result.machines);
+    syncRemoteTasks(result.machines);
+    // Remember peer Threebot URLs so this browser/PWA can fail over if this host goes down.
+    const nodes: Array<{ url: string; label: string; environmentId?: string }> = (result.machines ?? []).flatMap((m) =>
+      m.threebotUrl ? [{ url: m.threebotUrl, label: m.label, environmentId: m.environmentId }] : []);
+    if (typeof location !== "undefined" && location.origin.startsWith("http")) {
+      nodes.push({ url: location.origin, label: local?.label ?? location.hostname, environmentId: local?.environmentId });
+    }
+    if (nodes.length) rememberNodes(nodes);
   }
   return result;
 }

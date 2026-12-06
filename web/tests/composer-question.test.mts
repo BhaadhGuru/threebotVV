@@ -6,7 +6,7 @@ import { after, afterEach, beforeEach, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MessageChannel } from "node:worker_threads";
 import { Window } from "happy-dom";
-import { buildOnce, domWindow, entryChunk, isModule } from "./support.mts";
+import { buildOnce, domWindow, entryChunk } from "./support.mts";
 import type { Question } from "../src/lib/runtimeRequests.ts";
 import type { RuntimeRequest, TurnItem } from "../src/lib/types.ts";
 
@@ -22,7 +22,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.getComputedStyle = window.getComputedStyle.bind(window);
 
 const src = fileURLToPath(new URL("../src/", import.meta.url));
-const chatPath = `${src}components/Chat.tsx`;
+const chatPath = `${src}components/ChatComposer.tsx`;
 const bundle = await buildOnce({
   configFile: false, logLevel: "silent", define: { "process.env.NODE_ENV": '"development"' },
   plugins: [{
@@ -31,12 +31,11 @@ const bundle = await buildOnce({
     load: (id) => id === "\0composer-question" ? `
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
-      export { Composer } from ${JSON.stringify(chatPath)};
+      export { ChatComposer as Composer } from ${JSON.stringify(chatPath)};
       export { QuestionCard } from ${JSON.stringify(`${src}components/Cards.tsx`)};
       export { buildEntries } from ${JSON.stringify(`${src}lib/transcript.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined,
-    transform: (code, id) => isModule(id, chatPath) ? { code: `${code}\nexport { Composer };`, map: null } : undefined,
   }],
   ssr: { noExternal: true }, build: { ssr: "virtual:composer-question", write: false },
 });

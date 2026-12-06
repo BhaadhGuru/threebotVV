@@ -1,6 +1,5 @@
-// Bot gateway: serves the web app, guards it with a password, proxies T3 Code,
-// and reads/writes the small JSON files that describe Bots. No database.
-import { createPendingQueue, MAX_CLIENT_BUFFERED_BYTES, MAX_UPSTREAM_BUFFERED_BYTES, MAX_WS_PAYLOAD, messageBytes, sendWithin } from "./ws-limits.mts";
+// Serves the Threebot app, authenticates its clients, and connects Bots to their T3 environments.
+import { MAX_WS_PAYLOAD } from "./ws-limits.mts";
 import { createCloudTranscription, LIVE_CONNECT_MS, MAX_AUDIO_BYTES, MAX_LIVE_FRAME_BYTES, relayLiveDictation } from "./cloud-transcription.mts";
 import http, { type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from "node:net";
@@ -10,7 +9,7 @@ import { promises as fs, existsSync, readFileSync, unlinkSync, watch, writeFileS
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { WebSocketServer, WebSocket, type RawData } from "ws";
+import { WebSocketServer, WebSocket } from "ws";
 import { renderAgentsMd, mergeManaged, type TemplateSettings } from "./bot-template.mts";
 import { memorySignature, readMemoryFiles, readSnapshot, saveMemoryFile, writeTextAtomic, type MemorySnapshot } from "./memory.mts";
 import { memoryTidyPrompt, setMemoryTidy, type MemoryTidyFrequency } from "./memory-tidy.mts";
@@ -21,7 +20,7 @@ import { tokenForBot, tokenMatches } from "./bot-token.mts";
 import { createSiteIcons, normalizeDomain } from "./site-icons.mts";
 import { createCompressionCache, encodeBody, isCompressible, pickEncoding } from "./static-compression.mts";
 import { startProvisioner } from "./provisioner.mts";
-import { keepThreadsActive, settleQuietThreads } from "./auto-settle.mts";
+import { createBotEnvironments } from "./bot-environments.mts";
 import { archivedBotIdentities } from "./bot-identities.mts";
 import { createMainBotRegistry, type Bot, type BotPatch } from "./main-bot.mts";
 import { createBotMap, readBotMapThread } from "./bot-map.mts";
@@ -31,10 +30,21 @@ import {
   writeExcludeBlock, type AdoptedBot, type AdoptedFile,
 } from "./adopted-bots.mts";
 import { createHash } from "node:crypto";
-import { createEnvironmentRouter, environmentPath, type EnvironmentTarget } from "./environment-routes.mts";
+import { createEnvironmentRouter, environmentPath } from "./environment-routes.mts";
+import { createEnvironmentPool } from "./environment-pool.mts";
 import { createThreadLinkResolver } from "./thread-link.mts";
 import { createMachines, pairedRoutesFile, readRoutes, type Machine, type PeerLink } from "./machines.mts";
-import { createOutageAlerts, remoteThreads, type BotWork } from "./machine-alerts.mts";
+import { createHandoffService } from "./handoff.mts";
+import { ensureBotGitRepo } from "./bot-git.mts";
+import {
+  activeEnvironmentOf, buildContextSnapshot, executeBotFailover, pickFailoverTarget, writeContextSnapshot,
+} from "./bot-placement.mts";
+import { createNodeSync, isAllowedSyncPath } from "./node-sync.mts";
+import {
+  adoptRemoteProject, createRemoteBotOnEnvironment, listRemoteAdoptableProjects, remotePlacementPatch, takenProjects,
+} from "./remote-bots.mts";
+import { clearBotMcpViaT3, syncBotMcpViaT3 } from "./bot-mcp-t3.mts";
+import { createOutageAlerts } from "./machine-alerts.mts";
 import { createT3Mcp, T3ToolError } from "./t3-mcp.mts";
 import type { CodingWork } from "./bot-template.mts";
 import { accessTokenFrom, createAccessVerifier } from "./access.mts";
@@ -51,7 +61,7 @@ import { objectAvatarPatch } from "./object-avatars.mts";
 import { avatarColorPatch } from "../shared/avatar-color.mts";
 import { allowedOrigins, sameOriginRequest } from "./request-origin.mts";
 import { safeEqual } from "./safe-equal.mts";
-import { createAccessStore, createRemoteAccess, remoteAppOrigin } from "./remote-access.mts";
+import { createAccessStore, createRemoteAccess, createTailscale, remoteAppOrigin } from "./remote-access.mts";
 import {
   DEFAULT_UPDATE_INTERVAL_MS,
   DEFAULT_UPDATE_JITTER_RATIO,
@@ -64,7 +74,7 @@ import {
   startUpdater,
   updateLogger,
 } from "./release.mts";
-import { botThreadOwner, botThreads, busyBotThreads, createAutoUpdateStore, createAutoUpdater, versionInstalled, type BotThread } from "./auto-update.mts";
+import { botThreads, busyBotThreads, createAutoUpdateStore, createAutoUpdater, versionInstalled, type BotThread } from "./auto-update.mts";
 import { exposureConfig, landingPath, onTailnet, tailnetUserAllowed } from "./exposure.mts";
 import { createProjects } from "./projects.mts";
 import { createRooms } from "./rooms.mts";
@@ -75,25 +85,29 @@ import { createProjectRoutes } from "./projects-routes.mts";
 import { BETA_DEFAULTS, betaSettings, patchBeta, settleBetaDefaults, type SavedSettings } from "./beta.mts";
 import { applyChatPermissions } from "./chat-permissions.mts";
 import { aggregateTurnUsage, createTelemetry, MIN_T3_FOR_TOKENS, versionAtLeast, type PayloadInput } from "./telemetry.mts";
-import { accountsFromBuckets, createUsageLedger, nextScanWatermark, turnsFromProjection, usageDays, usageEntryFilter, type UsageEntry } from "./bot-usage.mts";
+import { withTimeout } from "./timeout.mts";
+import { createUsagePass, usageBotRoster } from "./usage-pass.mts";
+import { accountsFromBuckets, usageDays } from "./bot-usage.mts";
 import { AVATAR_BODY_LIMIT, avatarImagePatch, decodeAvatarImage, storeAvatarImage, readAvatarImage } from "./avatar-images.mts";
 import { APP_BADGE_URL, appBadgePng, botBadgePng, botFace, roomIdentity } from "./bot-icons.mts";
 import { desktopPatch } from "./desktop.mts";
 import { createEventStream } from "./routes/events.mts";
+import { createPreviewBroker } from "./preview-broker.mts";
+import { proxyT3, upgradeT3 } from "./t3-proxy.mts";
+import { createVaultRoutes } from "./routes/vault.mts";
 import { createAuthRoutes } from "./routes/auth.mts";
 import { createBotRoutes } from "./routes/bots.mts";
-import { createMachineRoutes } from "./routes/machines.mts";
+import { createClusterPeerRoutes, createMachineRoutes } from "./routes/machines.mts";
+import { createTailscaleServiceRoutes } from "./routes/tailscale-service.mts";
 import { createMcpRoutes } from "./routes/mcp.mts";
 import { createMcpServers } from "./mcp-servers.mts";
 import { createWebhookRoutes } from "./routes/webhooks.mts";
 import type { HttpError } from "./routes/router.mts";
-import { createDatabase } from "./db.mts";
+import { createDatabase, type AuditInput } from "./db.mts";
 import { createT3Adapter } from "./t3-adapter.mts";
 import { sandboxConfig } from "./sandbox.mts";
 import { addLocalProfile, createProfileT3Guard, editProfile, isLocalProfileRequest, profileConnections, profileDirectory, readProfiles, removeProfile, renewProfileToken, startProfileGateways } from "./profiles.mts";
 
-/** A browser tab as T3's preview.list reports it; only the fields used here. */
-type PreviewSession = { runtime?: string; tabId: string; navStatus?: { url?: string; title?: string } };
 /** A new Bot as the app posts it. objectAvatarPatch and decodeAvatarImage check the avatar fields. */
 type NewBot = {
   name?: string; label?: string; shape?: string; color?: string; material?: unknown; avatarDefinition?: unknown; avatarImage?: unknown;
@@ -172,14 +186,21 @@ cfg.botMcpUrl = (process.env.BOT_MCP_URL ?? `http://127.0.0.1:${cfg.port}/mcp/bo
 const tokenPath = process.env.T3_TOKEN_FILE
   ?? (existsSync(path.join(dataRoot, "t3-token")) ? path.join(dataRoot, "t3-token") : path.join(here, ".t3-token"));
 const token = (process.env.T3_TOKEN ?? readIfExists(tokenPath) ?? "").trim();
-if (!token) {
+const appDir = path.join(cfg.botsRoot, ".botapp");
+const routeFiles = [process.env.T3_ENVIRONMENTS_FILE, pairedRoutesFile(appDir)].filter((file): file is string => Boolean(file));
+async function configuredRoutes() {
+  const sources = await Promise.all(routeFiles.map((file) => readRoutes(file).catch(() => ({}))));
+  return sources.reduceRight<Awaited<ReturnType<typeof readRoutes>>>((routes, source) => Object.assign(routes, source), {});
+}
+const remoteOnly = process.env.THREEBOT_REMOTE_ONLY === "1" || (!token && Object.keys(await configuredRoutes()).length > 0);
+if (!token && !remoteOnly) {
   console.error("No T3 token: set T3_TOKEN or T3_TOKEN_FILE");
   process.exit(1);
 }
-const appDir = path.join(cfg.botsRoot, ".botapp");
 await fs.mkdir(appDir, { recursive: true });
-// Direct routes to other machines: T3_ENVIRONMENTS_FILE wins over the ones paired in Settings → Machines.
-const routeFiles = [process.env.T3_ENVIRONMENTS_FILE, pairedRoutesFile(appDir)];
+function requireLocalT3() {
+  if (remoteOnly) throw Object.assign(new Error("Local T3 is disabled in remote-only mode."), { status: 503 });
+}
 // The local T3's environment id, kept a minute: a thread ref may name this machine by its id.
 let localIdentity: { id: string | null; at: number } | null = null;
 async function localEnvironmentId() {
@@ -192,9 +213,25 @@ async function localEnvironmentId() {
 }
 const environmentRouter = createEnvironmentRouter({ local: { baseUrl: cfg.t3Url, token }, localId: localEnvironmentId, file: routeFiles });
 async function resolveEnvironment(environmentId: string | null | undefined) {
-  if ((!environmentId || environmentId === localIdentity?.id) && checkProfileT3) await checkProfileT3();
+  if (!environmentId || environmentId === localIdentity?.id) {
+    requireLocalT3();
+    if (checkProfileT3) await checkProfileT3();
+  }
   return environmentRouter(environmentId);
 }
+const localDescriptor = async () => {
+  if (remoteOnly) return null;
+  if (checkProfileT3) return checkProfileT3();
+  const response = await fetch(cfg.t3Url + "/.well-known/t3/environment", { signal: AbortSignal.timeout(5000) });
+  return response.ok ? response.json() : null;
+};
+const t3Adapter = createT3Adapter({ connect: t3rpc, descriptor: localDescriptor });
+const environmentPool = createEnvironmentPool({
+  localConnect: t3rpc,
+  localDescriptor,
+  localId: localEnvironmentId,
+  resolveEnvironment,
+});
 const pushStore = createPushStore({ file: path.join(appDir, "push.json") });
 const secretPath = path.join(appDir, "session-secret");
 if (!existsSync(secretPath)) await fs.writeFile(secretPath, randomBytes(32).toString("hex"), { mode: 0o600 });
@@ -212,25 +249,68 @@ if (!botMcpToken) {
   await fs.mkdir(path.dirname(botMcpTokenPath), { recursive: true });
   await fs.writeFile(botMcpTokenPath, botMcpToken + "\n", { mode: 0o600 });
 }
-const vault = createVault({ file: cfg.vaultFile, keyFile: cfg.vaultKeyFile });
+const nodeSync = createNodeSync({
+  botsRoot: cfg.botsRoot,
+  appDir,
+  vaultFile: cfg.vaultFile,
+  vaultKeyFile: cfg.vaultKeyFile,
+  sessionSecretFile: secretPath,
+  onJoined: async () => {
+    sessionSecret = (await fs.readFile(secretPath, "utf8")).trim();
+    await vault.reload();
+  },
+  beforeManifest: () => Promise.all([rooms.flushSnapshot(), projects.flushSnapshot()]),
+  applyFile: handleClusterApplied,
+});
+function syncAfter<Args extends unknown[], Result>(change: (...args: Args) => Promise<Result>) {
+  return async (...args: Args) => {
+    const result = await change(...args);
+    nodeSync.scheduleSync();
+    return result;
+  };
+}
+
+const vaultStore = createVault({ file: cfg.vaultFile, keyFile: cfg.vaultKeyFile });
+const vault = {
+  ...vaultStore,
+  create: syncAfter(vaultStore.create), update: syncAfter(vaultStore.update), remove: syncAfter(vaultStore.remove),
+  importItems: syncAfter(vaultStore.importItems), saveLogin: syncAfter(vaultStore.saveLogin),
+};
 const cloudTranscription = createCloudTranscription({ file: path.join(path.dirname(cfg.vaultKeyFile), "transcription.json"), keyFile: cfg.vaultKeyFile });
 const events = createEventStream();
 const db = createDatabase(path.join(appDir, "threebot.db"));
 db.migrateFromJson(appDir);
+function recordAudit(entry: AuditInput) {
+  try { db.recordAudit(entry); }
+  catch (error) { console.error("audit log", (error as Error).message); }
+}
 const sandbox = sandboxConfig();
 // The Projects board, shared by the user and every Bot. APP_URL makes the links Bots share absolute.
 const projectsFile = path.join(appDir, "projects.json");
-const projects = createProjects({ file: projectsFile, db });
+const projects = createProjects({ file: projectsFile, db, onChange: nodeSync.scheduleSync });
 // Rooms: a named conversation with several Bots. Each member answers in its own T3 room thread.
-const rooms = createRooms({ file: path.join(appDir, "rooms.json"), onChange: () => events.emit("rooms"), db });
+const rooms = createRooms({ file: path.join(appDir, "rooms.json"), onChange: () => { events.emit("rooms"); nodeSync.scheduleSync(); }, db });
 const launchDefaults = async () => {
   const settings = await settingsOrDefaults();
   return { runtimeMode: settings.autoReview === false ? "full-access" : "auto", model: settings.defaultModel ?? undefined };
 };
-/** The engine and the routes share one thin adapter over the reconnecting T3 client. */
+const {
+  botsByEnvironment, shellThreads, usageRoutines, environmentForRoomPayload, previewProjection,
+  botWorkOn, keepBotThreadsActive, settleBotThreads,
+} = createBotEnvironments({
+  pool: environmentPool, listBots: () => listBots(), rooms, localEnvironmentId, remoteOnly,
+  settleEnabled: async () => (await settingsOrDefaults()).beta.settleBotThreads,
+});
+/** The room engine and routes share one adapter over the multi-environment T3 pool. */
 const roomRpc = {
-  call: async (tag: string, payload: object) => (await t3rpc()).call(tag, payload),
-  dispatch: async (command: object) => (await t3rpc()).dispatch(command),
+  call: async (tag: string, payload: object) => {
+    const envId = await environmentForRoomPayload(payload as Record<string, unknown>);
+    return environmentPool.call(envId, tag, payload);
+  },
+  dispatch: async (command: object) => {
+    const envId = await environmentForRoomPayload(command as Record<string, unknown>);
+    return environmentPool.dispatch(envId, command);
+  },
 };
 const roomEngine = createRoomEngine({
   rooms,
@@ -261,7 +341,7 @@ const routineAlertRoutes = createRoutineAlertRoutes({
 });
 const threadMeta = createThreadMeta({ file: path.join(appDir, "thread-meta.json") });
 const threadPreviews = createThreadPreviews({
-  projection: async (threadId) => withTimeout((await withTimeout(t3rpc(), 10000, "T3 timed out")).call("orchestration.getThreadProjection", { threadId }), 15000, "T3 timed out"),
+  projection: previewProjection,
   nameFor: async () => {
     const names = new Map((await listBots()).map((bot) => [bot.mainThreadId, bot.name]));
     return (threadId) => names.get(threadId) ?? null;
@@ -349,9 +429,11 @@ async function closeTailnet() {
   dropUpgraded((socket) => socket.localPort === port);
   await new Promise<void>((resolve) => { listener.close(() => resolve()); listener.closeAllConnections?.(); });
 }
+const tailscale = createTailscale();
 const remoteAccess = createRemoteAccess({
   store: createAccessStore(path.join(appDir, "access.json")),
   home: dataRoot, localPort: cfg.port, urlFile: path.join(appDir, "tunnel-url"), exposure, envPassword: cfg.password, envTailnet, openTailnet, closeTailnet,
+  tailscale,
 });
 const cloudflareAccess = verifyAccess ? { emails: accessEmails, url: exposure.landingOnly ? null : remoteAppOrigin(appUrl) } : null;
 const accessStatus = async () => ({ ...(await remoteAccess.status()), cloudflareAccess, landingOnly: exposure.landingOnly, localOnly: secondaryProfile });
@@ -374,40 +456,6 @@ async function startSelfUpdate({ target, onExit }: { target?: string; onExit?: (
   updating = { version: latest!.version, startedAt: Date.now() };
   child.on("exit", (code) => { updating = null; if (process.platform !== "linux") onExit?.(latest!.version, code); });
   return { started: true, version: latest!.version };
-}
-
-/** The first item of a T3 subscription (its snapshot), then the subscription ends. */
-async function firstOf<T>(tag: string, payload: object, pick: (event: any) => T | undefined): Promise<T> {
-  const client = await withTimeout(t3rpc(), 10000, "T3 timed out");
-  let stream: ReturnType<T3Client["stream"]> | undefined;
-  return withTimeout(new Promise<T>((resolve, reject) => {
-    stream = client.stream(tag, payload, (event) => { const value = pick(event); if (value !== undefined) resolve(value); });
-    stream!.done.then(() => reject(new Error(`T3 ended ${tag}`)), reject);
-  }), 15000, "T3 timed out").finally(() => { try { stream?.cancel(); } catch {} });
-}
-const shellThreads = (omitIdleSubagents = true) => firstOf<(BotThread & { updatedAt?: string | null })[]>("orchestration.subscribeShell", { omitIdleSubagents }, (event) => event.kind === "snapshot" ? event.snapshot?.threads ?? [] : undefined);
-type UsageRoutine = { id?: string; projectId?: string | null; threadId?: string | null; threadMode?: string };
-const usageRoutines = () => firstOf<UsageRoutine[]>("scheduledTasks.subscribe", {}, (event) => Array.isArray(event.tasks) ? event.tasks : undefined);
-
-/** The dedicated room and linked routine threads of adopted Bots share the user's project. */
-async function usageBotRoster(bots: Bot[], tasks: UsageRoutine[] | null) {
-  const roomThreads = new Map<string, string[]>();
-  if (bots.some((bot) => bot.adopted)) {
-    for (const room of await rooms.list()) {
-      for (const { slug, threadId } of [...room.members, ...room.formerMembers]) {
-        if (!threadId) continue;
-        const owned = roomThreads.get(slug) ?? [];
-        owned.push(threadId);
-        roomThreads.set(slug, owned);
-      }
-    }
-  }
-  const routineThreads = new Map(tasks?.flatMap((task) => task.id && task.threadId ? [[task.id, task.threadId] as const] : []));
-  return bots.map((bot) => {
-    const ownedThreadIds = roomThreads.get(bot.slug) ?? [];
-    const routineThread = typeof bot.memoryTidyRoutineId === "string" ? routineThreads.get(bot.memoryTidyRoutineId) : undefined;
-    return { ...bot, ownedThreadIds: routineThread ? [...ownedThreadIds, routineThread] : ownedThreadIds };
-  });
 }
 
 /** The Bot threads a restart would interrupt, from one look at T3's thread list. */
@@ -444,7 +492,7 @@ async function collectUsageStats({ since, until }: { since: number; until: numbe
     const recent = threads.filter((thread) => (Date.parse(thread.updatedAt ?? "") || until) > since);
     const projections: unknown[] = [];
     const deadline = Date.now() + 60_000;
-    for (const thread of botThreads(recent, await usageBotRoster(bots, tasks)).slice(0, 200)) {
+    for (const thread of botThreads(recent, await usageBotRoster(bots, tasks, rooms)).slice(0, 200)) {
       if (Date.now() > deadline) break;
       const projection = await quietly(withTimeout(t3rpc(), 10000, "T3 timed out").then((client) => withTimeout(client.call("orchestration.getThreadProjection", { threadId: thread.id }), 15000, "T3 timed out")));
       if (projection) projections.push(projection);
@@ -462,71 +510,13 @@ async function collectUsageStats({ since, until }: { since: number; until: numbe
 
 // Settings › Usage: Bot token usage from a small ledger (counts only, mode 0600) that reads Bot thread
 // projections every 15 minutes, and T3's per-account totals read on demand. Nothing here may fail a pass.
-const usageLedger = createUsageLedger({ file: path.join(appDir, "usage", "ledger.json") });
-let usagePassAt = 0;
-let usageScannedAt = 0;
-let usagePassRunning = false;
-let includeUsageEntry: ((entry: UsageEntry) => boolean) | undefined;
-/** Failed projection reads per thread: after three, the thread stops holding the watermark back (it may be gone). */
-const usageReadFailures = new Map<string, number>();
-/** Records the finished provider turns of Bot threads changed since the last pass. Never throws. */
-async function refreshUsageLedger() {
-  if (usagePassRunning) return;
-  usagePassRunning = true;
-  try {
-    // The whole pass, discovery included, gets 60 s: no read may run past it.
-    const started = Date.now();
-    const deadline = started + 60_000;
-    const [bots, threads] = await Promise.all([listBots(), shellThreads(false).catch(() => null)]);
-    if (threads) {
-      const since = usageScannedAt || started - 7 * 24 * 60 * 60 * 1000;
-      const recent = threads.filter((thread) => (Date.parse(thread.updatedAt ?? "") || started) > since);
-      const sharedProjects = new Map(bots.flatMap((bot) => bot.adopted && bot.projectId ? [[bot.slug, bot.projectId] as const] : []));
-      const needsRoutines = bots.some((bot) => bot.adopted && bot.memoryTidyRoutineId);
-      const tasks = needsRoutines ? await usageRoutines().catch(() => null) : [];
-      const owner = botThreadOwner(await usageBotRoster(bots, tasks));
-      if (tasks) includeUsageEntry = usageEntryFilter(sharedProjects,
-        new Map(threads.map((thread) => [thread.id, { projectId: thread.projectId, owner: owner(thread)?.slug }])));
-      const { timezone } = await settingsOrDefaults();
-      const timeZone = timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const entries: UsageEntry[] = [];
-      // One pass reads at most 200 threads, oldest first, and gives up on the clock, like the usage-stats collector.
-      // Threads it doesn't read (failed, over the cap or the clock) hold the watermark back, so the next pass reads them.
-      const stamp = (thread: { updatedAt?: string | null }) => Date.parse(thread.updatedAt ?? "") || started;
-      const candidates = recent.flatMap((thread) => {
-        const bot = owner(thread);
-        return bot ? [{ thread, bot: bot.slug }] : [];
-      }).sort((a, b) => stamp(a.thread) - stamp(b.thread));
-      const results: { updatedAt: number; read: boolean }[] = [];
-      for (const [index, { thread, bot }] of candidates.entries()) {
-        const updatedAt = stamp(thread);
-        const left = deadline - Date.now();
-        if (index >= 200 || left <= 0) { results.push({ updatedAt, read: false }); continue; }
-        const read = withTimeout(t3rpc(), 10000, "T3 timed out").then((client) => withTimeout(client.call("orchestration.getThreadProjection", { threadId: thread.id }), 15000, "T3 timed out"));
-        const projection = await withTimeout(read, left, "usage pass out of time").catch(() => null);
-        // A read the pass's clock cut short isn't the thread's failure: it is simply read next pass.
-        if (!projection && Date.now() >= deadline) { results.push({ updatedAt, read: false }); continue; }
-        if (!projection) {
-          const failures = (usageReadFailures.get(thread.id) ?? 0) + 1;
-          usageReadFailures.set(thread.id, failures);
-          results.push({ updatedAt, read: failures >= 3 });
-          if (failures >= 3) usageReadFailures.delete(thread.id);
-          continue;
-        }
-        usageReadFailures.delete(thread.id);
-        results.push({ updatedAt, read: true });
-        entries.push(...turnsFromProjection(projection as Parameters<typeof turnsFromProjection>[0], { bot, timeZone }));
-      }
-      if (entries.length) { await usageLedger.add(entries); await usageLedger.save(); }
-      usageScannedAt = nextScanWatermark(usageScannedAt, results);
-    }
-    usagePassAt = Date.now();
-  } catch (error) {
-    console.log(`usage ledger: ${(error as Error).message ?? "refresh failed"}`.slice(0, 200));
-  } finally { usagePassRunning = false; }
-}
-setTimeout(() => void refreshUsageLedger(), 30_000).unref();
-setInterval(() => void refreshUsageLedger(), 15 * 60_000).unref();
+const usagePass = createUsagePass({
+  file: path.join(appDir, "usage", "ledger.json"), botsByEnvironment, shellThreads, usageRoutines, rooms,
+  timeZone: async () => (await settingsOrDefaults()).timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone,
+  projection: (env, threadId) => environmentPool.call(env, "orchestration.getThreadProjection", { threadId }),
+});
+setTimeout(() => void usagePass.refresh(), 30_000).unref();
+setInterval(() => void usagePass.refresh(), 15 * 60_000).unref();
 const passwordRequired = async () => Boolean(cfg.password) || (await remoteAccess.hasPassword());
 async function passwordMatches(password: string) {
   if (cfg.password) return safeEqual(password, cfg.password);
@@ -738,6 +728,7 @@ const mainBots = createMainBotRegistry({
     }
   },
   onBotChanged: async (bot) => {
+    nodeSync.scheduleSync();
     try { await writeAgentsMd(bot, await getSettings()); }
     catch (error) { console.error("refreshing Bot instructions failed", error); }
   },
@@ -816,7 +807,8 @@ function syncAntigravityBridge() {
   return antigravityBridge;
 }
 
-async function writeMcpConfig(dir: string, slug: string, adoption?: AdoptedBot, executorApproval?: Bot['executorApproval']) {
+const botMcpFingerprints = new Map<string, string>();
+async function writeMcpConfig(dir: string, slug: string, adoption?: AdoptedBot, executorApproval?: Bot['executorApproval'], t3Target?: { environmentId?: string | null; projectId?: string | null }) {
   await syncAntigravityBridge();
   const botToken = workspaceToken(slug);
   const servers: Record<string, McpServer> = { bot: { type: 'http', url: cfg.botMcpUrl, headers: { Authorization: `Bearer ${botToken}` } } };
@@ -826,6 +818,26 @@ async function writeMcpConfig(dir: string, slug: string, adoption?: AdoptedBot, 
     if (definition) servers.executor = definition;
   }
   catch { console.error('Executor credential unavailable; managed Executor MCP is disabled.'); }
+  // Sync into T3 Code's own projectSettingsOverrides when a projectId is known (works locally & remotely).
+  if (t3Target?.projectId && cfg.botMcpUrl) {
+    const key = `${t3Target.environmentId ?? "local"}:${t3Target.projectId}`;
+    const execDef = servers.executor?.url ? { type: servers.executor.type, url: servers.executor.url, headers: servers.executor.headers } : null;
+    const synced = await syncBotMcpViaT3({
+      pool: environmentPool,
+      environmentId: t3Target.environmentId ?? "local",
+      projectId: t3Target.projectId,
+      botMcpUrl: cfg.botMcpUrl,
+      botToken,
+      executor: execDef,
+      previousFingerprint: botMcpFingerprints.get(key),
+    }).catch(() => ({ managedByT3: false as const }));
+    if (synced.managedByT3) {
+      botMcpFingerprints.set(key, synced.fingerprint);
+      if (process.env.THREEBOT_T3_ONLY_MCP === "1" || (t3Target.environmentId && t3Target.environmentId !== "local")) {
+        return Boolean(servers.executor);
+      }
+    }
+  }
   if (adoption) return writeAdoptedMcpConfig(adoption, servers);
   const mcpPath = path.join(dir, ".mcp.json");
   const mcp = (await readJson(mcpPath, {})) ?? {};
@@ -924,7 +936,10 @@ async function writeAgentsMdInner(bot: Bot, settings: TemplateSettings, snapshot
   const adoption = bot.adopted ? (await readAdopted(cfg.botsRoot)).find((entry) => entry.slug === bot.slug) : undefined;
   if (bot.adopted && !adoption) return;
   const dir = bot.workspaceRoot;
-  const executorReady = await writeMcpConfig(dir, bot.slug, adoption, bot.executorApproval);
+  const executorReady = await writeMcpConfig(dir, bot.slug, adoption, bot.executorApproval, {
+    environmentId: bot.activeEnvironmentId ?? bot.environmentId,
+    projectId: bot.projectId,
+  });
   // Executor is only ready with a profile; skippedApps is only set on a Cloud profile.
   const executor = executorReady ? { kind: executorConfig.profile!.kind, publicUrl: executorConfig.profile!.publicUrl,
     organization: executorConfig.profile!.organization, skippedApps: (executorConfig.profile as ExecutorProfile & { skippedApps?: string[] }).skippedApps ?? [] } : null;
@@ -1028,6 +1043,9 @@ function startMemoryWatcher() {
   if (process.platform !== "win32") {
     try {
       const rootWatcher = watch(cfg.botsRoot, { recursive: true }, (_event, filename) => {
+        if (filename && (filename === ".botapp/shared-memory.md" || (!filename.startsWith(".botapp/") && isAllowedSyncPath(filename)))) {
+          nodeSync.scheduleSync();
+        }
         if (!filename || /(?:memory|AGENTS\.override\.md|AGENTS\.md|INSTRUCTIONS\.md|shared-memory\.md)/i.test(String(filename))) {
           schedule();
         }
@@ -1083,7 +1101,35 @@ async function createBot(input: NewBot) {
   }, { create: true });
   // The Bot's folder and managed block exist now; seed the owner's part before T3 starts a session.
   if (typeof input.instructions === "string" && input.instructions.trim()) await writeBotInstructions(bot, input.instructions);
-  await provisioner.runNow();
+  // Make the Bot folder a Git repo with an initial commit so T3's native ThreadHandoff works out of the box.
+  await ensureBotGitRepo(dir).catch(() => {});
+  const targetEnv = typeof (input as { environmentId?: unknown }).environmentId === "string"
+    ? String((input as { environmentId?: unknown }).environmentId).trim()
+    : "";
+  const localId = await localEnvironmentId().catch(() => null);
+  if (targetEnv && targetEnv !== "local" && targetEnv !== localId) {
+    const { machines: list } = await machines.list({ maxAge: 5_000 });
+    const settings = await settingsOrDefaults();
+    const runtimeMode = settings.autoReview === false ? "full-access" : "auto";
+    const remote = await createRemoteBotOnEnvironment({
+      pool: environmentPool,
+      targetEnvironmentId: targetEnv,
+      bot: { name: bot.name },
+      modelSelection: bot.model ?? settings.defaultModel,
+      runtimeMode,
+      workspaceRoot: dir,
+      machines: list,
+    });
+    const updated = await saveBot(slug, remotePlacementPatch({
+      environmentId: targetEnv,
+      projectId: remote.projectId,
+      mainThreadId: remote.mainThreadId,
+      policy: "portable",
+    }));
+    await writeMcpConfig(dir, slug, undefined, updated.executorApproval, { environmentId: targetEnv, projectId: remote.projectId }).catch(() => {});
+    return updated;
+  }
+  await provisioner?.runNow();
   return (await getBot(slug)) ?? bot;
 }
 /** A slug no Bot uses yet: not a folder in BOTS_ROOT, and not a Bot made from a project. */
@@ -1099,6 +1145,7 @@ async function freeSlug(name: string) {
 /** A T3 project as /api/projects lists it; only the fields used here. */
 type T3ProjectRow = { id: string; title?: string; workspaceRoot?: string; deletedAt?: string | null; archivedAt?: string | null };
 async function t3Projects(timeout = 15_000): Promise<T3ProjectRow[]> {
+  requireLocalT3();
   const { projects } = await projectsClient.http("/api/projects", { signal: AbortSignal.timeout(timeout) });
   return (projects ?? []).filter((project: T3ProjectRow) => project.id && project.workspaceRoot && !project.deletedAt);
 }
@@ -1113,7 +1160,7 @@ async function adoptableProjects() {
     git: await gitRepo(project.workspaceRoot!).then((repo) => Boolean(repo), () => false),
   })));
 }
-type AdoptRequest = NewBot & { projectId?: unknown; threadId?: unknown };
+type AdoptRequest = NewBot & { projectId?: unknown; threadId?: unknown; environmentId?: unknown };
 /**
  * Makes a Bot of an existing T3 project, in place: the Bot works in the project's folder and reuses
  * its T3 project, and either one of its threads (history included) or a new one as its main thread.
@@ -1121,6 +1168,51 @@ type AdoptRequest = NewBot & { projectId?: unknown; threadId?: unknown };
 async function adoptProject(input: AdoptRequest) {
   const projectId = typeof input.projectId === "string" ? input.projectId : "";
   const threadId = typeof input.threadId === "string" && input.threadId ? input.threadId : null;
+  const requestedEnv = typeof input.environmentId === "string" ? input.environmentId.trim() : "";
+  const localId = await localEnvironmentId().catch(() => null);
+  if (requestedEnv && requestedEnv !== "local" && requestedEnv !== localId) {
+    input = objectAvatarPatch(colorPatch(input));
+    const picture = input.avatarImage == null ? null : await decodeAvatarImage(input.avatarImage);
+    const [{ machines: list }, bots, settings] = await Promise.all([machines.list({ maxAge: 5_000 }), listBots(), settingsOrDefaults()]);
+    const runtimeMode = settings.autoReview === false ? "full-access" : "auto";
+    return adoptRemoteProject({
+      pool: environmentPool,
+      environmentId: requestedEnv,
+      projectId,
+      threadId,
+      name: typeof input.name === "string" ? input.name : undefined,
+      machines: list,
+      existingAdopted: takenProjects(bots, localId),
+      modelSelection: input.model ?? settings.defaultModel,
+      runtimeMode,
+      register: async (adoption) => {
+        const slug = await freeSlug(adoption.project.title);
+        const dir = botDir(slug);
+        await fs.mkdir(path.join(dir, "memory"), { recursive: true });
+        await fs.mkdir(path.join(dir, "library"), { recursive: true });
+        await fs.writeFile(path.join(dir, "memory", "MEMORY.md"), `# ${adoption.project.title} memory\n\n`);
+        const saved = await mainBots.save(slug, {
+          ...adoption.patch,
+          label: input.label ?? "",
+          shape: input.shape ?? "sphere",
+          color: input.color ?? "teal",
+          ...(input.material !== undefined ? { material: input.material } : {}),
+          ...(input.avatarDefinition ? { avatarDefinition: input.avatarDefinition } : {}),
+          ...(picture ? { avatarImage: await storeAvatarImage({ workspaceRoot: dir, slug }, picture) } : {}),
+          section: input.section ?? null,
+          pinned: Boolean(input.pinned),
+          hidden: false,
+          primary: Boolean(input.primary),
+          notifications: true,
+          model: input.model ?? null,
+          createdAt: new Date().toISOString(),
+        }, { create: true });
+        await writeMcpConfig(dir, slug, undefined, saved.executorApproval, { environmentId: requestedEnv, projectId: adoption.project.id }).catch(() => {});
+        nodeSync.scheduleSync();
+        return saved;
+      },
+    });
+  }
   const project = (await t3Projects()).find((candidate) => candidate.id === projectId);
   if (!project) throw Object.assign(new Error("That T3 project isn't on this machine."), { status: 404 });
   const dir = project.workspaceRoot!;
@@ -1177,7 +1269,7 @@ async function adoptProject(input: AdoptRequest) {
     throw error;
   }
   console.log(`bots: made ${slug} from the project at ${dir}${threadId ? " with its existing thread" : ""}`);
-  await provisioner.runNow();
+  await provisioner?.runNow();
   return (await getBot(slug))!;
 }
 /** Everything but the archive: the Bot's files and exclude lines, Codex trust, and its registry entry. */
@@ -1231,6 +1323,7 @@ function executorClient(backend: string = executorConfig.active) {
 // A T3 RPC connection for looking up the Bots' browser tabs, opened on first use.
 let rpcClient: T3Client | null = null;
 async function t3rpc() {
+  requireLocalT3();
   if (rpcClient) return rpcClient;
   const c = new T3Client({ baseUrl: cfg.t3Url, token, clientLabel: "bot-gateway-vault", beforeRequest: checkProfileT3 });
   await c.connect();
@@ -1240,78 +1333,10 @@ async function t3rpc() {
   rpcClient = c;
   return c;
 }
-function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([promise, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(message)), ms)))]).finally(() => clearTimeout(timer));
+async function environmentForThread(threadId: string): Promise<string | null> {
+  return environmentForRoomPayload({ threadId });
 }
-async function listServerTabs(threadId: string) {
-  let r;
-  try {
-    const c = await withTimeout(t3rpc(), 10000, "timeout");
-    r = await withTimeout(c.call("preview.list", { threadId }), 10000, "timeout");
-  } catch {
-    throw new Error("Couldn't reach your browser on T3 right now. Try again in a moment.");
-  }
-  return (r?.sessions ?? []).filter((s: PreviewSession) => s.runtime === "server").map((s: PreviewSession) => ({ tabId: s.tabId, url: s.navStatus?.url ?? "", title: s.navStatus?.title ?? "" }));
-}
-
-/**
- * Types text into the focused element of a Bot's browser tab through T3's preview stream, like a
- * person using Take control: take control, insert the text, wait until it's applied, release.
- * Errors never include the text.
- */
-async function typeIntoTab({ threadId, tabId, text }: { threadId: string; tabId: string; text: string }) {
-  if (checkProfileT3) await checkProfileT3();
-  return new Promise<void>((resolve, reject) => {
-    const target = new URL(cfg.t3Url.replace(/^http/, "ws") + "/api/preview-stream/ws");
-    for (const [k, v] of Object.entries({ threadId, tabId, interactive: "true", maxWidth: "320", maxHeight: "240", quality: "10" })) target.searchParams.set(k, v);
-    const ws = new WebSocket(target, { headers: { authorization: `Bearer ${token}` }, maxPayload: MAX_WS_PAYLOAD });
-    let stage = "connecting"; // → taking → typing → releasing
-    let settled = false;
-    const timers: ReturnType<typeof setTimeout>[] = [];
-    const finish = (err?: Error) => {
-      if (settled) return;
-      settled = true;
-      for (const t of timers) clearTimeout(t);
-      try { ws.close(); } catch {}
-      err ? reject(err) : resolve();
-    };
-    timers.push(setTimeout(() => finish(new Error(stage === "typing" ? "The browser didn't confirm the input. Take a fresh snapshot to check the field." : "The browser didn't respond in time.")), 15000));
-    const sendJson = (m: Record<string, unknown>) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m));
-    ws.on("open", () => {
-      stage = "taking";
-      sendJson({ type: "takeControl" });
-    });
-    ws.on("message", (data, isBinary) => {
-      if (isBinary) return sendJson({ type: "ack" }); // frames are paced by acks
-      let msg;
-      try { msg = JSON.parse(data.toString()); } catch { return; }
-      if (msg.type === "control") {
-        if (msg.canOperate === false) return finish(new Error("The gateway's T3 token can't operate the browser (it needs the preview:operate scope)."));
-        if (stage === "taking" && msg.controller === "you") {
-          stage = "typing";
-          sendJson({ type: "text", text });
-          // Viewer input runs in order, so the probe's answer means the text is in.
-          timers.push(setTimeout(() => sendJson({ type: "probe", x: 1, y: 1 }), 150));
-        } else if (stage === "taking" && msg.controller === "another-viewer") {
-          finish(new Error("The user is controlling this tab right now (Take over). Try again when they're done."));
-        } else if (stage === "releasing" && msg.controller !== "you") {
-          finish();
-        }
-      } else if (msg.type === "probe" && stage === "typing") {
-        stage = "releasing";
-        sendJson({ type: "releaseControl" });
-        timers.push(setTimeout(() => finish(), 1000));
-      }
-    });
-    ws.on("unexpected-response", (_r, res) => finish(new Error(res.statusCode === 404 ? "That browser tab isn't open." : `The browser stream refused the connection (${res.statusCode}).`)));
-    ws.on("error", () => finish(new Error("Couldn't connect to the browser.")));
-    ws.on("close", (code) => {
-      if (stage === "releasing") return finish();
-      finish(new Error(code === 4404 ? "That browser tab was closed." : "The browser closed the connection before the text was typed."));
-    });
-  });
-}
+const { listServerTabs, typeIntoTab } = createPreviewBroker({ environmentForThread, environmentPool, resolveEnvironment });
 
 const projectTools = {
   tools: PROJECT_TOOLS,
@@ -1365,6 +1390,7 @@ const botTools = createBotTools({
   },
   extra: async () => combineExtras((await projectsOn()) ? projectTools : null),
 });
+const vaultRoutes = createVaultRoutes({ vault, send, readBody, requireJson });
 const projectRoutes = createProjectRoutes({ projects, send, readBody, requireJson, enabled: projectsOn, log: (line) => console.log(line), checkOrigin: (req) => sameOriginRequest(req, originPolicy) });
 const roomRoutes = createRoomRoutes({
   rooms,
@@ -1391,78 +1417,6 @@ const roomRoutes = createRoomRoutes({
   checkOrigin: (req) => sameOriginRequest(req, originPolicy),
   log: (line) => console.log(line),
 });
-
-async function vaultRoutes(req: IncomingMessage, res: ServerResponse, p: string, url: URL) {
-  if (p === "/api/vault" && req.method === "GET") {
-    const items = await vault.list();
-    return send(res, 200, { items }, { "cache-control": "no-store" });
-  }
-  if (p === "/api/vault" && req.method === "POST") {
-    requireJson(req);
-    return send(res, 200, await vault.create(await readBody(req)));
-  }
-  if (p === "/api/vault/import" && req.method === "POST") {
-    requireJson(req);
-    const body = await readBody(req, 8 << 20);
-    const result = await vault.importItems(body.items);
-    console.log(`vault: imported ${result.added} added, ${result.updated} updated, ${result.skipped} skipped`);
-    return send(res, 200, result);
-  }
-  if (p === "/api/vault/export.csv" && req.method === "GET") {
-    const type = url.searchParams.get("type") === "contact" ? "contact" : "login";
-    console.log(`vault: exported ${type}s as CSV`);
-    const name = type === "contact" ? "bot-vault-contacts.csv" : "bot-vault-logins.csv";
-    return send(res, 200, await vault.exportCsv(type), { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store" });
-  }
-  const m = p.match(/^\/api\/vault\/([\w-]+)$/);
-  if (m && req.method === "GET") {
-    const reveal = url.searchParams.get("reveal") === "1";
-    const item = await vault.get(m[1], { reveal });
-    if (!item) return send(res, 404, { error: "not found" });
-    if (reveal) console.log(`vault: revealed item ${m[1]} in the app`);
-    return send(res, 200, item, { "cache-control": "no-store" });
-  }
-  if (m && req.method === "PUT") {
-    requireJson(req);
-    return send(res, 200, await vault.update(m[1], await readBody(req)));
-  }
-  if (m && req.method === "DELETE") return send(res, 200, await vault.remove(m[1]));
-  return send(res, 404, { error: "not found" });
-}
-
-// ---------- T3 HTTP proxy ----------
-async function proxyT3(req: IncomingMessage, res: ServerResponse, t3Path: string, target: EnvironmentTarget) {
-  const headers = { ...req.headers };
-  delete headers.host;
-  delete headers.cookie;
-  delete headers.connection;
-  headers.authorization = `Bearer ${target.token}`;
-  delete headers["cf-access-jwt-assertion"];
-  // Node's fetch streams a request body from any async iterable (with duplex: "half"), which the DOM's RequestInit doesn't describe.
-  const upstream = await fetch(target.baseUrl + t3Path, {
-    method: req.method,
-    headers: headers as Record<string, string>,
-    body: (req.method === "GET" || req.method === "HEAD" ? undefined : req) as unknown as BodyInit | undefined,
-    duplex: "half",
-    redirect: "manual",
-  } as RequestInit);
-  const out: Record<string, string> = {};
-  upstream.headers.forEach((v, k) => {
-    if (!["content-encoding", "content-length", "transfer-encoding", "connection", "set-cookie"].includes(k)) out[k] = v;
-  });
-  // A page of chat history is about 800 kB of JSON, and nothing between here and a phone compresses it.
-  if (req.method === "GET" && t3Path.startsWith("/api/orchestration/") && upstream.status === 200 && /^application\/json(;|$)/.test(out["content-type"] ?? "")) {
-    const raw = Buffer.from(await upstream.arrayBuffer());
-    const encoding = isCompressible(".json", raw.length) ? pickEncoding(req.headers["accept-encoding"]) : "identity";
-    const encoded = encoding === "br" || encoding === "gzip";
-    const body = encoded ? await encodeBody(raw, encoding) : raw;
-    res.writeHead(200, { ...out, vary: [out.vary, "Accept-Encoding"].filter(Boolean).join(", "), ...(encoded ? { "content-encoding": encoding } : {}), "content-length": body.length });
-    return res.end(body);
-  }
-  res.writeHead(upstream.status, out);
-  if (upstream.body) for await (const chunk of upstream.body) res.write(chunk);
-  res.end();
-}
 
 // ---------- static ----------
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".woff2": "font/woff2", ".webp": "image/webp", ".json": "application/json", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json", ".mp4": "video/mp4" };
@@ -1529,11 +1483,22 @@ const botRoutes = () => (cachedBotRoutes ??= createBotRoutes({
   saveBot,
   createBot,
   selectMainBot: mainBots.select,
-  removeBot: mainBots.remove,
+  removeBot: syncAfter(async (slug: string) => {
+    const existing = await getBot(slug).catch(() => null);
+    const bots = await mainBots.remove(slug);
+    if (existing?.projectId) {
+      void clearBotMcpViaT3({ pool: environmentPool, environmentId: existing.activeEnvironmentId ?? existing.environmentId, projectId: existing.projectId }).catch(() => {});
+    }
+    return bots;
+  }),
   archivedBotIdentities,
   adoptableProjects,
+  remoteAdoptableProjects: async () => {
+    const [{ machines: list }, bots, localId] = await Promise.all([machines.list({ maxAge: 5_000 }), listBots(), localEnvironmentId().catch(() => null)]);
+    return listRemoteAdoptableProjects({ machines: list, pool: environmentPool, existingAdopted: takenProjects(bots, localId) });
+  },
   adoptProject,
-  releaseAdopted,
+  releaseAdopted: syncAfter(releaseAdopted),
   readAvatarImage,
   sendBotImage,
   botFace,
@@ -1541,12 +1506,12 @@ const botRoutes = () => (cachedBotRoutes ??= createBotRoutes({
   avatarBodyLimit: AVATAR_BODY_LIMIT,
   codingWorkPatch,
   readMemoryFiles,
-  saveMemoryFile,
+  saveMemoryFile: syncAfter(saveMemoryFile),
   memoryTidyPrompt,
   setMemoryTidy,
   loadInstructions,
   instructionsTarget,
-  saveInstructions,
+  saveInstructions: syncAfter(saveInstructions),
   writeAgentsMd,
   getSettings,
   t3rpc,
@@ -1557,15 +1522,45 @@ const botRoutes = () => (cachedBotRoutes ??= createBotRoutes({
   readBody,
   requireJson,
 }));
+const tailscaleServiceRoutes = createTailscaleServiceRoutes({
+  access: remoteAccess,
+  status: accessStatus,
+  send,
+  readBody,
+  blocked: () => (secondaryProfile ? "Remote access is only available for the Personal profile" : null),
+});
 let cachedMachineRoutes: ReturnType<typeof createMachineRoutes> | null = null;
 const machineRoutes = () => (cachedMachineRoutes ??= createMachineRoutes({
   machines,
   machineFor,
   readLinkedThread,
+  streamLinkedThread: async (environmentId, threadId, onItem) => {
+    const caps = await t3Adapter.capabilities().catch(() => null);
+    if (!caps?.linkThreadStream) return null;
+    return t3Adapter.subscribeLinkedThread({ environmentId, threadId, acceptCompactTurnItems: true }, onItem);
+  },
   t3McpCall: (tool, args) => t3Mcp.call(tool, args),
   resolveEnvironment,
   resolveThreadLink,
+  handoff: handoffService,
+  failoverBot: handleFailoverBot,
+  snapshotBot: captureBotSnapshot,
+  nodeSync,
+  selfNodeInfo,
+  recordAudit,
   events,
+  send,
+  readBody,
+  requireJson,
+}));
+let cachedClusterPeerRoutes: ReturnType<typeof createClusterPeerRoutes> | null = null;
+const clusterPeerRoutes = () => (cachedClusterPeerRoutes ??= createClusterPeerRoutes({
+  nodeSync,
+  recordAudit,
+  selfLabel: async () => {
+    const desc = await localDescriptor().catch(() => null);
+    return { id: desc?.environmentId ?? "local", label: desc?.label ?? "Threebot" };
+  },
   send,
   readBody,
   requireJson,
@@ -1574,7 +1569,9 @@ let cachedMcpRoutes: ReturnType<typeof createMcpRoutes> | null = null;
 const mcpRoutes = () => (cachedMcpRoutes ??= createMcpRoutes({
   mcp: createMcpServers({
     rpc: async (tag, payload) => withTimeout((await withTimeout(t3rpc(), 10_000, "T3 timed out")).call(tag, payload), 15_000, "T3 timed out"),
+    envRpc: (environmentId, tag, payload) => environmentPool.call(environmentId, tag, payload, 15_000),
     mcpTool: (tool, args) => t3Mcp.call(tool, args),
+    directMachines: async () => (await machines.list()).machines,
   }),
   events,
   send,
@@ -1586,7 +1583,7 @@ const webhookRoutes = () => (cachedWebhookRoutes ??= createWebhookRoutes({
   webhookToken: process.env.THREEBOT_WEBHOOK_TOKEN?.trim() || undefined,
   authed,
   runRoutine: (id) => t3Adapter.call("scheduledTasks.runNow", { id }),
-  recordAudit: (entry) => { try { db.recordAudit(entry); } catch { /* best effort */ } },
+  recordAudit,
   send,
 }));
 
@@ -1611,6 +1608,10 @@ const server = http.createServer(async (req, res) => {
       if (!["GET", "HEAD"].includes(req.method!) || !landingPath(p)) return send(res, 404, "not found");
       return await serveStatic(req, res, p === "/" ? "/welcome/" : p);
     }
+    // Peer-to-peer cluster sync endpoints authenticate via join code or cluster bearer, never cookies.
+    if (p === "/api/cluster/redeem" || p === "/api/cluster/manifest" || p === "/api/cluster/file") {
+      if (await clusterPeerRoutes().handle(req, res, url)) return;
+    }
     // Cookies travel on cross-site requests, so changes must also come from this app's own pages.
     if ((p.startsWith("/api/") || p.startsWith("/t3/")) && !["GET", "HEAD"].includes(req.method!) && !sameOriginRequest(req, originPolicy)) {
       return send(res, 403, { error: "cross-site request refused" });
@@ -1633,6 +1634,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (await machineRoutes().handle(req, res, url)) return;
+    if (await tailscaleServiceRoutes.handle(req, res, url)) return;
     if (await mcpRoutes().handle(req, res, url)) return;
     const profileRoute = /^\/api\/profiles(?:\/([a-z][a-z0-9-]{0,31})(?:\/(restart))?)?$/.exec(p);
     // Settings → Beta → User profiles: while it's off, the default profile has no profiles at all.
@@ -1797,8 +1799,8 @@ const server = http.createServer(async (req, res) => {
       if (p === "/api/usage/bots") {
         // A pass older than two minutes may have missed recent turns. A full pass can take over a minute, so
         // wait at most 5 s for it and answer from the ledger as it stands; the pass keeps running and saves.
-        if (Date.now() - usagePassAt > 120_000) await Promise.race([refreshUsageLedger(), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
-        return send(res, 200, await usageLedger.rows({ days, timeZone, include: includeUsageEntry }), { "cache-control": "no-store" });
+        if (Date.now() - usagePass.lastPassAt > 120_000) await Promise.race([usagePass.refresh(), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
+        return send(res, 200, await usagePass.rows({ days, timeZone }), { "cache-control": "no-store" });
       }
       const { since, until } = usageDays(days, timeZone);
       try {
@@ -1841,7 +1843,7 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, next);
       });
     }
-    if (p === "/api/vault" || p.startsWith("/api/vault/")) return await vaultRoutes(req, res, p, url);
+    if (p === "/api/vault" || p.startsWith("/api/vault/")) return await vaultRoutes.handle(req, res, url);
     if (p === "/api/push" && req.method === "GET") {
       // With ?endpoint=, also whether the gateway holds this device's subscription (it may have refused it).
       const endpoint = url.searchParams.get("endpoint");
@@ -1921,35 +1923,6 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// ---------- T3 browser stream (the Bots' computer screen) ----------
-function proxyPreviewStream(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, environment: EnvironmentTarget) {
-  wss.handleUpgrade(req, socket, head, (client) => {
-    const target = new URL(environment.baseUrl.replace(/^http/, "ws") + "/api/preview-stream/ws");
-    for (const [k, v] of url.searchParams) target.searchParams.set(k, v);
-    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
-    const queue = createPendingQueue<{ data: RawData; binary: boolean }>(MAX_UPSTREAM_BUFFERED_BYTES);
-    upstream.on("open", () => { for (const m of queue.drain()) sendWithin(upstream, m.data, MAX_UPSTREAM_BUFFERED_BYTES, { binary: m.binary }); });
-    client.on("message", (data, isBinary) => {
-      if (upstream.readyState === WebSocket.OPEN) sendWithin(upstream, data, MAX_UPSTREAM_BUFFERED_BYTES, { binary: isBinary });
-      else if (upstream.readyState === WebSocket.CONNECTING && !queue.push({ data, binary: isBinary }, messageBytes(data))) client.terminate();
-    });
-    upstream.on("message", (data, isBinary) => sendWithin(client, data, MAX_CLIENT_BUFFERED_BYTES, { binary: isBinary }));
-    const close = (code: number, reason?: unknown) => {
-      try { client.close(code >= 1000 && code < 5000 && code !== 1005 && code !== 1006 ? code : 1011, String(reason ?? "")); } catch {}
-      try { upstream.close(); } catch {}
-    };
-    upstream.on("close", (code, reason) => close(code, reason));
-    upstream.on("unexpected-response", (_r, res) => close(4000 + (res.statusCode! % 1000), `upstream ${res.statusCode}`));
-    upstream.on("error", () => close(1011, "upstream error"));
-    client.on("close", () => { try { upstream.close(); } catch {} });
-    client.on("error", () => { try { upstream.close(); } catch {} });
-  });
-}
-
-// ---------- T3 WebSocket proxy ----------
-const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD });
-/** Chats are text and shrink about 7×. Without context takeover, short messages go out as they are. */
-const chatWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD, perMessageDeflate: { serverNoContextTakeover: true, clientNoContextTakeover: true } });
 const liveWss = new WebSocketServer({ noServer: true, maxPayload: MAX_LIVE_FRAME_BYTES, perMessageDeflate: false });
 /** Dictation streamed to OpenAI: the browser talks to us, we talk to OpenAI with the saved key. */
 async function liveDictationUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL) {
@@ -1982,62 +1955,111 @@ server.on("upgrade", async (req, socket, head) => {
   }
   const url = new URL(req.url!, "http://x");
   if (url.pathname === "/api/voice/cloud/live") return liveDictationUpgrade(req, socket, head, url);
-  let route;
-  try { route = environmentPath(url.pathname); } catch { socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"); return; }
-  const isPreview = route.path === "/api/preview-stream/ws";
-  if ((route.path !== "/ws" && !isPreview) || !(await authed(req).catch(() => false))) {
-    socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
-    return socket.destroy();
-  }
-  let environment: EnvironmentTarget;
-  try { environment = await resolveEnvironment(route.environmentId); } catch (error) {
-    socket.end(`HTTP/1.1 ${(error as HttpError).status ?? 502} Environment unavailable\r\nConnection: close\r\n\r\n`); return;
-  }
-  if (isPreview) return proxyPreviewStream(req, socket, head, url, environment);
-  chatWss.handleUpgrade(req, socket, head, (client) => {
-    const target = new URL(environment.baseUrl.replace(/^http/, "ws") + "/ws");
-    target.searchParams.set("orchestrationProtocol", "2");
-    target.searchParams.set("clientSurface", "web");
-    target.searchParams.set("clientAppVersion", "bot-0.1.0");
-    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
-    const queue = createPendingQueue<RawData | string>(MAX_UPSTREAM_BUFFERED_BYTES);
-    upstream.on("open", () => { for (const m of queue.drain()) sendWithin(upstream, m, MAX_UPSTREAM_BUFFERED_BYTES); });
-    client.on("message", (data, isBinary) => {
-      const msg = isBinary ? data : data.toString();
-      if (upstream.readyState === WebSocket.OPEN) sendWithin(upstream, msg, MAX_UPSTREAM_BUFFERED_BYTES);
-      else if (upstream.readyState === WebSocket.CONNECTING && !queue.push(msg, messageBytes(msg))) client.terminate();
-    });
-    upstream.on("message", (data, isBinary) => sendWithin(client, isBinary ? data : data.toString(), MAX_CLIENT_BUFFERED_BYTES));
-    const closeBoth = () => { try { client.close(); } catch {} try { upstream.close(); } catch {} };
-    upstream.on("close", closeBoth);
-    upstream.on("error", (e) => { console.error("upstream ws error", e.message); closeBoth(); });
-    client.on("close", closeBoth);
-    client.on("error", closeBoth);
-  });
+  return upgradeT3(req, socket, head, url, { authed, resolveEnvironment });
 });
 
 // ---------- machines ----------
 // Settings → Machines, remote threads in the app, and offline alerts. See machines.mts.
-const localDescriptor = async () => {
-  if (checkProfileT3) return checkProfileT3();
-  const response = await fetch(cfg.t3Url + "/.well-known/t3/environment", { signal: AbortSignal.timeout(5000) });
-  return response.ok ? response.json() : null;
-};
-const t3Adapter = createT3Adapter({ connect: t3rpc, descriptor: localDescriptor });
 const machines = createMachines({
   appDir, t3Url: cfg.t3Url, version, localDescriptor,
   // Feature-detected: T3 older than 0.1.9 has no links, and Threebot keeps only its direct routes.
   async listLinks() {
     return t3Adapter.listPeerLinks<PeerLink>();
   },
-  async routeFiles() {
-    const merged: Record<string, { baseUrl: string }> = {};
-    for (const file of routeFiles.filter((name): name is string => Boolean(name)).reverse()) Object.assign(merged, await readRoutes(file).catch(() => ({})));
-    return merged;
+  async pairClient(environmentId) {
+    return t3Adapter.pairClient(environmentId);
   },
+  tailscalePeers: () => (secondaryProfile ? Promise.resolve([]) : tailscale.peers()),
+  onRoutesChanged: (environmentId) => environmentPool.invalidate(environmentId),
+  routeFiles: configuredRoutes,
 });
+const handoffService = createHandoffService({
+  pool: environmentPool,
+  getBot,
+  saveBot,
+  localEnvironmentId,
+});
+async function handleClusterApplied(rel: string, write: () => Promise<boolean>) {
+  if (rel === ".botapp/projects.json") return projects.reload(write);
+  if (rel === ".botapp/rooms.json") {
+    const applied = await rooms.reload(write);
+    if (applied) events.emit("rooms");
+    return applied;
+  }
+  if (!await write()) return false;
+
+  if (rel === "vault.enc") await vault.reload().catch(() => {});
+  if (rel.endsWith("bot.json") || rel.endsWith("AGENTS.md") || rel.includes("/memory/")) events.emit("bots", { action: "synced" });
+  return true;
+}
+async function selfNodeInfo(): Promise<{ id: string; label: string; url: string }> {
+  const desc = await localDescriptor().catch(() => null);
+  const access = await remoteAccess.status().catch(() => null);
+  const url = access?.tailscale?.url ?? remoteAppOrigin(appUrl) ?? `http://127.0.0.1:${cfg.port}`;
+  return { id: desc?.environmentId ?? "local", label: desc?.label ?? "Threebot", url };
+}
+async function captureBotSnapshot(slug: string) {
+  const bot = await getBot(slug);
+  if (!bot) throw Object.assign(new Error("Bot not found"), { status: 404 });
+  if (!bot.mainThreadId) return { ok: false, reason: "no main thread" };
+  const envId = activeEnvironmentOf(bot, await localEnvironmentId().catch(() => null));
+  const projection = await environmentPool.adapter(envId).getThreadProjection(bot.mainThreadId);
+  const content = buildContextSnapshot(bot.name, projection);
+  await writeContextSnapshot(bot.workspaceRoot, content);
+  return { ok: true, bytes: content.length };
+}
+async function handleFailoverBot(slug: string, input: { targetEnvironmentId?: string; userMessage?: string }) {
+  const bot = await getBot(slug);
+  if (!bot) throw Object.assign(new Error("Bot not found"), { status: 404 });
+  if (bot.adopted) throw Object.assign(new Error("Adopted project Bots are pinned to their host machine."), { status: 409 });
+  const localId = await localEnvironmentId().catch(() => null);
+  const { machines: allMachines } = await machines.list({ maxAge: 5_000 });
+  const target = input.targetEnvironmentId
+    ? allMachines.find((m) => m.environmentId === input.targetEnvironmentId && m.status === "online" && (m.route === "local" || m.route === "direct"))
+    : pickFailoverTarget(bot, allMachines, localId);
+  if (!target) throw Object.assign(new Error("No online direct machine is available for failover."), { status: 409 });
+  const prevEnvId = activeEnvironmentOf(bot, localId);
+  const prevLabel = allMachines.find((m) => m.environmentId === prevEnvId)?.label ?? prevEnvId;
+  const settings = await settingsOrDefaults();
+  const modelSelection = bot.model ?? settings.defaultModel ?? { instanceId: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "medium" }] };
+  const runtimeMode = settings.autoReview === false ? "full-access" : "auto";
+  const targetAdapter = environmentPool.adapter(target.local ? "local" : target.environmentId);
+  await ensureBotGitRepo(bot.workspaceRoot).catch(() => {});
+  const result = await executeBotFailover({
+    bot,
+    targetEnvironmentId: target.environmentId,
+    previousLabel: prevLabel,
+    targetWorkspaceRoot: bot.workspaceRoot,
+    modelSelection,
+    runtimeMode,
+    userMessage: input.userMessage,
+    localId,
+    dispatchOnTarget: (cmd) => targetAdapter.dispatch(cmd),
+    findOrCreateProject: async (workspaceRoot, title) => {
+      const snap = await targetAdapter.getShellSnapshot(false).catch(() => ({ projects: [] }));
+      const existing = (snap.projects ?? []).find((p) => p.workspaceRoot === workspaceRoot && !p.archivedAt);
+      if (existing) return existing.id;
+      const projectId = randomUUID();
+      await targetAdapter.call("projects.mutate", {
+        type: "project.create",
+        commandId: randomUUID(),
+        projectId,
+        title,
+        workspaceRoot,
+        createWorkspaceRootIfMissing: true,
+        defaultModelSelection: modelSelection,
+      });
+      return projectId;
+    },
+    saveBot,
+  });
+  recordAudit({ action: "bot.failover", botSlug: slug, threadId: result.threadId, target: target.environmentId, details: { previousEnvironmentId: prevEnvId } });
+  // Push updated placementEpoch to online cluster peers immediately.
+  void nodeSync.syncAll().catch(() => {});
+  return { ...result, target: { environmentId: target.environmentId, label: target.label } };
+}
 const t3Mcp = createT3Mcp({ baseUrl: cfg.t3Url, token, file: path.join(appDir, "machines", "t3-mcp.json"),
-  fetcher: checkProfileT3 ? async (url, init) => { await checkProfileT3(); return fetch(url, init); } : undefined,
+  fetcher: async (url, init) => { requireLocalT3(); await checkProfileT3?.(); return fetch(url, init); },
 });
 async function machineFor(environmentId: string): Promise<Machine> {
   const machine = (await machines.list()).machines.find((candidate) => candidate.environmentId === environmentId && !candidate.local);
@@ -2059,32 +2081,11 @@ async function readLinkedThread(environmentId: string, threadId: string, after: 
 }
 const outageAlerts = createOutageAlerts({
   file: path.join(appDir, "machines", "outages.json"), log: (line) => console.log(line),
-  post: async (mainThreadId, text) => (await withTimeout(t3rpc(), 10000, "T3 timed out")).dispatch({
+  post: async (mainThreadId, text) => environmentPool.dispatch(await environmentForThread(mainThreadId), {
     type: "message.dispatch", threadId: mainThreadId, messageId: randomUUID(), text, attachments: [],
     createdBy: "agent", creationSource: "server", dispatchMode: { type: "queue_after_active" },
   }),
 });
-/** The Bots whose main threads have tasks still running on a machine. Throws after the rest if any couldn't be read, so they're tried again. */
-async function botWorkOn(environmentId: string): Promise<BotWork[]> {
-  const bots = (await listBots()).filter((bot): bot is Bot & { mainThreadId: string } => Boolean(bot.mainThreadId));
-  if (!bots.length) return [];
-  const client = await withTimeout(t3rpc(), 10000, "T3 timed out");
-  const settled = await Promise.allSettled(bots.map(async (bot) => {
-    const projection = await withTimeout(client.call("orchestration.getThreadProjection", { threadId: bot.mainThreadId }), 15000, "T3 timed out");
-    return { bot, threads: remoteThreads(projection, environmentId) };
-  }));
-  const out: BotWork[] = [];
-  const unread: string[] = [];
-  settled.forEach((result, i) => {
-    if (result.status === "fulfilled") {
-      if (result.value.threads.length) out.push({ slug: result.value.bot.slug, mainThreadId: result.value.bot.mainThreadId, threads: result.value.threads });
-    } else {
-      unread.push(bots[i].slug);
-    }
-  });
-  if (unread.length) throw Object.assign(new Error(`couldn't read ${unread.join(", ")}`), { partial: out });
-  return out;
-}
 function startMachineMonitor() {
   let busy = false;
   const tick = async () => {
@@ -2098,6 +2099,27 @@ function startMachineMonitor() {
   const every = Math.max(500, Number(process.env.THREEBOT_MACHINE_POLL_MS) || 60_000);
   setInterval(tick, every).unref();
   setTimeout(tick, Math.min(every, 5_000)).unref();
+  // Auto-upgrade full-access T3 peer links to direct routes when T3 advertises `linkClientPairing`.
+  if (!secondaryProfile) {
+    setTimeout(() => {
+      void machines.autoPairEligible().then((upgraded) => {
+        if (upgraded.length) {
+          console.log(`machines: auto-paired ${upgraded.map((u) => u.environmentId).join(", ")} via T3 peer links`);
+          events.emit("machines", { action: "paired" });
+        }
+      }).catch(() => {});
+    }, 8_000).unref();
+    // Periodically snapshot portable Bot context and sync cluster peers for unplanned failover readiness.
+    const syncTick = async () => {
+      const bots = await listBots().catch(() => []);
+      for (const bot of bots) {
+        if (bot.adopted || !bot.mainThreadId) continue;
+        await captureBotSnapshot(bot.slug).catch(() => {});
+      }
+      await nodeSync.syncAll().catch(() => {});
+    };
+    setInterval(() => { void syncTick(); }, 5 * 60_000).unref();
+  }
 }
 /** Settings → Machines → Where coding work runs, as stored: two machines by id, either may be empty. */
 function codingWorkPatch(value: unknown): CodingWork | null {
@@ -2113,40 +2135,16 @@ function codingWorkPatch(value: unknown): CodingWork | null {
   return { preferred: machine(work.preferred), fallback: machine(work.fallback) };
 }
 
-const provisioner = startProvisioner({ t3Url: cfg.t3Url, token, beforeRequest: checkProfileT3, listBots, saveBot, getSettings: settingsOrDefaults, writeInstructions: writeBotInstructions });
+const provisioner = remoteOnly ? null : startProvisioner({ t3Url: cfg.t3Url, token, beforeRequest: checkProfileT3, listBots, saveBot, getSettings: settingsOrDefaults, writeInstructions: writeBotInstructions, localEnvironmentId });
 
 // T3 settles a thread after a week idle; the threads Threebot owns stay active. A new thread is
 // caught within the hour, long before it could settle.
-async function keepBotThreadsActive() {
-  const bots = await listBots();
-  // A Bot made from a project shares it with the user's own threads, so only its main thread counts.
-  const projectIds = new Set<string | null | undefined>(bots.filter((bot) => !bot.adopted).map((bot) => bot.projectId).filter(Boolean));
-  const tasks = await firstOf<{ projectId?: string | null; threadId?: string | null }[]>("scheduledTasks.subscribe", {}, (event) => Array.isArray(event.tasks) ? event.tasks : undefined).catch(() => []);
-  const owned = [
-    ...bots.map((bot) => bot.mainThreadId),
-    ...(await rooms.list()).flatMap((room) => room.members.map((member) => member.threadId)),
-    ...tasks.filter((task) => projectIds.has(task.projectId)).map((task) => task.threadId),
-  ];
-  const switched = await keepThreadsActive(owned, { threads: () => shellThreads(), dispatch: async (command) => (await t3rpc()).dispatch(command) });
-  if (switched.length) console.log(`[auto-settle] kept ${switched.length} Bot thread${switched.length === 1 ? "" : "s"} active`);
-}
 const keepActive = () => void keepBotThreadsActive().catch((error) => console.error("[auto-settle]", (error as Error).message ?? error));
 setTimeout(keepActive, 5_000).unref();
 setInterval(keepActive, 3_600_000).unref();
 
 // Settings → Beta → "Settle Bot threads in T3 Code": the user reads Bots in Threebot, so their threads
 // stay out of T3's active list. Every minute, quiet Bot threads that a message woke are settled again.
-async function settleBotThreads() {
-  if (!(await settingsOrDefaults()).beta.settleBotThreads) return;
-  const bots = await listBots();
-  const settled = await settleQuietThreads({
-    threadIds: [...bots.map((bot) => bot.mainThreadId), ...(await rooms.list()).flatMap((room) => room.members.map((member) => member.threadId))],
-    // A Bot made from a project shares it with the user's own threads, so only its own threads count there.
-    projectIds: bots.filter((bot) => !bot.adopted).map((bot) => bot.projectId),
-    rootIds: bots.map((bot) => bot.mainThreadId),
-  }, { threads: () => shellThreads(false), dispatch: async (command) => (await t3rpc()).dispatch(command) });
-  if (settled.length) console.log(`[settle] settled ${settled.length} Bot thread${settled.length === 1 ? "" : "s"} in T3`);
-}
 let settling = false;
 const settleBots = () => {
   if (settling) return;
@@ -2174,7 +2172,7 @@ const pushNotifier = createPushNotifier({
   // that matched its old behaviour (the Bot's chat notifies, its own and new threads stay silent).
   routines: { alerts: (taskId) => routinePrefs.get(taskId) },
 });
-pushNotifier.start();
+if (!remoteOnly) pushNotifier.start();
 
 if (envTailnet) {
   if (!exposure.tailnetUsers.size) throw new Error("TAILNET_PORT needs TAILNET_USERS");
@@ -2185,6 +2183,7 @@ if (!secondaryProfile) remoteAccess.boot().catch((e) => console.error("remote ac
 const pidFile = path.join(dataRoot, "gateway.pid");
 function stopGateway() {
   managedProfiles?.stop();
+  environmentPool.closeAll();
   events.closeAll();
   remoteAccess.stop();
   try { db.close(); } catch {}

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, afterEach, beforeEach, test } from "node:test";
 import { MessageChannel } from "node:worker_threads";
 import { Window } from "happy-dom";
 import postcss, { type Declaration, type Rule } from "postcss";
-import { buildOnce, domWindow, entryChunk, isModule } from "./support.mts";
+import { buildOnce, domWindow, isModule } from "./support.mts";
 import { fileURLToPath } from "node:url";
 
 // DOM lifecycle and CSS conditions/declarations only: happy-dom does not prove
@@ -76,12 +76,11 @@ const bundle = await buildOnce({
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined,
     transform: (code, id) => isModule(id, `${src}App.tsx`) ? { code: `${code}\nexport { Shell, useNarrow };`, map: null } : undefined,
   }],
-  ssr: { noExternal: true }, build: { ssr: "virtual:mobile-layout", write: false },
+  ssr: { noExternal: true }, build: { ssr: "virtual:mobile-layout", write: false, rollupOptions: { output: { entryFileNames: "entry.mjs", chunkFileNames: "[name]-[hash].mjs" } } },
 });
-const entry = entryChunk(bundle);
-assert.ok(entry);
 const directory = await mkdtemp(join(tmpdir(), "bot-mobile-layout-"));
-const filename = join(directory, "components.mjs"); await writeFile(filename, entry.code);
+for (const output of bundle.output) { const file = join(directory, output.fileName); await mkdir(dirname(file), { recursive: true }); await writeFile(file, output.type === "chunk" ? output.code : output.source); }
+const filename = join(directory, "entry.mjs");
 const { createElement: h, act, createRoot, Shell, useNarrow, MOBILE_LAYOUT_QUERY, Details, useApp, t3 } = await import(pathToFileURL(filename).href);
 const sheets = await Promise.all(["index.css", "mobile-chat.css", "mobile-settings.css"].map(async (name) => ({
   name, css: postcss.parse(await readFile(join(src, name), "utf8")),
@@ -152,6 +151,20 @@ test("live pointer/width changes update the hook", async () => {
   for (const [width, height, input, mobile] of cases) {
     await act(async () => viewport(width, height, input)); assert.equal(host.textContent, String(mobile));
   }
+});
+
+test("the lazy Map page resolves without remounting the sidebar and returns to chat", async () => {
+  await act(async () => root.render(h(Shell)));
+  const sidebar = host.querySelector(".chat-view")?.closest("main")?.previousElementSibling;
+  assert.ok(sidebar);
+  await act(async () => useApp.setState({ page: "map" }));
+  for (let attempt = 0; attempt < 50 && !host.querySelector('[aria-label="Map"]'); attempt++) {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  }
+  assert.ok(host.querySelector('[aria-label="Map"]'), "the dynamically imported page renders");
+  assert.equal(host.querySelector('[aria-label="Map"]')?.closest("main")?.previousElementSibling, sidebar);
+  await act(async () => useApp.setState({ page: null }));
+  assert.ok(host.querySelector(".chat-view"), "the primary chat remains reachable");
 });
 
 test("breakpoint transitions retain chat, draft, dialog nodes and desktop resizing", async () => {

@@ -170,3 +170,56 @@ test('views and entries round-trip OAuth clients without their secret', () => {
   assert.deepEqual((toT3Entry({ url: 'https://gmail.test/mcp', oauth: { clientId: 'client-1', clientSecret: SECRET } }).transport as any).oauth.clientSecret, { value: SECRET, sensitive: true });
   assert.deepEqual(viewServer({ transport: { type: 'http', url: 'https://gmail.test/mcp', oauth: { clientId: 'client-1', clientSecret: { value: SECRET, sensitive: false } } } }).oauth, { clientId: 'client-1', clientSecret: { stored: true } });
 });
+
+test('fleet sync pushes non-secret MCP definitions across online paired machines and preserves target secrets', async () => {
+  const stores: Record<string, any> = {
+    local: {
+      mcpServers: {
+        docs: { enabled: true, transport: { type: 'http', url: 'https://docs.test/mcp', headers: [{ name: 'Authorization', value: '', sensitive: true, valueRedacted: true }] } },
+        public: { enabled: true, transport: { type: 'http', url: 'https://public.test/mcp', headers: [] } },
+      },
+    },
+    'env-m5': {
+      mcpServers: {
+        docs: { enabled: true, transport: { type: 'http', url: 'https://docs.test/mcp', headers: [{ name: 'Authorization', value: '', sensitive: true, valueRedacted: true }] } },
+      },
+    },
+    'env-vps': { mcpServers: {} },
+  };
+  const call = async (env: string | null | undefined, tag: string, payload: any) => {
+    const key = !env || env === 'local' ? 'local' : env;
+    if (tag === 'server.getSettings') return stores[key];
+    if (tag === 'server.updateSettings') {
+      Object.assign(stores[key].mcpServers, payload.patch.mcpServers);
+      return stores[key];
+    }
+    if (tag === 'mcpGateway.servers') return { servers: [{ name: 'docs', signedIn: true }] };
+    return {};
+  };
+  const mcp = createMcpServers({
+    rpc: (tag, payload) => call('local', tag, payload),
+    envRpc: call,
+    mcpTool: async () => ({}),
+    directMachines: async () => [
+      { environmentId: 'env-nas', label: 'NAS', local: true, route: 'local', status: 'online' },
+      { environmentId: 'env-m5', label: 'Air M5', local: false, route: 'direct', status: 'online' },
+      { environmentId: 'env-vps', label: 'VPS', local: false, route: 'direct', status: 'online' },
+    ],
+  });
+
+  const synced = await mcp.syncToFleet({});
+  assert.equal(synced.results.length, 2);
+  const m5Res = synced.results.find((r) => r.environmentId === 'env-m5')!;
+  const vpsRes = synced.results.find((r) => r.environmentId === 'env-vps')!;
+  // M5 already had the stored secret for docs -> kept intact, not flagged.
+  assert.deepEqual(m5Res.needsSecrets, []);
+  assert.equal(stores['env-m5'].mcpServers.docs.transport.headers[0].valueRedacted, true);
+  assert.equal(stores['env-m5'].mcpServers.public.transport.url, 'https://public.test/mcp');
+  // VPS didn't have docs' secret -> definition synced without empty secret, flagged in needsSecrets.
+  assert.deepEqual(vpsRes.needsSecrets, ['docs']);
+  assert.equal(stores['env-vps'].mcpServers.docs.transport.headers.length, 0);
+  // Direct machine read returns writable: true + gateway info.
+  const directRead = await mcp.linked('env-m5');
+  assert.equal(directRead.writable, true);
+  assert.equal((directRead as any).gateway.supported, true);
+});

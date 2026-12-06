@@ -4,14 +4,16 @@ import { mkdtempSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { createAccessStore, createRemoteAccess, hashPassword, parseTailscaleStatus, pickServePort, serveOwner, startQuickTunnel, tailnetUrl, verifyPassword, type ServeConfig, type TailscaleControl, type TailscaleStatus } from "./remote-access.mts";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { createAccessStore, createRemoteAccess, hashPassword, parseTailscaleStatus, pickServePort, serveOwner, serviceOwner, startQuickTunnel, tailnetUrl, tailscaleServiceName, tailscaleServiceUrl, verifyPassword, type ServeConfig, type TailscaleControl, type TailscaleStatus } from "./remote-access.mts";
+import { createTailscaleServiceRoutes } from "./routes/tailscale-service.mts";
 
 type Opened = { opened?: unknown };
 
 const running = { BackendState: "Running", Self: { DNSName: "box.tail1.ts.net.", UserID: 7, CapMap: { https: null } }, User: { 7: { LoginName: "Me@Example.com" } } };
 
 test("Tailscale's status becomes the few facts the setup needs", () => {
-  assert.deepEqual(parseTailscaleStatus(running), { state: "Running", running: true, needsLogin: false, authUrl: null, dnsName: "box.tail1.ts.net", https: true, login: "Me@Example.com" });
+  assert.deepEqual(parseTailscaleStatus(running), { state: "Running", running: true, needsLogin: false, authUrl: null, dnsName: "box.tail1.ts.net", https: true, login: "Me@Example.com", tagged: false, serviceHosts: [] });
   const out = parseTailscaleStatus({ BackendState: "NeedsLogin", AuthURL: "https://login.tailscale.com/a/x", Self: {} });
   assert.equal(out.needsLogin, true);
   assert.equal(out.authUrl, "https://login.tailscale.com/a/x");
@@ -37,18 +39,24 @@ test("passwords are stored as scrypt hashes and checked against them", async () 
   assert.equal(await verifyPassword(undefined, stored), false);
 });
 
-function setup({ tsStatus = { installed: true, ...parseTailscaleStatus(running) }, serveConfig = {}, envPassword = "", envTailnet = false }: { tsStatus?: TailscaleStatus; serveConfig?: ServeConfig; envPassword?: string; envTailnet?: boolean } = {}) {
+function setup({ tsStatus = { installed: true, ...parseTailscaleStatus(running) }, serveConfig = {}, envPassword = "", envTailnet = false, envUsers = [], serviceFailure = "" }: { tsStatus?: TailscaleStatus; serveConfig?: ServeConfig; envPassword?: string; envTailnet?: boolean; envUsers?: string[]; serviceFailure?: string } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "tb-access-"));
   const calls: unknown[][] = [];
-  const exposure = { tailnetPort: envTailnet ? 3781 : 0, tailnetUsers: new Set<string>() };
+  const exposure = { tailnetPort: envTailnet ? 3781 : 0, tailnetUsers: new Set<string>(envUsers) };
   const tailscale = {
     status: async () => tsStatus,
     serveConfig: async () => serveConfig,
     serve: async (port: number, url: string) => {
       calls.push(["serve", port, url]);
-      serveConfig = { TCP: { [port]: { HTTPS: true } }, Web: { [`${tsStatus.dnsName}:${port}`]: { Handlers: { "/": { Proxy: url } } } } };
+      serveConfig = { TCP: { [port]: { HTTPS: true } }, Web: { [`${tsStatus.dnsName}:${port}`]: { Handlers: { "/": { Proxy: url } } } }, ...(serveConfig.Services ? { Services: serveConfig.Services } : {}) };
     },
-    unserve: async (port: number) => { calls.push(["unserve", port]); serveConfig = {}; },
+    unserve: async (port: number) => { calls.push(["unserve", port]); serveConfig = { ...(serveConfig.Services ? { Services: serveConfig.Services } : {}) }; },
+    serveService: async (name: string, port: number, url: string) => {
+      calls.push(["service", name, port, url]);
+      if (serviceFailure) throw Object.assign(new Error("tailscale serve failed (1)"), { stderr: serviceFailure });
+      serveConfig.Services = { ...serveConfig.Services, [name]: { TCP: { [port]: { HTTPS: true } }, Web: { [`${name.slice(4)}.tail1.ts.net:${port}`]: { Handlers: { "/": { Proxy: url } } } } } };
+    },
+    clearService: async (name: string) => { calls.push(["clear", name]); const { [name]: _gone, ...rest } = serveConfig.Services ?? {}; serveConfig.Services = rest; },
   };
   let stopped = 0;
   const access = createRemoteAccess({
@@ -200,4 +208,146 @@ test("two quick clicks start one tunnel, and the password can't go while it star
   assert.match(await removal, /Turn off the Cloudflare link/);
   await access.tunnelOff();
   assert.equal(live, 0, "no tunnel is left running");
+});
+
+// ---------- the shared failover URL (a Tailscale Service) ----------
+
+const tagged = { ...running, Self: { ...running.Self, Tags: ["tag:threebot"] } };
+const taggedStatus = (extra: Partial<TailscaleStatus> = {}): TailscaleStatus => ({ installed: true, ...parseTailscaleStatus(tagged), ...extra });
+
+test("Tailscale's status says whether this machine may host a Service and which ones it is approved for", () => {
+  assert.equal(parseTailscaleStatus(tagged).tagged, true);
+  const approved = parseTailscaleStatus({ ...tagged, Self: { ...tagged.Self, CapMap: { https: null, "service-host": [{ "svc:threebot": ["100.100.1.2"], "svc:pending": [] }] } } });
+  assert.deepEqual(approved.serviceHosts, ["svc:threebot"]);
+  assert.deepEqual(parseTailscaleStatus({ ...tagged, Self: { ...tagged.Self, CapMap: { "service-host": null } } }).serviceHosts, []);
+});
+
+test("a Service is named svc:<label> and lives at <label>.<tailnet>", () => {
+  assert.equal(tailscaleServiceName(), "svc:threebot");
+  assert.equal(tailscaleServiceName("Home-Bots"), "svc:home-bots");
+  assert.equal(tailscaleServiceName("svc:threebot"), "svc:threebot");
+  for (const bad of ["", "svc:", "two.labels", "-lead", "has space", "a".repeat(64)]) assert.throws(() => tailscaleServiceName(bad), (error) => (error as { status?: number }).status === 400);
+  assert.equal(tailscaleServiceUrl("svc:threebot", "box.tail1.ts.net."), "https://threebot.tail1.ts.net");
+  assert.equal(tailscaleServiceUrl("svc:threebot", "box.tail1.ts.net", 8443), "https://threebot.tail1.ts.net:8443");
+  assert.equal(tailscaleServiceUrl("svc:threebot", null), null);
+  const serve = { Services: { "svc:threebot": { TCP: { 443: { HTTPS: true }, 80: {} }, Web: { "threebot.tail1.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:3781" } } } } } } };
+  assert.equal(serviceOwner(serve, "svc:threebot"), "http://127.0.0.1:3781");
+  assert.equal(serviceOwner(serve, "svc:other"), null);
+  assert.equal(serviceOwner(serve, "svc:threebot", 80), null, "only an HTTPS route counts");
+});
+
+test("the shared URL turns on in one call, on top of the Tailscale link, and reports what Tailscale still needs", async () => {
+  const tsStatus = taggedStatus();
+  const { dir, calls, access } = setup({ tsStatus });
+  await assert.rejects(access.enableTailscaleService(), (error) => (error as { code?: string }).code === "tailscale-off");
+  assert.deepEqual((await access.status()).tailscale.service, { enabled: false, name: "svc:threebot", url: "https://threebot.tail1.ts.net", serving: false, approved: false, tagged: true, supported: true });
+  await access.tailscaleOn();
+  assert.deepEqual(await access.enableTailscaleService(), { name: "svc:threebot", url: "https://threebot.tail1.ts.net" });
+  assert.deepEqual(calls.slice(2), [["service", "svc:threebot", 443, "http://127.0.0.1:3781"]]);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, "access.json"), "utf8")).tailscaleService, { enabled: true, name: "svc:threebot", httpsPort: 443, port: 3781 });
+  assert.deepEqual((await access.status()).tailscale.service, { enabled: true, name: "svc:threebot", url: "https://threebot.tail1.ts.net", serving: true, approved: false, tagged: true, supported: true });
+  // The machine's own link is untouched.
+  assert.equal((await access.status()).tailscale.url, "https://box.tail1.ts.net");
+  tsStatus.serviceHosts = ["svc:threebot"];
+  assert.equal((await access.status()).tailscale.service.approved, true);
+
+  await access.disableTailscaleService();
+  assert.deepEqual(calls.at(-1), ["clear", "svc:threebot"]);
+  const off = (await access.status()).tailscale;
+  assert.equal(off.service.enabled, false);
+  assert.equal(off.service.serving, false);
+  assert.equal(off.serving, true, "the Tailscale link stays up");
+});
+
+test("the shared URL keeps a name of your own, and renaming it stops hosting the old one", async () => {
+  const { calls, access } = setup({ tsStatus: taggedStatus() });
+  await access.tailscaleOn();
+  assert.equal((await access.enableTailscaleService("bots")).url, "https://bots.tail1.ts.net");
+  // Off and on again with no name keeps the one chosen before.
+  await access.disableTailscaleService();
+  await access.enableTailscaleService();
+  assert.equal((await access.status()).tailscale.service.name, "svc:bots");
+  calls.length = 0;
+  await access.enableTailscaleService("svc:threebot");
+  assert.deepEqual(calls, [["clear", "svc:bots"], ["service", "svc:threebot", 443, "http://127.0.0.1:3781"]]);
+  // Turning off a name that isn't the one hosted here changes nothing.
+  await access.disableTailscaleService("bots");
+  assert.equal(calls.length, 2);
+  assert.equal((await access.status()).tailscale.service.enabled, true);
+});
+
+test("the shared URL explains what's missing instead of half setting up", async () => {
+  // An untagged machine is refused before Tailscale is asked.
+  const untagged = setup();
+  await untagged.access.tailscaleOn();
+  await assert.rejects(untagged.access.enableTailscaleService(), (error) => (error as { code?: string }).code === "needs-tag");
+  // A tagged machine has no user of its own: without a person's login nobody could open the link.
+  const nobody = setup({ tsStatus: taggedStatus({ login: "tagged-devices" }) });
+  await nobody.access.tailscaleOn();
+  await assert.rejects(nobody.access.enableTailscaleService(), (error) => (error as { code?: string }).code === "no-users");
+  // Tailscale's own refusals come back in plain words.
+  for (const [stderr, code] of [["service hosts must be tagged nodes", "needs-tag"], ["flag provided but not defined: -service", "too-old"]]) {
+    const refused = setup({ tsStatus: { ...taggedStatus(), tagged: undefined }, serviceFailure: stderr });
+    await refused.access.tailscaleOn();
+    await assert.rejects(refused.access.enableTailscaleService(), (error) => (error as { code?: string }).code === code);
+    assert.equal((await refused.access.status()).tailscale.service.enabled, false);
+  }
+  const other = setup({ tsStatus: taggedStatus(), serviceFailure: "something else\nno such service" });
+  await other.access.tailscaleOn();
+  await assert.rejects(other.access.enableTailscaleService(), /couldn't serve svc:threebot: no such service/);
+  for (const { calls } of [untagged, nobody]) assert.equal(calls.some(([name]) => name === "service"), false);
+});
+
+test("a Service route somebody else made is never replaced or cleared", async () => {
+  const theirs = { Services: { "svc:threebot": { TCP: { 443: { HTTPS: true } }, Web: { "threebot.tail1.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:9000" } } } } } } };
+  const { calls, access } = setup({ tsStatus: taggedStatus(), serveConfig: theirs });
+  await access.tailscaleOn();
+  await assert.rejects(access.enableTailscaleService(), (error) => (error as { code?: string }).code === "in-use");
+  await access.disableTailscaleService();
+  assert.equal(calls.some(([name]) => name === "service" || name === "clear"), false);
+  assert.equal((await access.status()).tailscale.service.serving, false);
+});
+
+test("turning Tailscale off stops hosting the shared URL, whose listener it closes", async () => {
+  const { calls, access } = setup({ tsStatus: taggedStatus() });
+  await access.tailscaleOn();
+  await access.enableTailscaleService();
+  calls.length = 0;
+  await access.tailscaleOff();
+  assert.deepEqual(calls, [["clear", "svc:threebot"], ["unserve", 443], ["close"]]);
+  assert.equal((await access.status()).tailscale.service.enabled, false);
+});
+
+test("an env-configured tailnet hosts the shared URL for its TAILNET_USERS", async () => {
+  const { calls, access } = setup({ tsStatus: taggedStatus({ login: "tagged-devices" }), envTailnet: true, envUsers: ["me@example.com"] });
+  assert.equal((await access.enableTailscaleService()).url, "https://threebot.tail1.ts.net");
+  assert.deepEqual(calls, [["service", "svc:threebot", 443, "http://127.0.0.1:3781"]]);
+  assert.equal((await access.status()).tailscale.service.serving, true);
+});
+
+test("the shared URL's routes answer the full access status and refuse a profile that can't change it", async () => {
+  const calls: unknown[][] = [];
+  const sent: { status: number; body: unknown }[] = [];
+  let reason: string | null = null;
+  const routes = createTailscaleServiceRoutes({
+    access: { enableTailscaleService: async (name) => { calls.push(["on", name]); }, disableTailscaleService: async (name) => { calls.push(["off", name]); } },
+    status: async () => ({ tailscale: { service: { enabled: calls.at(-1)?.[0] === "on" } } }),
+    send: (_res, status, body) => { sent.push({ status, body }); },
+    readBody: async (req) => (req as IncomingMessage & { body?: unknown }).body ?? {},
+    blocked: () => reason,
+  });
+  const call = (method: string, target: string, body?: unknown) => routes.handle({ method, body } as unknown as IncomingMessage, {} as ServerResponse, new URL(target, "http://x"));
+  assert.equal(await call("POST", "/api/access/tailscale/service"), true);
+  assert.equal(await call("POST", "/api/access/tailscale/service", { serviceName: " bots " }), true);
+  assert.equal(await call("DELETE", "/api/access/tailscale/service?serviceName=bots"), true);
+  assert.equal(await call("DELETE", "/api/access/tailscale/service"), true);
+  assert.deepEqual(calls, [["on", undefined], ["on", "bots"], ["off", "bots"], ["off", undefined]]);
+  assert.deepEqual(sent.map((answer) => answer.status), [200, 200, 200, 200]);
+  assert.deepEqual(sent[1].body, { tailscale: { service: { enabled: true } } });
+  assert.equal(await call("GET", "/api/access/tailscale/service"), false);
+  assert.equal(await call("POST", "/api/access/tailscale"), false, "the Tailscale switch itself stays the gateway's");
+  reason = "Remote access is only available for the Personal profile";
+  await call("POST", "/api/access/tailscale/service");
+  assert.deepEqual(sent.at(-1), { status: 403, body: { error: reason } });
+  assert.equal(calls.length, 4);
 });

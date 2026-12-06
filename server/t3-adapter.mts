@@ -4,17 +4,51 @@ import type { T3Client } from "./t3rpc.mts";
 export type T3Capabilities = {
   freshContext: boolean;
   peerLinks: boolean;
+  linkClientPairing: boolean;
+  linkPairingForLink: boolean;
+  linkThreadStream: boolean;
+  threadImport: boolean;
   autoSettle: boolean;
   backwardThreadRead: boolean;
 };
 
 export type T3Descriptor = {
+  environmentId?: string;
+  label?: string;
   version?: string;
+  serverVersion?: string;
+  alwaysOn?: boolean;
+  platform?: { os?: string; arch?: string; machine?: string };
   capabilities?: {
     freshContext?: boolean;
     peerLinks?: boolean;
+    linkClientPairing?: boolean;
+    linkPairingForLink?: boolean;
+    linkThreadStream?: boolean;
+    threadImport?: boolean;
     [key: string]: unknown;
   };
+  [key: string]: unknown;
+};
+
+export type T3PairClientResult =
+  | { type: "credential"; environmentId: string; label: string; urls: string[]; credential: string; expiresAt: string }
+  | { type: "unsupported"; environmentId: string; label: string; urls: string[]; reason: "link_access" | "version" | "refused" | "unreachable" };
+
+export type T3HandoffOption = {
+  environmentId: string;
+  label: string;
+  reachable?: boolean;
+  projects?: Array<{ id: string; title: string; workspaceRoot?: string; matching?: boolean }>;
+  [key: string]: unknown;
+};
+
+export type T3HandoffState = {
+  state: string;
+  targetEnvironmentId?: string;
+  targetProjectId?: string;
+  targetThreadId?: string;
+  error?: string | null;
   [key: string]: unknown;
 };
 
@@ -76,6 +110,10 @@ export function createT3Adapter({
     const value: T3Capabilities = {
       freshContext: caps.freshContext === true,
       peerLinks: caps.peerLinks === true,
+      linkClientPairing: caps.linkClientPairing === true,
+      linkPairingForLink: caps.linkPairingForLink === true,
+      linkThreadStream: caps.linkThreadStream === true,
+      threadImport: caps.threadImport === true,
       autoSettle: true,
       backwardThreadRead: true,
     };
@@ -118,6 +156,63 @@ export function createT3Adapter({
     return Array.isArray(result?.links) ? result.links : null;
   }
 
+  /** Ask this T3 to mint a short-lived one-time pairing credential for a full-access peer link. */
+  async function pairClient(environmentId: string): Promise<T3PairClientResult> {
+    return call<T3PairClientResult>("peerLinks.pairClient", { environmentId }, 20_000);
+  }
+
+  /** Ask this T3 for a pairing code from a linked peer so another machine can link to it. */
+  async function pairLink(environmentId: string, access: string): Promise<T3PairClientResult> {
+    return call<T3PairClientResult>("peerLinks.pairLink", { environmentId, access }, 20_000);
+  }
+
+  async function subscribeLinkedThread(
+    input: { environmentId: string; threadId: string; acceptCompactTurnItems?: boolean; acceptDedupedBodies?: boolean },
+    onItem: (item: unknown) => void,
+  ): Promise<T3StreamHandle> {
+    return stream("peerLinks.subscribeThread", input, onItem);
+  }
+
+  async function linkedThreadHistoryPage(input: { environmentId: string; threadId: string; cursor: string }) {
+    return call("peerLinks.threadHistoryPage", input, 20_000);
+  }
+
+  async function linkedThreadItem(input: { environmentId: string; threadId: string; itemId: string; revision?: string }) {
+    return call("peerLinks.threadItem", input, 20_000);
+  }
+
+  async function threadHandoffOptions(threadId: string): Promise<{ options: T3HandoffOption[] }> {
+    return call<{ options: T3HandoffOption[] }>("threadHandoff.options", { threadId }, 20_000);
+  }
+
+  async function threadHandoffStart(input: { threadId: string; environmentId: string; projectId?: string; turnItemId?: string }): Promise<T3HandoffState> {
+    return call<T3HandoffState>("threadHandoff.start", input, 60_000);
+  }
+
+  async function threadHandoffCancel(input: { threadId: string; turnItemId?: string }): Promise<unknown> {
+    return call("threadHandoff.cancel", input, 15_000);
+  }
+
+  async function threadHandoffAdopt(threadId: string): Promise<unknown> {
+    return call("threadHandoff.adopt", { threadId }, 15_000);
+  }
+
+  async function mcpGatewayServers(): Promise<unknown> {
+    return call("mcpGateway.servers", {}, 15_000);
+  }
+
+  async function mcpGatewaySignInStart(name: string): Promise<unknown> {
+    return call("mcpGateway.signIn.start", { name }, 15_000);
+  }
+
+  async function mcpGatewaySignInComplete(name: string, callbackUrl: string): Promise<unknown> {
+    return call("mcpGateway.signIn.complete", { name, callbackUrl }, 15_000);
+  }
+
+  async function mcpGatewaySignOut(name: string): Promise<unknown> {
+    return call("mcpGateway.signOut", { name }, 15_000);
+  }
+
   async function stream(tag: string, payload: object, onItem: (item: unknown) => void): Promise<T3StreamHandle> {
     const client = await connect();
     return client.stream(tag, payload, onItem);
@@ -131,6 +226,19 @@ export function createT3Adapter({
     getShellSnapshot,
     getUsageSummary,
     listPeerLinks,
+    pairClient,
+    pairLink,
+    subscribeLinkedThread,
+    linkedThreadHistoryPage,
+    linkedThreadItem,
+    threadHandoffOptions,
+    threadHandoffStart,
+    threadHandoffCancel,
+    threadHandoffAdopt,
+    mcpGatewayServers,
+    mcpGatewaySignInStart,
+    mcpGatewaySignInComplete,
+    mcpGatewaySignOut,
     stream,
   };
 }

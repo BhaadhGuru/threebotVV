@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+export type SnapshotName = "rooms" | "projects";
+
 export type AuditEntry = {
   id: number;
   at: string;
@@ -117,6 +119,14 @@ export function createDatabase(dbPath: string) {
     db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
   }
 
+  // Written in the same transaction as the rows. A later manifest can recover the JSON after a restart.
+  function recordSnapshotTime(name: SnapshotName, incoming?: number) {
+    const key = `snapshot:${name}`;
+    const stamp = incoming ?? Math.max(Date.now(), Number(getMeta(key)) + 1);
+    setMeta(key, String(stamp));
+    return stamp;
+  }
+
   function recordAudit(input: AuditInput): AuditEntry {
     const at = input.at ?? new Date().toISOString();
     const botSlug = input.botSlug ?? null;
@@ -177,7 +187,7 @@ export function createDatabase(dbPath: string) {
     // The migration markers commit with the imported rows and prevent re-import on normal restarts.
     // 1. Projects
     const projectsFile = path.join(appDir, "projects.json");
-    if (existsSync(projectsFile) && !getMeta("migrated:projects")) {
+    if (existsSync(projectsFile) && !getMeta("snapshot:projects") && !getMeta("migrated:projects")) {
       const raw = JSON.parse(readFileSync(projectsFile, "utf8")) as {
         version?: number;
         seq?: number;
@@ -205,7 +215,7 @@ export function createDatabase(dbPath: string) {
 
     // 2. Rooms
     const roomsFile = path.join(appDir, "rooms.json");
-    if (existsSync(roomsFile) && !getMeta("migrated:rooms")) {
+    if (existsSync(roomsFile) && !getMeta("snapshot:rooms") && !getMeta("migrated:rooms")) {
       const raw = JSON.parse(readFileSync(roomsFile, "utf8")) as {
         rooms?: Array<{ id: string; name?: string; pinned?: boolean }>;
       };
@@ -245,6 +255,7 @@ export function createDatabase(dbPath: string) {
     transaction,
     getMeta,
     setMeta,
+    recordSnapshotTime,
     recordAudit,
     listAudit,
     migrateFromJson,

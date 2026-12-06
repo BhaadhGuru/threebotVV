@@ -34,7 +34,7 @@ const bundle = await buildOnce({ configFile: false, logLevel: 'silent', define: 
 export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client';
 export * from ${JSON.stringify(src + 'lib/previewApi.ts')};
 export * from ${JSON.stringify(src + 'lib/deviceApi.ts')};
-export { ComputerOverlay } from ${JSON.stringify(src + 'components/Computer.tsx')};
+export { ComputerOverlay } from ${JSON.stringify(src + 'components/ComputerOverlay.tsx')};
 export { useApp } from ${JSON.stringify(src + 'store.ts')};
 export { t3 } from ${JSON.stringify(src + 'lib/t3.ts')};` : undefined }],
   build: { ssr: 'virtual:computer-browser', write: false, rollupOptions: { output: { entryFileNames: 'entry.mjs', chunkFileNames: '[name]-[hash].mjs' } } } });

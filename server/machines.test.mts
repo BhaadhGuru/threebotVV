@@ -100,8 +100,64 @@ test("pairing swaps a one-time code for a private direct route the environment r
 test("status words and credential-safe addresses", () => {
   assert.equal(machineStatus({ status: "unreachable" }, false), "unreachable");
   assert.equal(machineStatus({ status: "unreachable" }, true), "asleep");
+  assert.equal(machineStatus({ status: "unreachable" }, false, false), "asleep");
   assert.equal(machineStatus({ status: "expired" }, true), "expired");
   assert.equal(safeOrigin("https://nas.ts.net/"), "https://nas.ts.net");
   assert.equal(safeOrigin("http://127.0.0.1:3773"), "http://127.0.0.1:3773");
   for (const unsafe of ["http://nas.lan", "https://u:p@nas", "https://nas?x=1", "nope"]) assert.equal(safeOrigin(unsafe), null);
+});
+
+test("autoPair uses T3 peerLinks.pairClient to upgrade a full-access peer to direct with zero manual code", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "machines-auto-"));
+  try {
+    const net = network({
+      "https://nas.ts.net": { environmentId: "nas", serverVersion: "0.1.15", alwaysOn: true, platform: { machine: "server" }, capabilities: { threadImport: true } },
+    }, { "nas.ts.net": "0.1.35" });
+    const changed: string[] = [];
+    const machines = createMachines({
+      appDir: root, t3Url: "http://127.0.0.1:3773", version: "0.1.35", fetcher: net.fetcher,
+      localDescriptor: async () => ({ ...LOCAL, capabilities: { peerLinks: true, linkClientPairing: true, linkThreadStream: true } }),
+      listLinks: async () => [{ ...link("nas", "truenas", "reachable"), access: "full-access" }],
+      pairClient: async (envId) => ({ type: "credential", environmentId: envId, label: "truenas", urls: ["https://nas.ts.net"], credential: "GOODCODE", expiresAt: "2027-01-01T00:00:00.000Z" }),
+      routeFiles: async () => ({}),
+      onRoutesChanged: (id) => changed.push(id),
+    });
+    const before = await machines.list({ maxAge: 0 });
+    assert.equal(before.machines[1].canAutoPair, true);
+    assert.equal(before.machines[1].canStreamLinked, true);
+    assert.equal(before.machines[1].canHandoff, true);
+    const upgraded = await machines.autoPairEligible();
+    assert.deepEqual(upgraded, [{ environmentId: "nas", baseUrl: "https://nas.ts.net" }]);
+    assert.deepEqual(changed, ["nas"]);
+    const after = await machines.list({ maxAge: 0 });
+    assert.equal(after.machines[1].route, "direct");
+    assert.equal(after.machines[1].paired, true);
+  } finally { await rm(root, { recursive: true }); }
+});
+
+test("Tailscale peer discovery finds online tailnet T3 and Threebot hosts automatically", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "machines-ts-"));
+  try {
+    const net = network({
+      "https://vps.tail.ts.net": { environmentId: "vps-1", label: "VPS", serverVersion: "0.1.15", alwaysOn: true, platform: { machine: "server" }, capabilities: { threadImport: true } },
+    }, { "vps.tail.ts.net": "0.1.35" });
+    const machines = createMachines({
+      appDir: root, t3Url: "http://127.0.0.1:3773", version: "0.1.35", fetcher: net.fetcher,
+      localDescriptor: async () => LOCAL,
+      listLinks: async () => [],
+      routeFiles: async () => ({}),
+      tailscalePeers: async () => [
+        { id: "p1", hostName: "vps", dnsName: "vps.tail.ts.net", online: true, os: "linux", ips: ["100.64.0.2"], lastSeen: null },
+        { id: "p2", hostName: "offline-box", dnsName: "off.tail.ts.net", online: false, os: "linux", ips: ["100.64.0.3"], lastSeen: null },
+      ],
+    });
+    const { machines: list } = await machines.list({ maxAge: 0 });
+    assert.equal(list.length, 2);
+    assert.equal(list[1].environmentId, "vps-1");
+    assert.equal(list[1].label, "VPS");
+    assert.equal(list[1].tailscaleHost, "vps.tail.ts.net");
+    assert.equal(list[1].threebotVersion, "0.1.35");
+    assert.equal(list[1].threebotUrl, "http://vps.tail.ts.net:3780");
+    assert.equal(list[1].canHandoff, true);
+  } finally { await rm(root, { recursive: true }); }
 });

@@ -27,9 +27,10 @@ export function Address({ url }: { url: string }) {
   </span>;
 }
 
-function ScanLink({ url }: { url: string }) {
+/** `divider` draws the line under it when another row follows. */
+function ScanLink({ url, divider }: { url: string; divider?: boolean }) {
   const onThisLink = new URL(url).origin === window.location.origin;
-  return <div className={`items-center gap-3 px-5 pb-3.5 text-[12.5px] leading-5 text-muted ${onThisLink ? "hidden sm:flex" : "flex"}`}>
+  return <div className={`items-center gap-3 px-5 pb-3.5 text-[12.5px] leading-5 text-muted ${divider ? "border-b border-line" : ""} ${onThisLink ? "hidden sm:flex" : "flex"}`}>
     <QrCode url={url} className="size-36" />
     <p>Scan with your phone to open Threebot, then add it to your Home Screen.</p>
   </div>;
@@ -45,12 +46,16 @@ export function RemoteAccessPane() {
   const load = async () => {
     try { setState(await api.access()); setError(""); } catch (e) { setError(message(e)); }
   };
+  /** After a change that failed: what is really on, with the reason left on screen. */
+  const reread = async () => {
+    try { setState(await api.access()); } catch { /* the failure already shows */ }
+  };
   useEffect(() => { void load(); }, []);
 
   const act = async (name: string, run: () => Promise<AccessState>) => {
     setBusy(name);
     try { setState(await run()); setError(""); }
-    catch (e) { setError(message(e)); void load(); }
+    catch (e) { setError(message(e)); void reread(); }
     finally { setBusy(null); }
   };
 
@@ -84,6 +89,21 @@ export function RemoteAccessPane() {
     tsAction = <Pill disabled={busy !== null} onClick={() => void act("tailscale", () => api.tailscale(true))}>{busy === "tailscale" ? "Setting up…" : "Turn on"}</Pill>;
   }
 
+  // The shared URL rides on the Tailscale link, so it is only offered once that link is on.
+  const service = (ts.fromEnv || ts.enabled) && ts.running && ts.https && ts.service?.supported ? ts.service : null;
+  let serviceDesc: React.ReactNode = null;
+  if (service) {
+    const label = service.name.replace(/^svc:/, "");
+    if (!service.enabled) serviceDesc = <>One permanent link that outlives any one machine. Turn it on here and on your other machine, such as a NAS and a Mac, and Tailscale opens whichever is up.
+      {!service.tagged && <><span className="mt-1 block">Tailscale only lets tagged machines host a Service. Tag this machine in the Tailscale admin console first.</span>
+        <span className="mt-2 flex text-fg"><Link href="https://login.tailscale.com/admin/machines">Machines</Link></span></>}</>;
+    else if (!service.serving) serviceDesc = <>Tailscale isn't serving the shared link from this machine right now. Turn it off and on again.{service.url && <Address url={service.url} />}</>;
+    else if (!service.approved) serviceDesc = <>Waiting for Tailscale. Add a Service named <code>{label}</code> in the admin console and approve this machine as a host, then check again.{service.url && <Address url={service.url} />}
+      <span className="mt-2 flex flex-wrap items-center gap-2 text-fg"><Link href="https://login.tailscale.com/admin/services">Services</Link>
+        <Pill variant="soft" disabled={busy !== null} onClick={() => void act("check", api.access)}>{busy === "check" ? "Checking…" : "Check again"}</Pill></span></>;
+    else serviceDesc = <>This machine answers at the shared link. Turn it on on your other machine too, and the link keeps working when either one is off.{service.url && <Address url={service.url} />}</>;
+  }
+
   return <>
     <p className="mb-5 text-[13px] leading-5 text-muted">Open Threebot on your phone and other computers. Tailscale keeps it private to your own devices. A Cloudflare link works from anywhere and asks for a password.</p>
     {error && <p role="alert" className="mb-4 rounded-xl bg-danger/10 px-3.5 py-3 text-[13px] text-danger">{error}</p>}
@@ -92,7 +112,10 @@ export function RemoteAccessPane() {
         {tsAction}
         {!ts.enabled && !ts.fromEnv && <IconButton type="button" onClick={() => void act("check", api.access)} aria-label="Check again" title="Check again" className="size-8"><RefreshCw size={14} /></IconButton>}
       </Row>
-      {(ts.fromEnv || (ts.enabled && ts.https)) && ts.serving !== false && ts.url && <ScanLink url={ts.url} />}
+      {(ts.fromEnv || (ts.enabled && ts.https)) && ts.serving !== false && ts.url && <ScanLink url={ts.url} divider={Boolean(service)} />}
+      {service && <Row title="Shared failover URL (Tailscale Service)" desc={serviceDesc}>
+        <Switch checked={service.enabled} onChange={(on) => void act("service", () => api.tailscaleService(on))} label="Shared failover URL" busy={busy === "service"} disabled={busy !== null} />
+      </Row>}
     </Group>
     <Group title="Your own domain · Google sign-in">
       <Row title="Cloudflare Access" desc={state.cloudflareAccess ? <>On. {state.cloudflareAccess.emails.join(", ")} can sign in with Google on your domain.{state.cloudflareAccess.url && <Address url={state.cloudflareAccess.url} />}</> : "Put Threebot on your own domain and sign in with Google instead of a password. Takes about 15 minutes in Cloudflare and Google."}>
