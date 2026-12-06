@@ -1,6 +1,6 @@
 // T3 Code's MCP servers through the gateway (/api/mcp, docs/mcp.md). A secret only ever comes back as
 // `{ stored }`; the app sends a new one as `{ secret }` and `{ stored: true }` to keep it.
-import type { TurnItem } from "./types";
+import type { Bot, TurnItem } from "./types";
 
 export type McpValue = string | { stored: boolean };
 export type McpValueInput = string | { secret: string } | { stored: true };
@@ -61,6 +61,33 @@ export const mcpApi = {
   signInCheck: (notice: McpSignInNotice, environmentId?: string) => req<{ signedIn: boolean }>(`/api/mcp/sign-in/check${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify(signInTarget(notice)) }),
   signInComplete: (notice: McpSignInNotice, callbackUrl: string, environmentId?: string) => req<{ signedInAt: string | null }>(`/api/mcp/sign-in/complete${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ ...signInTarget(notice), callbackUrl }) }),
 };
+
+/**
+ * Where T3's Labs MCP Gateway stands on a server: it holds a sign-in, it wants one, or (null) it has
+ * nothing to do with the server, which covers a T3 without the gateway and a server that needs no sign-in.
+ */
+export function gatewaySignIn(list: Pick<McpList, "gateway"> | null | undefined, server: string): "signed-in" | "signed-out" | null {
+  if (!list?.gateway?.supported) return null;
+  const entry = list.gateway.servers.find((candidate) => candidate.name === server);
+  if (!entry) return null;
+  if (entry.signedIn === true || (typeof entry.signedInAt === "string" && entry.signedInAt !== "")) return "signed-in";
+  return entry.signInRequired === false ? null : "signed-out";
+}
+
+/**
+ * The Bots with a T3 project on one machine, and that project. `environmentId` undefined is this machine,
+ * which T3 names `localId` once it has answered. A Bot's per-project MCP switches live in the T3 of the
+ * machine that runs it, so a machine's list only ever names the Bots it hosts.
+ */
+export function botsOnMachine<B extends Pick<Bot, "projectId" | "environmentId" | "activeEnvironmentId" | "placements">>(bots: B[], environmentId: string | undefined, localId?: string | null): { bot: B; projectId: string }[] {
+  return bots.flatMap((bot) => {
+    const active = bot.activeEnvironmentId ?? bot.environmentId;
+    const activeHere = !active || active === "local" || active === localId;
+    const placement = environmentId ? bot.placements?.[environmentId] : bot.placements?.local ?? (localId ? bot.placements?.[localId] : undefined);
+    const projectId = placement?.projectId ?? ((environmentId ? active === environmentId : activeHere) ? bot.projectId : null);
+    return projectId ? [{ bot, projectId }] : [];
+  });
+}
 
 /** What a row shows for a server: its command line or URL, never a secret. */
 export function serverSummary(server: McpServer) {

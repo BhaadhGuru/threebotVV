@@ -261,6 +261,8 @@ export type ProviderModelPreferences = Record<string, { hiddenModels: string[]; 
 
 export type ScheduledTask = {
   id: string;
+  /** The paired machine whose T3 owns this routine; absent for this machine's own. Threebot adds it, T3 does not send it. */
+  environmentId?: string;
   title: string;
   prompt: string;
   enabled: boolean;

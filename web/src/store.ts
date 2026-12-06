@@ -28,6 +28,8 @@ export {
   refreshRoutineRuns,
   refreshBots,
   refreshPreviews,
+  subscribeTasks,
+  syncRemoteTasks,
   setTaskEnabled,
   runTaskNow,
   deleteTask,

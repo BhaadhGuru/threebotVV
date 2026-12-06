@@ -3,6 +3,8 @@
 //   trusts the signed-in Tailscale user. Private to your tailnet.
 // - Cloudflare: a quick tunnel (`cloudflared tunnel --url`), a public https://*.trycloudflare.com
 //   link with no account. Public, so it only starts once the app has a password.
+// - Tailscale Service: the same listener behind a shared `svc:threebot` name. Every machine that
+//   turns it on hosts one address, and Tailscale sends traffic to a host that is up.
 // Choices persist in access.json and are applied again when the gateway starts.
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual, type BinaryLike } from "node:crypto";
 import { spawn, type SpawnOptionsWithStdioTuple, type StdioNull, type StdioPipe } from "node:child_process";
@@ -26,6 +28,8 @@ export interface AccessState {
     | { enabled: true; port: number; httpsPort: number; users: string[] }
     | { enabled: false; port?: number; httpsPort?: number; users?: string[] };
   tunnel?: { enabled: boolean };
+  /** The shared failover address. `port` is the loopback listener it was pointed at, so turning it off only clears our own route. */
+  tailscaleService?: { enabled: boolean; name: string; httpsPort?: number; port?: number };
 }
 export type AccessStore = ReturnType<typeof createAccessStore>;
 
@@ -97,7 +101,7 @@ export interface TailscalePeer {
 export interface TailscaleStatusJson {
   BackendState?: string;
   AuthURL?: string;
-  Self?: { DNSName?: string; UserID?: number; CapMap?: Record<string, unknown> };
+  Self?: { DNSName?: string; UserID?: number; CapMap?: Record<string, unknown>; Tags?: string[] | null };
   User?: Record<string, { LoginName?: string }>;
   CertDomains?: string[];
   Peer?: Record<string, {
@@ -147,7 +151,17 @@ export function parseTailscaleStatus(json: string | TailscaleStatusJson) {
     // Serve needs HTTPS certificates turned on for the tailnet.
     https: caps.includes("https") || (s.CertDomains ?? []).length > 0,
     login: user?.LoginName ?? null,
+    // Tailscale only lets tagged machines host a Service, and lists the ones this machine is approved for.
+    tagged: Array.isArray(self.Tags) && self.Tags.length > 0,
+    serviceHosts: approvedServices(self.CapMap),
   };
+}
+/** `CapMap["service-host"]` is `[{ "svc:name": [ip, …] }]`: the Services an admin approved this machine to host. */
+function approvedServices(capMap: Record<string, unknown> | undefined): string[] {
+  const mappings = capMap?.["service-host"];
+  const first: unknown = Array.isArray(mappings) ? mappings[0] : null;
+  if (!first || typeof first !== "object" || Array.isArray(first)) return [];
+  return Object.entries(first).filter(([, ips]) => Array.isArray(ips) && ips.length > 0).map(([name]) => name);
 }
 
 /** What `tailscale status` tells the app: parseTailscaleStatus's facts, once Tailscale is installed and answers. */
@@ -157,6 +171,8 @@ export interface ServeConfig {
   TCP?: Record<string, { HTTPS?: boolean } | null>;
   Foreground?: Record<string, ServeConfig | null>;
   Web?: Record<string, { Handlers?: Record<string, { Proxy?: string } | null> } | null>;
+  /** Routes served for a Tailscale Service, keyed by its name (`svc:threebot`). */
+  Services?: Record<string, Pick<ServeConfig, "TCP" | "Web"> | null>;
 }
 
 const WEB_PORTS = [443, 8443, 8444, 8445, 9443];
@@ -198,6 +214,40 @@ function findHttpsServePort(serve: ServeConfig, dnsName: string, listenerPort: n
 
 export const tailnetUrl = (dnsName: string, port: number) => `https://${dnsName}${Number(port) === 443 ? "" : `:${port}`}`;
 
+// ---------- Tailscale Services ----------
+
+export const DEFAULT_TAILSCALE_SERVICE = "svc:threebot";
+/** A Service has an address of its own, so its HTTPS port never collides with this machine's Serve routes. */
+const SERVICE_HTTPS_PORT = 443;
+/** `threebot` or `svc:threebot` as Tailscale names it: `svc:` and one DNS label. */
+export function tailscaleServiceName(value: unknown = DEFAULT_TAILSCALE_SERVICE): string {
+  const label = String(value ?? "").trim().toLowerCase().replace(/^svc:/, "");
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) throw Object.assign(new Error("A Tailscale Service name is letters, digits and dashes, like svc:threebot."), { status: 400 });
+  return `svc:${label}`;
+}
+/** The Service's address: its name takes this machine's place in front of the tailnet's MagicDNS suffix. */
+export function tailscaleServiceUrl(serviceName: string, dnsName: string | null | undefined, port = SERVICE_HTTPS_PORT): string | null {
+  const tailnet = String(dnsName ?? "").replace(/\.$/, "").split(".").slice(1).join(".");
+  return tailnet ? tailnetUrl(`${serviceName.replace(/^svc:/, "")}.${tailnet}`, port) : null;
+}
+/** Where this machine sends the Service's HTTPS traffic, or null when it serves none on that port. */
+export function serviceOwner(serveJson: ServeConfig | null | undefined, serviceName: string, port = SERVICE_HTTPS_PORT): string | null {
+  const service = serveJson?.Services?.[serviceName];
+  if (!service?.TCP?.[String(port)]?.HTTPS) return null;
+  for (const [hostPort, conf] of Object.entries(service.Web ?? {})) {
+    if (Number(hostPort.split(":").pop()) === Number(port)) return conf?.Handlers?.["/"]?.Proxy ?? null;
+  }
+  return null;
+}
+const sameTarget = (left: string | null, right: string) => Boolean(left) && URL.parse(left!)?.href === URL.parse(right)?.href;
+/** Tailscale's own refusals, said the way Settings can show them. */
+function serviceError(error: unknown, serviceName: string, action = "serve") {
+  const text = String((error as RunError).stderr || (error as Error).message || error).trim();
+  if (/must be tagged/i.test(text)) return Object.assign(new Error("Tailscale only lets tagged machines host a Service. Give this machine a tag in the Tailscale admin console first."), { status: 409, code: "needs-tag" });
+  if (/flag provided but not defined|unknown flag/i.test(text)) return Object.assign(new Error("Update Tailscale on this machine to 1.86 or later to use Services."), { status: 409, code: "too-old" });
+  return Object.assign(new Error(`Tailscale couldn't ${action} ${serviceName}: ${text.split("\n").filter(Boolean).pop()?.slice(0, 300) ?? "unknown error"}`), { status: 502 });
+}
+
 /** The app opens at the HTTPS origin; credentials, paths and query strings stay out of shared links. */
 export function remoteAppOrigin(appUrl: string): string | null {
   const url = URL.parse(appUrl);
@@ -212,6 +262,7 @@ export interface TailscaleControl {
   serve(httpsPort: number, localUrl: string): Promise<unknown>;
   unserve(httpsPort: number): Promise<unknown>;
   serveService?(serviceName: string, httpsPort: number, localUrl: string): Promise<unknown>;
+  clearService?(serviceName: string): Promise<unknown>;
 }
 
 export function createTailscale({ bin = findTailscale(), exec = run }: { bin?: string | null; exec?: typeof run } = {}) {
@@ -242,8 +293,10 @@ export function createTailscale({ bin = findTailscale(), exec = run }: { bin?: s
     /** Advertise this node behind a shared Tailscale Service VIP (e.g. svc:threebot) for seamless failover. */
     serveService: (serviceName: string, httpsPort: number, localUrl: string) => {
       const svc = serviceName.startsWith("svc:") ? serviceName : `svc:${serviceName}`;
-      return ts(["serve", "--bg", `--service=${svc}`, `--https=${httpsPort}`, localUrl]);
+      return ts(["serve", "--bg", `--service=${svc}`, `--https=${httpsPort}`, localUrl], 20000);
     },
+    /** Stop hosting a Service here: drops its routes and stops advertising this machine for it. */
+    clearService: (serviceName: string) => ts(["serve", "clear", serviceName.startsWith("svc:") ? serviceName : `svc:${serviceName}`]),
   };
 }
 
@@ -365,16 +418,32 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     const ts = await tailscale.status();
     let tailnet: { url: string; serving: boolean } | null = null;
     const savedPort = !envTailnet && saved.tailscale?.enabled ? saved.tailscale.httpsPort : undefined;
-    if (ts.installed && ts.running && ts.dnsName && (envTailnet || savedPort)) {
-      const config = await tailscale.serveConfig();
-      const listenerPort = exposure.tailnetPort;
+    const savedService = saved.tailscaleService;
+    const up = Boolean(ts.installed && ts.running && ts.dnsName);
+    // Asked once, and only when a saved route needs checking.
+    const config = up && (envTailnet || savedPort || savedService?.enabled) ? await tailscale.serveConfig() : null;
+    const listenerPort = exposure.tailnetPort;
+    if (config && ts.dnsName && (envTailnet || savedPort)) {
       const activePort = listenerPort > 0 && ts.https !== false ? findHttpsServePort(config, ts.dnsName, listenerPort, savedPort) : null;
       const httpsPort = savedPort ?? activePort;
       if (httpsPort) tailnet = { url: tailnetUrl(ts.dnsName, httpsPort), serving: activePort !== null };
     }
+    const serviceName = savedService?.name ?? DEFAULT_TAILSCALE_SERVICE;
+    const servicePort = savedService?.httpsPort ?? SERVICE_HTTPS_PORT;
+    const service = {
+      enabled: Boolean(savedService?.enabled),
+      name: serviceName,
+      url: tailscaleServiceUrl(serviceName, ts.dnsName, servicePort),
+      // Hosting it here: the route points at the live listener.
+      serving: Boolean(savedService?.enabled && config && listenerPort > 0 && ts.https !== false && sameTarget(serviceOwner(config, serviceName, servicePort), `http://127.0.0.1:${listenerPort}`)),
+      // An admin (or the tailnet's auto-approvers) has to accept each host before traffic reaches it.
+      approved: Boolean(ts.serviceHosts?.includes(serviceName)),
+      tagged: Boolean(ts.tagged),
+      supported: typeof tailscale.serveService === "function",
+    };
     return {
       password: { set: await hasPassword(), fromEnv: Boolean(envPassword) },
-      tailscale: { ...ts, authUrl: ts.authUrl ?? null, enabled: Boolean(saved.tailscale?.enabled), fromEnv: envTailnet, users: saved.tailscale?.users ?? [...exposure.tailnetUsers], ...tailnet },
+      tailscale: { ...ts, authUrl: ts.authUrl ?? null, enabled: Boolean(saved.tailscale?.enabled), fromEnv: envTailnet, users: saved.tailscale?.users ?? [...exposure.tailnetUsers], ...tailnet, service },
       tunnel: { enabled: Boolean(saved.tunnel?.enabled), url: tunnel?.url ?? null, error: tunnelError, available: Boolean(tunnelBin()) },
     };
   }
@@ -408,7 +477,62 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     return { url: tailnetUrl(ts.dnsName!, pick.port) };
   }
 
+  /**
+   * Host the shared Service on this machine: its HTTPS traffic goes to the same loopback listener the
+   * Tailscale link uses, so the same users get in. Running it again is safe and re-checks the route.
+   */
+  async function enableTailscaleService(serviceName?: string) {
+    const saved = await store.read();
+    const name = tailscaleServiceName(serviceName ?? saved.tailscaleService?.name ?? DEFAULT_TAILSCALE_SERVICE);
+    const port = exposure.tailnetPort;
+    if (!(envTailnet || saved.tailscale?.enabled) || !(port > 0)) throw Object.assign(new Error("Turn on Tailscale first. The shared URL uses its private link."), { status: 409, code: "tailscale-off" });
+    if (!tailscale.serveService) throw Object.assign(new Error("This Tailscale can't host a Service."), { status: 409, code: "unsupported" });
+    const ts = await tailscale.status();
+    if (!ts.installed) throw Object.assign(new Error("Install Tailscale on this machine first."), { status: 409, code: "not-installed" });
+    if (!ts.running) throw Object.assign(new Error(ts.needsLogin ? "Sign in to Tailscale on this machine first." : "Start Tailscale on this machine first."), { status: 409, code: ts.needsLogin ? "needs-login" : "not-running" });
+    if (!ts.https) throw Object.assign(new Error("Turn on HTTPS certificates for your tailnet first."), { status: 409, code: "https-off" });
+    if (ts.tagged === false) throw Object.assign(new Error("Tailscale only lets tagged machines host a Service. Give this machine a tag in the Tailscale admin console first."), { status: 409, code: "needs-tag" });
+    // A tagged machine has no user of its own, so the listener needs a person's login to let anyone in.
+    const users = envTailnet ? [...exposure.tailnetUsers] : saved.tailscale?.users ?? [];
+    if (!users.some((user) => String(user).includes("@"))) throw Object.assign(new Error("This machine is tagged, so Tailscale can't tell Threebot who owns it. Set TAILNET_PORT and TAILNET_USERS (your Tailscale login) in .env, then try again."), { status: 409, code: "no-users" });
+    const localUrl = `http://127.0.0.1:${port}`;
+    const config = await tailscale.serveConfig();
+    const owner = serviceOwner(config, name, SERVICE_HTTPS_PORT);
+    if (owner && !sameTarget(owner, localUrl)) throw Object.assign(new Error(`${name} on this machine already serves something else (${owner}). Pick another name or clear it with \`tailscale serve clear ${name}\`.`), { status: 409, code: "in-use" });
+    // Renamed: stop hosting the old name before taking the new one.
+    const previous = saved.tailscaleService;
+    if (previous?.enabled && previous.name !== name) await clearOwnService(previous, config);
+    try { await tailscale.serveService(name, SERVICE_HTTPS_PORT, localUrl); }
+    catch (error) { throw serviceError(error, name); }
+    await store.update({ tailscaleService: { enabled: true, name, httpsPort: SERVICE_HTTPS_PORT, port } });
+    return { name, url: tailscaleServiceUrl(name, ts.dnsName, SERVICE_HTTPS_PORT) };
+  }
+
+  /** Clears a Service route only while it still points at the listener we gave it. */
+  async function clearOwnService(service: NonNullable<AccessState["tailscaleService"]>, config: ServeConfig) {
+    const owner = serviceOwner(config, service.name, service.httpsPort ?? SERVICE_HTTPS_PORT);
+    if (owner && service.port && sameTarget(owner, `http://127.0.0.1:${service.port}`)) await tailscale.clearService?.(service.name);
+  }
+
+  /** Stop hosting the Service here. Other machines that host it keep the address working. */
+  async function disableTailscaleService(serviceName?: string) {
+    const saved = (await store.read()).tailscaleService;
+    const name = tailscaleServiceName(serviceName ?? saved?.name ?? DEFAULT_TAILSCALE_SERVICE);
+    // Only the Service turned on from here is ours to stop.
+    if (!saved || saved.name !== name) return;
+    try { await clearOwnService(saved, await tailscale.serveConfig()); }
+    catch (error) { throw serviceError(error, name, "stop hosting"); }
+    await store.update({ tailscaleService: { ...saved, enabled: false } });
+  }
+
   async function tailscaleOff() {
+    // The Service points at the listener this closes, and a host that answers nothing would break the shared URL.
+    const service = (await store.read()).tailscaleService;
+    if (service?.enabled && !envTailnet) {
+      try { await clearOwnService(service, await tailscale.serveConfig()); }
+      catch (error) { log.warn?.(`couldn't stop hosting ${service.name}`, (error as Error).message); }
+      await store.update({ tailscaleService: { ...service, enabled: false } });
+    }
     const saved = (await store.read()).tailscale;
     if (saved?.httpsPort && serveOwner(await tailscale.serveConfig(), saved.httpsPort) === `http://127.0.0.1:${saved.port}`) {
       await tailscale.unserve(saved.httpsPort);
@@ -463,5 +587,5 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     }
   }
 
-  return { status, setPassword: serial(setPassword), tailscaleOn: serial(tailscaleOn), tailscaleOff: serial(tailscaleOff), tunnelOn: serial(tunnelOn), tunnelOff: serial(tunnelOff), boot: serial(boot), verify: async (password: unknown) => verifyPassword(password, (await store.read()).password), hasPassword, stop: () => tunnel?.stop() };
+  return { status, setPassword: serial(setPassword), tailscaleOn: serial(tailscaleOn), tailscaleOff: serial(tailscaleOff), enableTailscaleService: serial(enableTailscaleService), disableTailscaleService: serial(disableTailscaleService), tunnelOn: serial(tunnelOn), tunnelOff: serial(tunnelOff), boot: serial(boot), verify: async (password: unknown) => verifyPassword(password, (await store.read()).password), hasPassword, stop: () => tunnel?.stop() };
 }
