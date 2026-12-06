@@ -29,7 +29,7 @@ import { requestMicrophone } from "../lib/voiceChat";
 import { isExecutorUrl } from "../lib/executor";
 import { IconButton } from "./ui";
 import { ActivityAvatar } from "./ActivityAvatar";
-import { botMainThreadKey, botReferenceKey, openDialog, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { botMainThreadKey, botReferenceKey, openDialog, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
 import { threadKey, threadTarget } from "../lib/t3";
 import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
@@ -113,8 +113,23 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     return () => window.clearTimeout(timer);
   }, [unresolvedNewThread, routineRetry, ownRoutineKey]);
   const detailsOpen = useApp((s) => s.detailsOpen);
+  const dialog = useApp((s) => s.dialog);
   const exchangeBotSlug = useApp((s) => s.exchangeBotSlug);
   const exchangeBot = useApp((s) => exchangeBotSlug ? s.bots[exchangeBotSlug] ?? s.historicalBots[exchangeBotSlug] : undefined);
+  // Read receipts are strict: a hidden tab, a modal or a narrow-screen drawer does not clear unread.
+  // Opening, closing an overlay, returning to the tab, or a new completion retries the acknowledgement.
+  useEffect(() => {
+    void markVisibleThreadRead();
+  }, [threadId, dialog, detailsOpen, exchangeBotSlug, shell?.latestRunCompletedAt, shell?.lastVisitedAt, shell?.pendingRuntimeRequest?.id]);
+  useEffect(() => {
+    const read = () => { if (document.visibilityState === "visible") void markVisibleThreadRead(); };
+    document.addEventListener("visibilitychange", read);
+    window.addEventListener("focus", read);
+    return () => {
+      document.removeEventListener("visibilitychange", read);
+      window.removeEventListener("focus", read);
+    };
+  }, [threadId]);
   const archived = useApp((s) => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId);
   const settings = useApp((s) => s.settings);
   const botsByThread = useBotsByThread();
