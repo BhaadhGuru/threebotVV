@@ -1,5 +1,5 @@
 import { columnWidth, type Column } from "../lib/layout";
-import { t3 } from "../lib/t3";
+import { threadClient, threadKey, threadTarget } from "../lib/t3";
 import { get, set, useApp, type Dialog, type ToastLink } from "./context";
 import { stopRoomPoll } from "./roomsSlice";
 
@@ -8,7 +8,11 @@ export function select(slug: string | null) {
   set({ selected: slug, selectedThreadId: null, exchangeBotSlug: null, page: null, projectItemId: null, selectedRoom: null, roomView: null, roomStale: false, roomMissing: false, roomGone: false, roomError: null });
   if (slug) localStorage.setItem("bot.selected", slug);
   const bot = slug ? get().bots[slug] : null;
-  if (bot?.mainThreadId) t3.dispatch({ type: "thread.visit", threadId: bot.mainThreadId, visitedAt: new Date().toISOString() }).catch(() => {});
+  if (bot?.mainThreadId) {
+    const env = bot.activeEnvironmentId ?? bot.environmentId;
+    const key = env && env !== "local" ? threadKey({ environmentId: env, threadId: bot.mainThreadId }) : bot.mainThreadId;
+    threadClient(key).dispatch({ type: "thread.visit", threadId: threadTarget(key).threadId, visitedAt: new Date().toISOString() }).catch(() => {});
+  }
 }
 
 export function openExchange(otherSlug: string | null) {

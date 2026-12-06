@@ -359,3 +359,28 @@ test("a T3 call that never answers times out, and the next tick reconnects and r
   assert.ok(!t3.requests.some((r) => r.tag === "orchestration.getThreadProjection"), "a timeout does not ask about the thread on a socket that stopped answering");
   assert.equal(current.mainThreadId, t3.requests.find((r) => r.tag === "orchestration.launchThread")!.payload.threadId);
 });
+
+test("provisioner skips Bots active on another machine so synced Bots are never clobbered", async (t) => {
+  const { startProvisioner } = await import("./provisioner.mts");
+  const t3 = await stubT3(() => false);
+  const remoteBot = bot({
+    slug: "nas-ops",
+    projectId: "proj-on-nas",
+    mainThreadId: "thread-on-nas",
+    environmentId: "env-nas",
+    activeEnvironmentId: "env-nas",
+    instructions: undefined,
+  });
+  let saves = 0;
+  const provisioner = startProvisioner({
+    t3Url: t3.url, token: "x", intervalMs: 60_000,
+    localEnvironmentId: async () => "env-m5",
+    listBots: async () => [remoteBot],
+    saveBot: async () => { saves++; },
+    getSettings: async () => ({}),
+  });
+  t.after(async () => { provisioner.stop(); await t3.close(); });
+  await provisioner.runNow();
+  assert.equal(saves, 0, "must not overwrite projectId or mainThreadId of a Bot active on another machine");
+  assert.equal(t3.requests.length, 0, "must not create a local project or launch a local thread for a remote Bot");
+});

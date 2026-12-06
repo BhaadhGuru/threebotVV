@@ -1632,10 +1632,7 @@ const clusterPeerRoutes = () => (cachedClusterPeerRoutes ??= createClusterPeerRo
     const desc = await localDescriptor().catch(() => null);
     return { id: desc?.environmentId ?? "local", label: desc?.label ?? "Threebot" };
   },
-  onSynced: async (paths) => {
-    if (paths.some((p) => p.endsWith("bot.json") || p.endsWith("AGENTS.md") || p.includes("/memory/"))) events.emit("bots", { action: "synced" });
-    if (paths.includes(".botapp/rooms.json")) events.emit("rooms");
-  },
+  onSynced: handleClusterApplied,
   send,
   readBody,
   requireJson,
@@ -2129,16 +2126,22 @@ const handoffService = createHandoffService({
   saveBot,
   localEnvironmentId,
 });
+async function handleClusterApplied(paths: string[]) {
+  if (paths.includes("vault.enc")) await vault.reload().catch(() => {});
+  if (existsSync(secretPath)) {
+    const fresh = readFileSync(secretPath, "utf8").trim();
+    if (fresh) sessionSecret = fresh;
+  }
+  if (paths.some((p) => p.endsWith("bot.json") || p.endsWith("AGENTS.md") || p.includes("/memory/"))) events.emit("bots", { action: "synced" });
+  if (paths.includes(".botapp/rooms.json")) events.emit("rooms");
+}
 const nodeSync = createNodeSync({
   botsRoot: cfg.botsRoot,
   appDir,
   vaultFile: cfg.vaultFile,
   vaultKeyFile: cfg.vaultKeyFile,
   sessionSecretFile: secretPath,
-  onApplied: async (paths) => {
-    if (paths.some((p) => p.endsWith("bot.json") || p.endsWith("AGENTS.md") || p.includes("/memory/"))) events.emit("bots", { action: "synced" });
-    if (paths.includes(".botapp/rooms.json")) events.emit("rooms");
-  },
+  onApplied: handleClusterApplied,
 });
 async function selfNodeInfo(): Promise<{ id: string; label: string; url: string }> {
   const desc = await localDescriptor().catch(() => null);
@@ -2188,7 +2191,15 @@ async function handleFailoverBot(slug: string, input: { targetEnvironmentId?: st
       const existing = (snap.projects ?? []).find((p) => p.workspaceRoot === workspaceRoot && !p.archivedAt);
       if (existing) return existing.id;
       const projectId = randomUUID();
-      await targetAdapter.dispatch({ type: "project.create", projectId, title, workspaceRoot, defaultModelSelection: modelSelection });
+      await targetAdapter.call("projects.mutate", {
+        type: "project.create",
+        commandId: randomUUID(),
+        projectId,
+        title,
+        workspaceRoot,
+        createWorkspaceRootIfMissing: true,
+        defaultModelSelection: modelSelection,
+      });
       return projectId;
     },
     saveBot,
@@ -2295,7 +2306,7 @@ function codingWorkPatch(value: unknown): CodingWork | null {
   return { preferred: machine(work.preferred), fallback: machine(work.fallback) };
 }
 
-const provisioner = startProvisioner({ t3Url: cfg.t3Url, token, beforeRequest: checkProfileT3, listBots, saveBot, getSettings: settingsOrDefaults, writeInstructions: writeBotInstructions });
+const provisioner = startProvisioner({ t3Url: cfg.t3Url, token, beforeRequest: checkProfileT3, listBots, saveBot, getSettings: settingsOrDefaults, writeInstructions: writeBotInstructions, localEnvironmentId });
 
 // T3 settles a thread after a week idle; the threads Threebot owns stay active. A new thread is
 // caught within the hour, long before it could settle.
