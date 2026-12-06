@@ -27,7 +27,11 @@ async function start(root: string, extra: Record<string, string> = {}) {
   let log = "";
   child.stderr.on("data", (chunk) => { log += chunk; });
   const exited = once(child, "exit");
-  const stop = async () => { child.kill(); await exited; };
+  const stop = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill();
+    await exited;
+  };
   const url = await new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => { child.kill(); reject(new Error(log)); }, 10_000);
     exited.then(() => { clearTimeout(timer); reject(new Error(log)); }, reject);
@@ -109,11 +113,12 @@ test("cluster peers import SQLite snapshots live, debounce local writes and reta
   const rooms = createRooms({ db, file: path.join(appDir, "rooms.json") });
   const room = await rooms.create({ name: "Original room", members: [] });
   db.close();
-  // Node 24's --permission model forbids FileHandle.sync() on non-macOS fixtures (see scripts/fixture.mts).
+  // Node's --permission model forbids FileHandle.sync() on non-macOS fixtures (see scripts/fixture.mts).
   // Seed the Vault from the test process there so join-time key bootstrap and encrypted sync still run everywhere.
-  const canGatewayVaultWrite = process.platform === "darwin" || Number(process.versions.node.split(".")[0]) < 24;
+  const canGatewayVaultWrite = process.platform === "darwin";
   if (!canGatewayVaultWrite) {
-    const seedVault = createVault({ file: path.join(leftHome, "vault.enc"), keyFile: path.join(leftHome, ".vault-key") });
+    const { env: leftEnv } = gatewayInvocation(leftHome, 0, 1);
+    const seedVault = createVault({ file: leftEnv.VAULT_FILE, keyFile: leftEnv.VAULT_KEY_FILE });
     await seedVault.create({ type: "login", website: "https://example.invalid", username: "fixture" });
   }
   const left = await start(leftHome, { THREEBOT_REMOTE_ONLY: "1" });
@@ -127,6 +132,7 @@ test("cluster peers import SQLite snapshots live, debounce local writes and reta
     if (canGatewayVaultWrite) {
       await left.request("/api/vault", "POST", { type: "login", website: "https://example.invalid", username: "fixture" });
     }
+    assert.equal((await left.request("/api/vault")).items[0].username, "fixture");
     const { code } = await left.request("/api/cluster/join-code", "POST");
     await right.request("/api/cluster/join", "POST", { peerUrl: left.url, code });
     assert.equal((await right.request("/api/projects")).items[0].title, "Original note");

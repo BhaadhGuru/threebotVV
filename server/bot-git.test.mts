@@ -30,6 +30,6 @@ test("ensureBotGitRepo initializes a Bot folder with a commit so T3 ThreadHandof
     assert.equal(await commitBotState(dir, "Update memory"), true);
     assert.equal(await commitBotState(dir, "Clean now"), false);
   } finally {
-    await rm(dir, { recursive: true });
+    await rm(dir, { recursive: true, force: true });
   }
 });
