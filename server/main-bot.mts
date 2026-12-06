@@ -11,8 +11,15 @@ export interface Bot {
   projectId: string | null; mainThreadId: string | null; createdAt: string; updatedAt?: string;
   /** Made from an existing T3 project: it lives in that project's folder, with its own things in `.bot/`. */
   adopted: boolean;
-  /** The machine the Bot's folder is on ("local": this one). */
+  /** The machine the Bot is currently active on ("local": this one, or a remote T3 environmentId). */
   environmentId: string;
+  /** Portable placement metadata: where the Bot is homed, currently active, and its per-machine placements. */
+  policy?: "pinned" | "portable";
+  homeEnvironmentId?: string;
+  activeEnvironmentId?: string;
+  fallbackOrder?: string[];
+  placementEpoch?: number;
+  placements?: Record<string, { environmentId: string; projectId: string; mainThreadId: string; role: string; updatedAt: string }>;
   /** Where its memory/ and library/ are: the folder itself, or `<folder>/.bot` for an adopted Bot. */
   dataDir: string;
   /** How Executor answers app approval prompts for this Bot; absent keeps the configured URL's default. */
@@ -105,7 +112,8 @@ export function createMainBotRegistry({
           ...meta, name: typeof meta.name === "string" && meta.name.trim() ? meta.name : slug,
           ...(meta.material !== undefined ? { material: avatarMaterial(meta.material) } : {}),
           creator: meta.creator === true, createdAt,
-          slug, workspaceRoot, adopted: Boolean(entry), environmentId: entry?.environmentId ?? "local",
+          slug, workspaceRoot, adopted: Boolean(entry),
+          environmentId: typeof meta.activeEnvironmentId === "string" && meta.activeEnvironmentId ? meta.activeEnvironmentId : (entry?.environmentId ?? "local"),
           dataDir: entry ? path.join(workspaceRoot, ADOPTED_DATA) : workspaceRoot,
         });
         reportedUnreadable.delete(slug);

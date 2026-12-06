@@ -29,7 +29,9 @@ import { startLiveDictation, type LiveDictation } from "../lib/cloudLive";
 import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Spinner } from "./ui";
 import { ActivityAvatar, useReportLocalActivity } from "./ActivityAvatar";
-import { botReferenceKey, canStartFresh, openDialog, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, selectThread, sendMessage, setDetailsOpen, startSideChat, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { botMainThreadKey, botReferenceKey, canStartFresh, openDialog, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, refreshBots, selectThread, sendMessage, setDetailsOpen, startSideChat, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { api } from "../lib/api";
+import { findOnlinePeerNode, switchToNodeUrl, type KnownNode } from "../lib/nodeFailover";
 import { threadKey, threadTarget } from "../lib/t3";
 import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
@@ -88,14 +90,41 @@ function StopAllButton({ threadId }: { threadId: string }) {
   return <div className="composer-stop relative"><IconButton disabled={action.disabled} onClick={() => void action.send({ type: "thread.stop", threadId, stopDelegatedTasks: true })} className="size-9 bg-pill text-pill-fg hover:bg-pill hover:text-pill-fg hover:opacity-90" title="Stop" aria-label="Stop"><Square size={13} fill="currentColor" /></IconButton>{action.state === "error" && <div className="absolute right-0 bottom-full z-20 w-52 rounded-xl bg-elevated p-2 shadow-lg"><WorkFeedback action={action} /></div>}</div>;
 }
 
-export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = false }: { bot: Bot; threadId?: string | null; onBack?: () => void; embedded?: boolean }) {
+export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded = false }: { bot: Bot; threadId?: string | null; onBack?: () => void; embedded?: boolean }) {
   useEffect(() => (threadId ? watchThread(threadId) : undefined), [threadId]);
   const data = useApp((s) => (threadId ? s.threadData[threadId] : undefined));
   const offline = useApp((s) => s.offline);
+  const machines = useApp((s) => s.machines);
+  const [failoverBusy, setFailoverBusy] = useState(false);
+  const [peerNode, setPeerNode] = useState<KnownNode | null>(null);
+  useEffect(() => {
+    if (!offline) { setPeerNode(null); return; }
+    let live = true;
+    void findOnlinePeerNode().then((found) => { if (live) setPeerNode(found); });
+    return () => { live = false; };
+  }, [offline]);
+  const activeEnvId = bot.activeEnvironmentId ?? bot.environmentId ?? "local";
+  const activeMachine = machines?.find((m) => m.environmentId === activeEnvId || (activeEnvId === "local" && m.local));
+  const failoverCandidate = !bot.adopted && activeMachine && activeMachine.status !== "online"
+    ? machines?.find((m) => m.status === "online" && (m.route === "local" || m.route === "direct") && m.environmentId !== activeMachine.environmentId)
+    : undefined;
+  const runFailover = async () => {
+    if (!failoverCandidate || failoverBusy) return;
+    setFailoverBusy(true);
+    try {
+      const res = await api.failoverBot(bot.slug, { targetEnvironmentId: failoverCandidate.environmentId });
+      toast(`${bot.name} is now active on ${res.target.label}`);
+      await refreshBots();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't continue on another machine");
+    } finally {
+      setFailoverBusy(false);
+    }
+  };
   const shell = useApp((s) => (threadId ? s.threads[threadId] : undefined));
   const threads = useApp((s) => s.threads);
   const identity = threadId ? threadIdentity(bot, threadId, threads) : bot;
-  const isChild = !!threadId && threadId !== bot.mainThreadId;
+  const isChild = !!threadId && threadId !== bot.mainThreadId && threadId !== botMainThreadKey(bot);
   const tasks = useApp((s) => s.tasks);
   const bots = useApp((s) => s.bots);
   const routineRecords = useApp((s) => s.routineAlerts);
@@ -259,6 +288,20 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
       >
         <WorkspaceFileContext value={workspace}>
         <div className={clsx("chat-messages mx-auto flex w-full max-w-[960px] flex-col px-4 pb-4", embedded ? "pt-3" : "pt-16")}>
+          {offline && peerNode && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px]">
+              <span className="text-muted">This Threebot host isn't answering, but <strong className="text-fg">{peerNode.label}</strong> is online.</span>
+              <a href={switchToNodeUrl(peerNode.url)} className="rounded-full bg-pill px-3 py-1 text-[12.5px] font-medium text-pill-fg">Switch to {peerNode.label}</a>
+            </div>
+          )}
+          {!offline && !isChild && failoverCandidate && activeMachine && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px]">
+              <span className="text-muted"><strong className="text-fg">{activeMachine.label}</strong> is {activeMachine.status === "asleep" ? "asleep" : "offline"}. Continue talking to {bot.name} on <strong className="text-fg">{failoverCandidate.label}</strong>?</span>
+              <button type="button" disabled={failoverBusy} onClick={() => void runFailover()} className="rounded-full bg-pill px-3 py-1 text-[12.5px] font-medium text-pill-fg disabled:opacity-50">
+                {failoverBusy ? "Starting…" : `Continue on ${failoverCandidate.label}`}
+              </button>
+            </div>
+          )}
           {!data?.loaded && threadId && (data?.copyChecked && offline ? (
             // Nothing kept for this conversation, and no network to ask: say it instead of spinning.
             // Online, an empty spinner is honest: the snapshot is on its way.

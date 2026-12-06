@@ -1,7 +1,7 @@
 // MCP servers: Settings → MCP servers (every Bot), a Bot's own list in Details, the add/edit sheet and
 // T3's sign-in. Secrets are write-only: a stored one shows as "Stored" with Replace, never its value.
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Copy, ExternalLink, KeyRound, Lock, Plus, Trash2 } from "lucide-react";
+import { Copy, ExternalLink, KeyRound, Lock, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { Group } from "./SettingsParts";
 import { Modal, Pill, Spinner, Switch } from "./ui";
 import { loadMachines, toast, useApp } from "../store";
@@ -41,26 +41,52 @@ function useSignInNotices(threadIds: (string | null)[]) {
 export function McpServersPane() {
   const { list, error, reload } = useMcpList();
   const bots = useApp((s) => s.bots);
+  const machines = useApp((s) => s.machines);
   const { notices } = useSignInNotices(Object.values(bots).map((bot) => bot.mainThreadId));
   const [editing, setEditing] = useState<{ name: string | null; copy?: { name: string; server: McpServer } } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
   if (!list) return error ? <p role="alert" className="px-1 text-[13px] text-danger">{error}</p> : <div role="status" className="grid h-32 place-items-center"><Spinner /></div>;
   if (!list.supported) return <Unsupported />;
   const names = Object.keys(list.servers).sort();
+  const directPeers = (machines ?? []).filter((m) => !m.local && m.route === "direct" && m.status === "online");
   const toggle = async (name: string, on: boolean) => {
     setBusy(name);
     try { await mcpApi.save(name, asInput(list.servers[name], on)); await reload(); }
     catch (e) { toast(errorText(e, "Couldn't change the server")); }
     finally { setBusy(null); }
   };
+  const syncFleet = async () => {
+    setSyncing(true);
+    try {
+      const { results } = await mcpApi.sync();
+      const ok = results.filter((r) => !r.error);
+      const missing = ok.flatMap((r) => r.needsSecrets.map((s) => `${s} on ${r.label}`));
+      toast(missing.length
+        ? `Synced MCP servers to ${ok.length} machine${ok.length === 1 ? "" : "s"}. Enter secrets for: ${missing.join(", ")}.`
+        : `Synced MCP servers to ${ok.length} machine${ok.length === 1 ? "" : "s"}.`);
+    } catch (e) {
+      toast(errorText(e, "Couldn't sync MCP servers"));
+    } finally {
+      setSyncing(false);
+    }
+  };
+  const gatewayNames = new Set((list.gateway?.servers ?? []).map((s) => s.name));
   return <>
     <SignInBanners notices={notices} />
     <Group title="On every Bot">
       {names.length === 0 && <p className="px-4 py-3.5 text-[13px] text-muted">No MCP servers yet. Add one to give your Bots its tools.</p>}
-      {names.map((name) => <ServerRow key={name} name={name} summary={serverSummary(list.servers[name])} tag={exceptions(list, name, bots)} enabled={list.servers[name].enabled} busy={busy === name}
+      {names.map((name) => <ServerRow key={name} name={name} summary={serverSummary(list.servers[name])} tag={[exceptions(list, name, bots), gatewayNames.has(name) ? "MCP Gateway" : undefined].filter(Boolean).join(" · ") || undefined} enabled={list.servers[name].enabled} busy={busy === name}
         needsSignIn={notices.some((notice) => notice.server === name)} onOpen={() => setEditing({ name })} onToggle={(on) => void toggle(name, on)} />)}
     </Group>
-    <Pill onClick={() => setEditing({ name: null })}><Plus size={14} /> Add server</Pill>
+    <div className="flex flex-wrap items-center gap-2">
+      <Pill onClick={() => setEditing({ name: null })}><Plus size={14} /> Add server</Pill>
+      {directPeers.length > 0 && names.length > 0 && (
+        <Pill variant="soft" disabled={syncing} onClick={() => void syncFleet()} title="Push these MCP server definitions to all online paired machines via T3 settings">
+          <RefreshCw size={13} /> {syncing ? "Syncing…" : `Sync to ${directPeers.length} machine${directPeers.length === 1 ? "" : "s"}`}
+        </Pill>
+      )}
+    </div>
     <p className="mt-4 px-1 text-[12.5px] leading-5 text-muted">Bots get changes when their next session starts. Open a server to choose which Bots get it.</p>
     <CopyFromMachine taken={names} onCopy={(copy) => setEditing({ name: null, copy })} />
     {editing && <ServerEditor name={editing.name} initialName={editing.copy?.name} server={editing.name ? list.servers[editing.name] : editing.copy?.server} taken={names}

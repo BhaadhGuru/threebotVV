@@ -82,6 +82,17 @@ export function findTailscale(env: NodeJS.ProcessEnv = process.env): string | nu
   return env.TAILSCALE_PATH || findOnPath("tailscale", env.PATH) || (process.platform === "darwin" && exists(TAILSCALE_APP) ? TAILSCALE_APP : null);
 }
 
+/** A peer node reported by `tailscale status --json`. */
+export interface TailscalePeer {
+  id: string;
+  hostName: string;
+  dnsName: string;
+  online: boolean;
+  os: string | null;
+  ips: string[];
+  lastSeen: string | null;
+}
+
 /** The fields of `tailscale status --json` this file reads. */
 export interface TailscaleStatusJson {
   BackendState?: string;
@@ -89,6 +100,36 @@ export interface TailscaleStatusJson {
   Self?: { DNSName?: string; UserID?: number; CapMap?: Record<string, unknown> };
   User?: Record<string, { LoginName?: string }>;
   CertDomains?: string[];
+  Peer?: Record<string, {
+    ID?: string;
+    HostName?: string;
+    DNSName?: string;
+    Online?: boolean;
+    OS?: string;
+    TailscaleIPs?: string[];
+    LastSeen?: string;
+  }>;
+}
+
+/** Extract tailnet peers from `tailscale status --json` (excluding entries without a MagicDNS name). */
+export function parseTailscalePeers(json: string | TailscaleStatusJson): TailscalePeer[] {
+  const s: TailscaleStatusJson = typeof json === "string" ? JSON.parse(json) : json;
+  const selfDns = String(s.Self?.DNSName ?? "").replace(/\.$/, "").toLowerCase();
+  const out: TailscalePeer[] = [];
+  for (const [key, peer] of Object.entries(s.Peer ?? {})) {
+    const dnsName = String(peer?.DNSName ?? "").replace(/\.$/, "");
+    if (!dnsName || dnsName.toLowerCase() === selfDns) continue;
+    out.push({
+      id: String(peer?.ID ?? key),
+      hostName: String(peer?.HostName ?? dnsName.split(".")[0] ?? key),
+      dnsName,
+      online: peer?.Online === true,
+      os: typeof peer?.OS === "string" ? peer.OS : null,
+      ips: Array.isArray(peer?.TailscaleIPs) ? peer.TailscaleIPs.filter((ip): ip is string => typeof ip === "string") : [],
+      lastSeen: typeof peer?.LastSeen === "string" && !peer.LastSeen.startsWith("0001-") ? peer.LastSeen : null,
+    });
+  }
+  return out;
 }
 /** What `tailscale status --json` says, reduced to what the setup needs. */
 export function parseTailscaleStatus(json: string | TailscaleStatusJson) {
@@ -166,9 +207,11 @@ export function remoteAppOrigin(appUrl: string): string | null {
 /** What the gateway uses of createTailscale (tests stand in for it). */
 export interface TailscaleControl {
   status(): Promise<TailscaleStatus>;
+  peers?(): Promise<TailscalePeer[]>;
   serveConfig(): Promise<ServeConfig>;
   serve(httpsPort: number, localUrl: string): Promise<unknown>;
   unserve(httpsPort: number): Promise<unknown>;
+  serveService?(serviceName: string, httpsPort: number, localUrl: string): Promise<unknown>;
 }
 
 export function createTailscale({ bin = findTailscale(), exec = run }: { bin?: string | null; exec?: typeof run } = {}) {
@@ -187,11 +230,20 @@ export function createTailscale({ bin = findTailscale(), exec = run }: { bin?: s
         return { installed: true, running: false, state: "NotRunning", error: String((error as RunError).stderr || (error as RunError).message).trim().slice(0, 300) };
       }
     },
+    async peers(): Promise<TailscalePeer[]> {
+      if (!bin) return [];
+      try { return parseTailscalePeers(await ts(["status", "--json"], 5000)); } catch { return []; }
+    },
     async serveConfig(): Promise<ServeConfig> {
       try { return JSON.parse((await ts(["serve", "status", "--json"], 5000)) || "{}"); } catch { return {}; }
     },
     serve: (httpsPort: number, localUrl: string) => ts(["serve", "--bg", `--https=${httpsPort}`, localUrl]),
     unserve: (httpsPort: number) => ts(["serve", `--https=${httpsPort}`, "--set-path=/", "off"]),
+    /** Advertise this node behind a shared Tailscale Service VIP (e.g. svc:threebot) for seamless failover. */
+    serveService: (serviceName: string, httpsPort: number, localUrl: string) => {
+      const svc = serviceName.startsWith("svc:") ? serviceName : `svc:${serviceName}`;
+      return ts(["serve", "--bg", `--service=${svc}`, `--https=${httpsPort}`, localUrl]);
+    },
   };
 }
 

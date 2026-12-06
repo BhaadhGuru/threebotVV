@@ -1,13 +1,14 @@
-// Settings → Machines: every machine T3 links, whether it's awake, and where Bots do coding work.
+// Settings → Machines: every machine T3 links or Tailscale discovers, zero-code direct pairing
+// via T3's peerLinks.pairClient, where Bots do coding work, and Threebot peer-node sync/failover.
 import { useEffect, useState } from "react";
 import clsx from "clsx";
-import { Laptop, Server } from "lucide-react";
+import { Laptop, RefreshCw, Server, Sparkles } from "lucide-react";
 import { api } from "../lib/api";
 import type { CodingMachine, CodingWork, Machine } from "../lib/types";
 import { Group, Row, Select } from "./SettingsParts";
 import { Pill, Spinner } from "./ui";
 import { MACHINE_STATUS, machineDot } from "./MachineBadge";
-import { loadMachines, toast, useApp } from "../store";
+import { loadMachines, refreshBots, toast, useApp } from "../store";
 
 export const LOCAL: CodingMachine = { environmentId: "local", label: "This machine" };
 
@@ -24,9 +25,9 @@ function ago(at: string | null) {
 
 const ROUTE: Record<Machine["route"], string> = {
   local: "Threebot runs here",
-  direct: "Paired: live threads, files and pictures",
+  direct: "Direct: live threads, files, MCP & handoffs",
   linked: "Through T3's link: read and message threads",
-  none: "Link it again in T3 Code",
+  none: "Not linked yet (link in T3 Code or pair directly)",
 };
 
 /** A machine select for "Where coding work runs": this machine, or one T3 links. */
@@ -69,6 +70,12 @@ function PairRow({ machine }: { machine: Machine }) {
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const autoPair = async () => {
+    setBusy(true);
+    try { await api.autoPairMachine(machine.environmentId); toast(`Connected directly to ${machine.label}`); await loadMachines(true); }
+    catch (error) { toast(error instanceof Error ? error.message : "Couldn't auto-connect"); setOpen(true); }
+    finally { setBusy(false); }
+  };
   const pair = async () => {
     setBusy(true);
     try { await api.pairMachine(machine.environmentId, code.trim()); setOpen(false); setCode(""); toast(`Paired with ${machine.label}`); await loadMachines(true); }
@@ -83,11 +90,20 @@ function PairRow({ machine }: { machine: Machine }) {
   };
   if (machine.paired) return <Pill variant="ghost" disabled={busy} onClick={() => void unpair()}>Unpair</Pill>;
   if (machine.route === "direct") return null;
-  if (!open) return <Pill variant="soft" disabled={machine.status !== "online"} onClick={() => setOpen(true)} title={machine.status === "online" ? "Show files and live threads from this machine" : "Pair while the machine is online"}>Pair</Pill>;
-  return <form className="flex items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); void pair(); }}>
-    <input aria-label={`Pairing code from ${machine.label}`} autoFocus value={code} onChange={(e) => setCode(e.target.value)} placeholder="Pairing code" className="settings-input w-32" />
-    <Pill type="submit" disabled={busy || !code.trim()}>{busy ? "Pairing…" : "Pair"}</Pill>
-  </form>;
+  if (open) {
+    return <form className="flex items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); void pair(); }}>
+      <input aria-label={`Pairing code from ${machine.label}`} autoFocus value={code} onChange={(e) => setCode(e.target.value)} placeholder="Pairing code" className="settings-input w-32" />
+      <Pill type="submit" disabled={busy || !code.trim()}>{busy ? "Pairing…" : "Pair"}</Pill>
+    </form>;
+  }
+  if (machine.canAutoPair) {
+    return <div className="flex items-center gap-1.5">
+      <Pill variant="soft" disabled={busy} onClick={() => void autoPair()} title="Connect directly using T3's peer link (no code needed)">
+        <Sparkles size={13} /> {busy ? "Connecting…" : "Connect"}
+      </Pill>
+    </div>;
+  }
+  return <Pill variant="soft" disabled={machine.status !== "online"} onClick={() => setOpen(true)} title={machine.status === "online" ? "Show files and live threads from this machine" : "Pair while the machine is online"}>Pair</Pill>;
 }
 
 function MachineRow({ machine }: { machine: Machine }) {
@@ -96,6 +112,8 @@ function MachineRow({ machine }: { machine: Machine }) {
     machine.local ? "This machine" : machine.status === "online" ? "Seen just now" : `Last seen ${ago(machine.lastSeenAt).toLowerCase()}`,
     machine.t3Version ? `T3 Code ${machine.t3Version}` : "T3 version unknown",
     machine.threebotVersion ? `Threebot ${machine.threebotVersion}` : machine.local ? null : "No Threebot detected",
+    machine.tailscaleHost ? "Tailscale" : null,
+    machine.canHandoff ? "Handoff ready" : null,
   ].filter(Boolean).join(" · ");
   return <div className="machine-row flex items-start gap-3 px-5 py-3.5" data-machine={machine.environmentId} data-machine-status={machine.status}>
     <span className="mt-0.5 grid size-8 flex-none place-items-center rounded-[10px] border border-line text-muted"><Icon size={16} /></span>
@@ -113,6 +131,88 @@ function MachineRow({ machine }: { machine: Machine }) {
   </div>;
 }
 
+function ClusterSyncGroup({ machines }: { machines: Machine[] }) {
+  const [cluster, setCluster] = useState<{ enabled: boolean; peers: Array<{ id: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null }> } | null>(null);
+  const [joinCode, setJoinCode] = useState<{ code: string; expiresAt: string } | null>(null);
+  const [joining, setJoining] = useState(false);
+  const [peerUrl, setPeerUrl] = useState("");
+  const [codeInput, setCodeInput] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const reload = () => void api.clusterStatus().then(setCluster).catch(() => {});
+  useEffect(() => { reload(); }, []);
+
+  const candidates = machines.filter((m) => !m.local && m.threebotUrl);
+  useEffect(() => {
+    if (!peerUrl && candidates[0]?.threebotUrl) setPeerUrl(candidates[0].threebotUrl);
+  }, [candidates, peerUrl]);
+
+  if (!cluster?.enabled) return null;
+
+  const makeCode = async () => {
+    setBusy(true);
+    try { setJoinCode(await api.clusterCreateJoinCode()); }
+    catch (e) { toast(e instanceof Error ? e.message : "Couldn't create join code"); }
+    finally { setBusy(false); }
+  };
+  const submitJoin = async () => {
+    setBusy(true);
+    try {
+      await api.clusterJoin(peerUrl.trim(), codeInput.trim());
+      setJoining(false); setCodeInput("");
+      toast("Joined Threebot failover cluster");
+      reload();
+      void refreshBots();
+    } catch (e) { toast(e instanceof Error ? e.message : "Couldn't join node"); }
+    finally { setBusy(false); }
+  };
+  const syncNow = async () => {
+    setBusy(true);
+    try {
+      const { results } = await api.clusterSync();
+      const ok = results.filter((r) => !r.error).length;
+      toast(results.length ? `Synced with ${ok}/${results.length} node${results.length === 1 ? "" : "s"}` : "No peer nodes to sync yet");
+      reload();
+      void refreshBots();
+    } catch (e) { toast(e instanceof Error ? e.message : "Sync failed"); }
+    finally { setBusy(false); }
+  };
+
+  return <Group title="Threebot node sync & failover">
+    <div className="px-5 py-3.5 text-[12.5px] text-muted">
+      Sync Bot profiles, memory, context snapshots and encrypted Vault across your Threebot nodes so you can continue talking on another machine if one goes offline.
+    </div>
+    {cluster.peers.map((peer) => (
+      <div key={peer.url} className="flex items-center gap-3 border-t border-line px-5 py-3 text-[13px]">
+        <div className="min-w-0 flex-1">
+          <div className="font-medium">{peer.label}</div>
+          <div className="truncate font-mono text-[11.5px] text-muted">{peer.url} · {peer.lastError ? peer.lastError : `Synced ${ago(peer.lastSyncedAt).toLowerCase()}`}</div>
+        </div>
+        <Pill variant="ghost" disabled={busy} onClick={() => void api.clusterRemovePeer(peer.url).then(reload)}>Remove</Pill>
+      </div>
+    ))}
+    {joinCode && (
+      <div className="border-t border-line px-5 py-3 text-[12.5px]">
+        <div className="text-muted">Enter this one-time code on your other Threebot node (valid 10 min):</div>
+        <div className="mt-1.5 select-all font-mono text-[14px] font-medium">{joinCode.code}</div>
+      </div>
+    )}
+    {joining && (
+      <form className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" onSubmit={(e) => { e.preventDefault(); void submitJoin(); }}>
+        <input aria-label="Peer Threebot HTTPS URL" value={peerUrl} onChange={(e) => setPeerUrl(e.target.value)} placeholder="https://truenas.ts.net:8443" className="settings-input min-w-48 flex-1" />
+        <input aria-label="Join code" value={codeInput} onChange={(e) => setCodeInput(e.target.value)} placeholder="TB-XXXXXX-..." className="settings-input w-44 font-mono" />
+        <Pill type="submit" disabled={busy || !peerUrl.trim() || !codeInput.trim()}>{busy ? "Joining…" : "Join"}</Pill>
+        <Pill variant="ghost" type="button" onClick={() => setJoining(false)}>Cancel</Pill>
+      </form>
+    )}
+    <div className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3">
+      <Pill variant="soft" disabled={busy} onClick={() => void makeCode()}>Generate join code</Pill>
+      <Pill variant="soft" disabled={busy} onClick={() => setJoining((v) => !v)}>Join another node</Pill>
+      {cluster.peers.length > 0 && <Pill variant="ghost" disabled={busy} onClick={() => void syncNow()}><RefreshCw size={13} /> Sync now</Pill>}
+    </div>
+  </Group>;
+}
+
 export function MachinesPane({ save }: { save: (patch: { codingWork: CodingWork | null }) => Promise<boolean> }) {
   const machines = useApp((s) => s.machines);
   const settings = useApp((s) => s.settings);
@@ -120,7 +220,7 @@ export function MachinesPane({ save }: { save: (patch: { codingWork: CodingWork 
   useEffect(() => { void loadMachines(true).then((result) => setState({ loading: false, linksSupported: result?.linksSupported ?? false })); }, []);
   const list = machines ?? [];
   return <>
-    <p className="mb-4 text-[13px] text-muted">The computers your T3 Code links. Threads your Bots start on them open here, and Bots hear from Threebot when one goes offline mid-work.</p>
+    <p className="mb-4 text-[13px] text-muted">The computers your T3 Code links or Tailscale discovers. Threads and Bots can run on or move between any connected machine.</p>
     {!state.loading && !state.linksSupported && <div role="note" className="mb-4 rounded-xl bg-active p-3.5 text-[13px] text-muted">This T3 Code doesn't share its linked machines (it needs T3 Code 0.1.9 or later). Machines in T3_ENVIRONMENTS_FILE still work.</div>}
     <Group title="Machines">
       {machines === null ? <div role="status" className="grid h-20 place-items-center"><Spinner /></div> : list.map((machine) => <MachineRow key={machine.environmentId} machine={machine} />)}
@@ -129,6 +229,7 @@ export function MachinesPane({ save }: { save: (patch: { codingWork: CodingWork 
     <Group title="Where coding work runs">
       <CodingWorkRows inSettings value={settings?.codingWork ?? null} machines={list} onChange={(codingWork) => void save({ codingWork })} />
     </Group>
-    <p className="text-[12.5px] text-muted">Each Bot can choose differently in its details. To pair, make a one-time code on the other machine (T3 Code → Settings → Connections, or <code>t3 auth pairing create</code>) and enter it here.</p>
+    <ClusterSyncGroup machines={list} />
+    <p className="text-[12.5px] text-muted">Each Bot can choose differently in its details. Full-access T3 links connect directly in one click; manual pairing codes from <code>t3 auth pairing create</code> still work too.</p>
   </>;
 }

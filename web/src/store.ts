@@ -31,6 +31,7 @@ export {
   setTaskEnabled,
   runTaskNow,
   deleteTask,
+  botMainThreadKey,
   botProject,
   mainThread,
   botReferenceKey,

@@ -145,21 +145,31 @@ function cleanError(error: unknown, secrets: string[], fallback: string) {
   return failure(message && message.length < 400 ? `${fallback}: ${message}` : `${fallback}.`, 502);
 }
 
-export function createMcpServers({ rpc, mcpTool }: { rpc: Rpc; mcpTool: McpTool }) {
-  async function settings() {
-    const value = await rpc("server.getSettings", {}).catch(() => null) ?? (await rpc("server.getConfig", {}).catch(() => null))?.settings;
+export function createMcpServers({ rpc, envRpc, mcpTool, directMachines }: {
+  rpc: Rpc;
+  /** Optional multi-environment RPC router (EnvironmentPool.call) so MCP settings & Labs MCP Gateway work on any paired machine. */
+  envRpc?: (environmentId: string | null | undefined, tag: string, payload: object) => Promise<any>;
+  mcpTool: McpTool;
+  directMachines?: () => Promise<Array<{ environmentId: string; label: string; local: boolean; route: string; status: string }>>;
+}) {
+  const callRpc = (environmentId: string | null | undefined, tag: string, payload: object) =>
+    environmentId && environmentId !== "local" && envRpc ? envRpc(environmentId, tag, payload) : rpc(tag, payload);
+
+  async function settings(environmentId?: string | null) {
+    const value = await callRpc(environmentId, "server.getSettings", {}).catch(() => null) ?? (await callRpc(environmentId, "server.getConfig", {}).catch(() => null))?.settings;
     if (!value) throw failure("T3 Code didn't answer. Try again in a moment.", 503);
     return value;
   }
   // T3 Code before MCP server settings (late 2026) has no `mcpServers`; the app then shows nothing to manage.
   const supported = (value: any) => Boolean(value && typeof value.mcpServers === "object" && value.mcpServers);
 
-  async function list() {
-    const value = await settings();
+  async function list(environmentId?: string | null) {
+    const value = await settings(environmentId);
     if (!supported(value)) return { supported: false, servers: {}, projects: {} };
     const projects = Object.fromEntries(Object.entries(value.projectSettingsOverrides ?? {})
       .flatMap(([id, entry]: [string, any]) => (entry?.mcpServers && Object.keys(entry.mcpServers).length ? [[id, viewServers(entry.mcpServers)]] : [])));
-    return { supported: true, servers: viewServers(value.mcpServers), projects };
+    const gateway = await gatewayServers(environmentId).catch(() => null);
+    return { supported: true, servers: viewServers(value.mcpServers), projects, ...(gateway?.supported ? { gateway } : {}) };
   }
 
   // Writes read, change and send back whole entries, so one at a time keeps two saves from undoing each other.
@@ -167,22 +177,22 @@ export function createMcpServers({ rpc, mcpTool }: { rpc: Rpc; mcpTool: McpTool 
   const serial = <T,>(work: () => Promise<T>): Promise<T> => { const next = writing.then(work, work); writing = next.catch(() => {}); return next; };
   const own = (record: any, name: string): any => (isRecord(record) && Object.hasOwn(record, name) ? record[name] : undefined);
 
-  const save = (name: string, input: McpServerInput | null) => serial(async () => {
+  const save = (name: string, input: McpServerInput | null, environmentId?: string | null) => serial(async () => {
     checkName(name);
-    const value = await settings();
+    const value = await settings(environmentId);
     if (!supported(value)) throw failure("This T3 Code can't manage MCP servers. Update T3 Code first.", 409);
     const entry = input === null ? null : toT3Entry(input, own(value.mcpServers, name));
     let saved;
-    try { saved = await rpc("server.updateSettings", { patch: { mcpServers: { [name]: entry } } }); }
+    try { saved = await callRpc(environmentId, "server.updateSettings", { patch: { mcpServers: { [name]: entry } } }); }
     catch (error) { throw cleanError(error, secretsIn(input), `T3 Code didn't save ${name}`); }
     return { supported: true, servers: viewServers(saved?.mcpServers ?? {}) };
   });
 
   /** A project's entry: its own server (`command`/`url`), only `{ enabled }` to switch the environment's, or null to inherit. */
-  const saveProject = (projectId: string, name: string, input: McpServerInput | null) => serial(async () => {
+  const saveProject = (projectId: string, name: string, input: McpServerInput | null, environmentId?: string | null) => serial(async () => {
     checkName(name);
     if (!/^[\w:.-]{1,256}$/.test(projectId)) throw failure("Invalid project.");
-    const value = await settings();
+    const value = await settings(environmentId);
     if (!supported(value)) throw failure("This T3 Code can't manage MCP servers. Update T3 Code first.", 409);
     const current = own(value.projectSettingsOverrides, projectId) ?? {};
     let entry: T3Entry | null = null;
@@ -196,15 +206,15 @@ export function createMcpServers({ rpc, mcpTool }: { rpc: Rpc; mcpTool: McpTool 
     if (entry) servers[name] = entry; else delete servers[name];
     // T3 replaces a project's whole entry, so the rest of it goes back as read (secrets stay redacted, which keeps them).
     let saved;
-    try { saved = await rpc("server.updateSettings", { patch: { projectSettingsOverrides: { [projectId]: { ...current, mcpServers: servers } } } }); }
+    try { saved = await callRpc(environmentId, "server.updateSettings", { patch: { projectSettingsOverrides: { [projectId]: { ...current, mcpServers: servers } } } }); }
     catch (error) { throw cleanError(error, secretsIn(input), `T3 Code didn't save ${name}`); }
     return { supported: true, servers: viewServers(saved?.projectSettingsOverrides?.[projectId]?.mcpServers ?? {}) };
   });
 
   /** What a project's (or thread's) sessions get. Null when this T3 Code can't say (`tools.list` is newer). */
-  async function effective(target: { projectId?: string; threadId?: string }) {
+  async function effective(target: { projectId?: string; threadId?: string }, environmentId?: string | null) {
     try {
-      const value = await rpc("tools.list", target);
+      const value = await callRpc(environmentId, "tools.list", target);
       return Array.isArray(value?.mcpServers) ? value.mcpServers.map((server: any) => ({
         name: String(server.name), summary: String(server.summary ?? ""), definedBy: server.definedBy === "project" ? "project" : "settings",
         settingsEnabled: server.settingsEnabled !== false, enabled: server.enabled !== false,
@@ -212,9 +222,54 @@ export function createMcpServers({ rpc, mcpTool }: { rpc: Rpc; mcpTool: McpTool 
     } catch { return null; }
   }
 
-  /** A linked machine's servers, read through T3's forwarded tool. Read-only: T3 refuses linked writes. */
+  /** Read T3 Code's Labs MCP Gateway server sign-in states (`mcpGateway.servers`). */
+  async function gatewayServers(environmentId?: string | null): Promise<{ supported: boolean; servers: unknown[] }> {
+    try {
+      const value = await callRpc(environmentId, "mcpGateway.servers", {});
+      const list = Array.isArray(value?.servers) ? value.servers : Array.isArray(value) ? value : null;
+      return list ? { supported: true, servers: list } : { supported: false, servers: [] };
+    } catch {
+      return { supported: false, servers: [] };
+    }
+  }
+
+  /** Sign in or out of an HTTP MCP server centrally through T3 Code's Labs MCP Gateway. */
+  async function gatewaySignIn(step: "start" | "complete" | "signOut", input: { name?: unknown; callbackUrl?: unknown; environmentId?: string | null }) {
+    const serverName = String(input?.name ?? "");
+    checkName(serverName);
+    const envId = input?.environmentId;
+    if (step === "start") {
+      const res = await callRpc(envId, "mcpGateway.signIn.start", { name: serverName });
+      return { authorizationUrl: typeof res?.authorizationUrl === "string" ? res.authorizationUrl : null, signedInAt: res?.signedInAt ?? null };
+    }
+    if (step === "complete") {
+      const callbackUrl = String(input?.callbackUrl ?? "").trim();
+      if (!callbackUrl || callbackUrl.length > 16_384) throw failure("Paste the address the sign-in page ended on.");
+      const res = await callRpc(envId, "mcpGateway.signIn.complete", { name: serverName, callbackUrl });
+      return { signedInAt: res?.signedInAt ?? null };
+    }
+    await callRpc(envId, "mcpGateway.signOut", { name: serverName });
+    return { signedOut: true };
+  }
+
+  /**
+   * Read another machine's MCP servers: prefers direct T3 RPC when paired (writable: true),
+   * falling back to T3's forwarded `t3_mcp_servers_read` tool (read-only).
+   */
   async function linked(environmentId: string, projectId?: string) {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(environmentId)) throw failure("Invalid machine.");
+    if (envRpc) {
+      const direct = await list(environmentId).catch(() => null);
+      if (direct?.supported) {
+        return {
+          supported: true,
+          writable: true,
+          servers: projectId ? (direct.projects[projectId] ?? {}) : direct.servers,
+          projects: direct.projects,
+          gateway: direct.gateway ?? null,
+        };
+      }
+    }
     try {
       const value = await mcpTool("t3_mcp_servers_read", { environmentId, ...(projectId ? { projectId } : {}) });
       return { supported: true, servers: sanitizeView(value?.servers) };
@@ -226,14 +281,90 @@ export function createMcpServers({ rpc, mcpTool }: { rpc: Rpc; mcpTool: McpTool 
   }
 
   /**
+   * Sync global MCP server definitions from `sourceEnvironmentId` (default local) to all online
+   * directly paired machines via each machine's `server.updateSettings`. Preserves existing stored
+   * secrets on target machines; flags servers whose secrets must be entered on a target.
+   */
+  async function syncToFleet(input: { names?: string[]; sourceEnvironmentId?: string | null; targetEnvironmentIds?: string[] } = {}) {
+    if (!envRpc || !directMachines) throw failure("Multi-machine MCP sync is not configured.", 409);
+    const source = await settings(input.sourceEnvironmentId);
+    if (!supported(source)) throw failure("The source T3 Code can't manage MCP servers.", 409);
+    const allSource = (source.mcpServers ?? {}) as T3Servers;
+    const selectedNames = (Array.isArray(input.names) && input.names.length ? input.names : Object.keys(allSource))
+      .filter((n) => validServerName(n) && Object.hasOwn(allSource, n));
+    const fleet = (await directMachines()).filter((m) =>
+      m.status === "online"
+      && (m.route === "direct" || m.route === "local")
+      && m.environmentId !== (input.sourceEnvironmentId ?? "local")
+      && !( (!input.sourceEnvironmentId || input.sourceEnvironmentId === "local") && m.local )
+      && (!input.targetEnvironmentIds?.length || input.targetEnvironmentIds.includes(m.environmentId)),
+    );
+    const results: Array<{ environmentId: string; label: string; synced: string[]; needsSecrets: string[]; error?: string }> = [];
+    for (const target of fleet) {
+      try {
+        const targetSettings = await settings(target.environmentId);
+        if (!supported(targetSettings)) {
+          results.push({ environmentId: target.environmentId, label: target.label, synced: [], needsSecrets: [], error: "T3 Code on this machine can't manage MCP servers." });
+          continue;
+        }
+        const targetExisting = (targetSettings.mcpServers ?? {}) as T3Servers;
+        const patch: Record<string, T3Entry> = {};
+        const synced: string[] = [];
+        const needsSecrets: string[] = [];
+        for (const name of selectedNames) {
+          const srcEntry = allSource[name];
+          if (!srcEntry?.transport) continue;
+          const prevTarget = own(targetExisting, name) as T3Entry | undefined;
+          const prevVars = prevTarget?.transport?.type === srcEntry.transport.type
+            ? (prevTarget.transport.type === "stdio" ? prevTarget.transport.env ?? [] : prevTarget.transport.headers ?? [])
+            : [];
+          const prevStored = new Set(prevVars.filter((v) => isSecret(v) && (v.valueRedacted || v.value)).map((v) => v.name));
+          let missingSecret = false;
+          const mapVars = (vars: T3Variable[] = []): T3Variable[] => vars.flatMap((v): T3Variable[] => {
+            if (!isSecret(v)) return [{ name: v.name, value: v.value, sensitive: false }];
+            if (prevStored.has(v.name)) return [{ name: v.name, value: "", sensitive: true, valueRedacted: true }];
+            missingSecret = true;
+            return [];
+          });
+          if (srcEntry.transport.type === "stdio") {
+            patch[name] = { enabled: srcEntry.enabled !== false, transport: { type: "stdio", command: srcEntry.transport.command, args: [...(srcEntry.transport.args ?? [])], env: mapVars(srcEntry.transport.env) } };
+          } else {
+            const prevOauthSecret = prevTarget?.transport?.type === "http" ? prevTarget.transport.oauth?.clientSecret : undefined;
+            let oauth: { clientId: string; clientSecret?: Omit<T3Variable, "name"> } | undefined;
+            if (srcEntry.transport.oauth) {
+              if (srcEntry.transport.oauth.clientSecret && prevOauthSecret && isSecret(prevOauthSecret)) {
+                oauth = { clientId: srcEntry.transport.oauth.clientId, clientSecret: { value: "", sensitive: true, valueRedacted: true } };
+              } else {
+                if (srcEntry.transport.oauth.clientSecret) missingSecret = true;
+                oauth = { clientId: srcEntry.transport.oauth.clientId };
+              }
+            }
+            patch[name] = { enabled: srcEntry.enabled !== false, transport: { type: "http", url: srcEntry.transport.url, headers: mapVars(srcEntry.transport.headers), ...(oauth ? { oauth } : {}) } };
+          }
+          synced.push(name);
+          if (missingSecret) needsSecrets.push(name);
+        }
+        if (synced.length) {
+          await callRpc(target.environmentId, "server.updateSettings", { patch: { mcpServers: patch } });
+        }
+        results.push({ environmentId: target.environmentId, label: target.label, synced, needsSecrets });
+      } catch (error) {
+        results.push({ environmentId: target.environmentId, label: target.label, synced: [], needsSecrets: [], error: String((error as Error)?.message ?? "Sync failed") });
+      }
+    }
+    return { results };
+  }
+
+  /**
    * T3's sign-in for an MCP server one of a thread's agent sessions asked about (Claude and Codex).
    * `check` asks whether the agent already finished it on its own callback page (a browser on the
    * agent's machine): T3's complete returns at once when it has, and otherwise refuses an address
    * that doesn't parse before it reaches the agent, so the check never disturbs a sign-in.
    */
-  async function signIn(step: "start" | "complete" | "check", input: { threadId?: unknown; providerThreadId?: unknown; server?: unknown; callbackUrl?: unknown }) {
+  async function signIn(step: "start" | "complete" | "check", input: { threadId?: unknown; providerThreadId?: unknown; server?: unknown; callbackUrl?: unknown; environmentId?: string | null }) {
     const threadId = String(input?.threadId ?? ""), providerThreadId = String(input?.providerThreadId ?? ""), server = String(input?.server ?? "");
     if (!/^[\w:.-]{1,256}$/.test(threadId) || !/^[\w:.-]{1,256}$/.test(providerThreadId) || !server || server.length > 256) throw failure("Invalid sign-in.");
+    const envId = input?.environmentId;
     const payload: Record<string, string> = { threadId, providerThreadId, server };
     if (step === "complete") {
       const callbackUrl = String(input?.callbackUrl ?? "").trim();
@@ -242,12 +373,12 @@ export function createMcpServers({ rpc, mcpTool }: { rpc: Rpc; mcpTool: McpTool 
     }
     if (step === "check") {
       try {
-        const result = await rpc("provider.mcpSignIn.complete", { ...payload, callbackUrl: UNPARSEABLE_ADDRESS });
+        const result = await callRpc(envId, "provider.mcpSignIn.complete", { ...payload, callbackUrl: UNPARSEABLE_ADDRESS });
         return { signedIn: true, signedInAt: result?.signedInAt ?? null };
       } catch { return { signedIn: false, signedInAt: null }; }
     }
     try {
-      const result = await rpc(`provider.mcpSignIn.${step}`, payload);
+      const result = await callRpc(envId, `provider.mcpSignIn.${step}`, payload);
       return step === "start" ? { authorizationUrl: typeof result?.authorizationUrl === "string" ? result.authorizationUrl : null, signedInAt: result?.signedInAt ?? null } : { signedInAt: result?.signedInAt ?? null };
     } catch (error) {
       // T3's own message never carries the callback URL, codes or tokens; anything else stays generic.
@@ -257,6 +388,6 @@ export function createMcpServers({ rpc, mcpTool }: { rpc: Rpc; mcpTool: McpTool 
     }
   }
 
-  return { list, save, saveProject, effective, linked, signIn };
+  return { list, save, saveProject, effective, linked, signIn, gatewayServers, gatewaySignIn, syncToFleet };
 }
 export type McpServers = ReturnType<typeof createMcpServers>;

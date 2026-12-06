@@ -164,6 +164,28 @@ export const api = {
     return req<{ entries: AuditEntry[] }>(`/api/audit?${params.toString()}`).then((r) => r.entries);
   },
   revokeMcpToken: (slug: string) => req<{ ok: boolean; revoked: number }>(`/api/bots/${encodeURIComponent(slug)}/mcp-token/revoke`, { method: "POST", body: "{}" }),
+  autoPairMachine: (environmentId: string) => req<{ environmentId: string; baseUrl: string }>(`/api/machines/${encodeURIComponent(environmentId)}/auto-pair`, { method: "POST", body: "{}" }),
+  autoPairAllMachines: () => req<{ paired: Array<{ environmentId: string; baseUrl: string }> }>("/api/machines/auto-pair", { method: "POST", body: "{}" }),
+  handoffOptions: (threadId: string, environmentId?: string) => {
+    const params = new URLSearchParams({ threadId });
+    if (environmentId) params.set("environmentId", environmentId);
+    return req<{ supported: boolean; options: Array<{ environmentId: string; label: string; reachable?: boolean; projects?: Array<{ id: string; title: string; workspaceRoot?: string; matching?: boolean }> }> }>(`/api/handoff/options?${params.toString()}`, { cache: "no-store" });
+  },
+  handoffStart: (input: { sourceEnvironmentId?: string; threadId: string; targetEnvironmentId: string; projectId?: string; turnItemId?: string; botSlug?: string }) =>
+    req<{ handoff: { state: string; targetEnvironmentId?: string; targetProjectId?: string; targetThreadId?: string; error?: string | null }; bot?: Bot }>("/api/handoff/start", { method: "POST", body: JSON.stringify(input) }),
+  handoffCancel: (input: { environmentId?: string; threadId: string; turnItemId?: string }) =>
+    req("/api/handoff/cancel", { method: "POST", body: JSON.stringify(input) }),
+  handoffAdopt: (input: { environmentId?: string; threadId: string }) =>
+    req("/api/handoff/adopt", { method: "POST", body: JSON.stringify(input) }),
+  failoverBot: (slug: string, input: { targetEnvironmentId?: string; userMessage?: string } = {}) =>
+    req<{ bot: Bot; threadId: string; projectId: string; target: { environmentId: string; label: string } }>(`/api/bots/${encodeURIComponent(slug)}/failover`, { method: "POST", body: JSON.stringify(input) }),
+  snapshotBot: (slug: string) =>
+    req<{ ok: boolean; bytes?: number; reason?: string }>(`/api/bots/${encodeURIComponent(slug)}/snapshot`, { method: "POST", body: "{}" }),
+  clusterStatus: () => req<{ enabled: boolean; clusterId?: string; peers: Array<{ id: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null }>; activeJoinCode?: { expiresAt: string } | null }>("/api/cluster/status", { cache: "no-store" }),
+  clusterCreateJoinCode: () => req<{ code: string; expiresAt: string; clusterId: string }>("/api/cluster/join-code", { method: "POST", body: "{}" }),
+  clusterJoin: (peerUrl: string, code: string) => req<{ clusterId: string; peer: { id: string; label: string; url: string }; synced: { pulled: number; pushed: number; error?: string } }>("/api/cluster/join", { method: "POST", body: JSON.stringify({ peerUrl, code }) }),
+  clusterSync: () => req<{ results: Array<{ peer: string; pulled: number; pushed: number; error?: string }> }>("/api/cluster/sync", { method: "POST", body: "{}" }),
+  clusterRemovePeer: (peer: string) => req<{ peers: Array<{ id: string; label: string; url: string }> }>("/api/cluster/peers", { method: "DELETE", body: JSON.stringify({ peer }) }),
 };
 
 /** The JSON request helper `api` uses, shared with modules that own their own routes. */

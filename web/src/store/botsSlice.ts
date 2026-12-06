@@ -4,7 +4,7 @@ import { DRAWING_OPTIONS, drawingModel, drawingPrompt, drawingResult, drawingTit
 import { rememberColor } from "../lib/recentColors";
 import { availableSections } from "../lib/sections";
 import { loadRoutineAlerts, loadRoutineRuns, saveRoutineAlerts, type RoutineRecord, type RoutineRunRef } from "../lib/routineAlerts";
-import { t3, threadClient, threadTarget, uuid, type StreamHandle } from "../lib/t3";
+import { t3, threadClient, threadKey, threadTarget, uuid, type StreamHandle } from "../lib/t3";
 import type { Bot, ModelSelection, ProjectShell, Run, Settings, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
 import { deadline, GATEWAY_PATIENCE_MS, get, keepBoot, PREVIEWS_KEY, set, storeShared, useApp, type BotStatus, type State } from "./context";
 import { signedOut } from "./authSlice";
@@ -140,12 +140,24 @@ export async function deleteTask(id: string) {
 }
 
 // ---------- selectors ----------
+/** The active thread key for a Bot, scoped to its active environment when hosted on another machine. */
+export function botMainThreadKey(bot: Pick<Bot, "mainThreadId" | "environmentId" | "activeEnvironmentId">): string | null {
+  if (!bot.mainThreadId) return null;
+  const env = bot.activeEnvironmentId ?? bot.environmentId;
+  return env && env !== "local" ? threadKey({ environmentId: env, threadId: bot.mainThreadId }) : bot.mainThreadId;
+}
+
 export function botProject(bot: Bot, s = get()) {
-  return bot.projectId ? s.projects[bot.projectId] : undefined;
+  if (!bot.projectId) return undefined;
+  const env = bot.activeEnvironmentId ?? bot.environmentId;
+  const scoped = env && env !== "local" ? s.projects[threadKey({ environmentId: env, threadId: bot.projectId })] : undefined;
+  return scoped ?? s.projects[bot.projectId];
 }
 
 export function mainThread(bot: Bot, s = get()) {
-  return bot.mainThreadId ? s.threads[bot.mainThreadId] : undefined;
+  if (!bot.mainThreadId) return undefined;
+  const key = botMainThreadKey(bot);
+  return (key ? s.threads[key] : undefined) ?? s.threads[bot.mainThreadId];
 }
 
 export function botReferenceKey(bot: Bot) {

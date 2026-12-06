@@ -26,8 +26,15 @@ export type Bot = {
   model?: ModelSelection | null;
   /** Made from an existing T3 project: it works in that project's folder and keeps its own files in `.bot/`. */
   adopted?: boolean;
-  /** The machine the Bot's folder is on ("local": the gateway's). */
+  /** The machine the Bot is currently active on ("local": the gateway's, or a remote environmentId). */
   environmentId?: string;
+  /** Portable placement metadata: where the Bot is homed, currently active, and per-machine threads. */
+  policy?: "pinned" | "portable";
+  homeEnvironmentId?: string;
+  activeEnvironmentId?: string;
+  fallbackOrder?: string[];
+  placementEpoch?: number;
+  placements?: Record<string, { environmentId: string; projectId: string; mainThreadId: string; role: string; updatedAt: string }>;
   /** This Bot's own "Where coding work runs"; absent or null uses the global setting. */
   codingWork?: CodingWork | null;
   /** The T3 routine that tidies this Bot's memory; absent means it has never been set up here. */
@@ -45,6 +52,13 @@ export type Machine = {
   t3Version: string | null; threebotVersion: string | null; laptop: boolean;
   /** local: this machine. direct: a session there (live threads and files). linked: through T3's link. none: link expired. */
   route: "local" | "direct" | "linked" | "none"; paired: boolean; lastError: string | null;
+  alwaysOn?: boolean;
+  access?: string | null;
+  canAutoPair?: boolean;
+  canStreamLinked?: boolean;
+  canHandoff?: boolean;
+  threebotUrl?: string | null;
+  tailscaleHost?: string | null;
 };
 export type CodingMachine = { environmentId: string; label: string };
 /** Settings → Machines → Where coding work runs. environmentId "local" is the machine Threebot runs on. */
