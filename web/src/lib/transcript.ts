@@ -13,7 +13,7 @@ import type { McpSignInNotice } from "./mcp";
 export type Entry =
   | { kind: "date"; id: string; at: string }
   | { kind: "user"; id: string; text: string; attachments: any[]; at: string; replyTo: string | null; runId: string | null }
-  | { kind: "peer"; id: string; text: string; at: string; fromBot: Bot | null; fromName: string }
+  | { kind: "thread-report"; id: string; at: string; title: string; summary: string; text: string; sender: ReportSender | null }
   | { kind: "bot"; id: string; text: string; at: string; streaming: boolean; attachments: any[]; runId: string | null }
   | { kind: "voice-call"; id: string; seconds: number; at: string }
   | { kind: "event"; id: string; at?: string; icon?: "routine" | "memory" | "rename" | "send" | "task" | "stop" | "file" | "vault"; text: string; strong?: string; bot?: Bot | null }
@@ -32,6 +32,9 @@ export type Entry =
   | { kind: "model-switch"; id: string; at: string; text: string }
   | { kind: "automated"; id: string; at: string; fromBot: Bot | null; message: AutomatedMessage };
 
+/** The thread a report came from: `environmentId` is set when it ran on another machine. */
+export type ReportSender = { threadId: string; environmentId: string | null };
+
 type Ctx = {
   bot: Bot;
   botsByThread: Map<string, Bot>;
@@ -44,7 +47,24 @@ type Ctx = {
   modelSwitches?: Map<string, string>;
   /** A routine's last report, shown as a line in the Bot's chat without waking it. */
   routineReports?: { id: string; at: string; title: string; summary: string; threadId: string | null; state: "finished" | "failed" | "stopped" | "waiting" | "running" | "unavailable"; bot: string }[];
+  /** A local thread's title, for reports from threads that aren't Bots. */
+  threadTitle?: (threadId: string) => string | undefined;
 };
+
+const SENDER_PREFIX = /^From ([^:\n]{1,60}):\s*/;
+
+/** T3 marks a message sent from a thread on another machine with `linkedSender`. */
+function linkedSender(item: TurnItem): { threadId: string; environmentId: string; title: string | null } | null {
+  const value = item.linkedSender;
+  if (!value || typeof value !== "object" || typeof value.threadId !== "string" || !value.threadId || typeof value.environmentId !== "string" || !value.environmentId) return null;
+  return { threadId: value.threadId, environmentId: value.environmentId, title: typeof value.title === "string" && value.title.trim() ? value.title.trim() : null };
+}
+
+/** The report's first line, without markdown marks, short enough for one line. */
+export function reportSummary(text: string) {
+  const line = text.split("\n").map((part) => part.replace(/^\s*(?:#{1,6}\s+|>\s*)+/, "").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim()).find(Boolean) ?? "";
+  return line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line;
+}
 
 const toolName = (i: TurnItem) => String(i.toolName ?? "");
 const shortTool = shortToolName;
@@ -149,10 +169,9 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
           break;
         }
         const peer = i.senderThreadId ? ctx.botsByThread.get(i.senderThreadId) ?? null : null;
-        const fromAgent = i.createdBy === "agent" || i.senderThreadId;
+        const linked = linkedSender(i);
+        const fromAgent = i.createdBy === "agent" || i.senderThreadId || linked;
         if (fromAgent) {
-          const m = /^From ([^:\n]{1,60}):\s*/.exec(i.text ?? "");
-          const fromName = peer?.name ?? m?.[1] ?? "another Bot";
           if (peer) {
             const prev = out[out.length - 1];
             if (prev?.kind === "bot-event" && prev.direction === "received" && prev.runId === i.runId && !startsDay(at, prev.at)) {
@@ -160,9 +179,17 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
             } else out.push({ kind: "bot-event", id: `peer-h-${i.id}`, at, direction: "received", bots: [peer], runId: i.runId });
             break;
           }
-          const prev = out[out.length - 1];
-          if (!(prev?.kind === "peer" && prev.fromName === fromName && !startsDay(at, prev.at))) out.push({ kind: "event", id: `peer-h-${i.id}`, at, icon: "send", text: "Message from", strong: fromName, bot: peer });
-          out.push({ kind: "peer", id: i.id, text: m ? (i.text ?? "").slice(m[0].length) : i.text ?? "", at, fromBot: peer, fromName });
+          // Launched threads, delegated tasks and threads on other machines report back as one line that opens.
+          const raw = i.text ?? "";
+          const sender: ReportSender | null = linked ? { threadId: linked.threadId, environmentId: linked.environmentId }
+            : typeof i.senderThreadId === "string" && i.senderThreadId ? { threadId: i.senderThreadId, environmentId: null } : null;
+          const known = linked?.title ?? (sender && !sender.environmentId ? ctx.threadTitle?.(sender.threadId) : undefined);
+          // A known title wins; only its own "From <title>:" or "From <title>." lead is cut from the summary.
+          // Otherwise "From <name>:" names the sender.
+          const lead = known ? new RegExp(`^From ${known.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[:.]\\s*`, "i").exec(raw) : SENDER_PREFIX.exec(raw);
+          const title = known || lead?.[1]?.trim() || "Another thread";
+          const body = lead ? raw.slice(lead[0].length) : raw;
+          out.push({ kind: "thread-report", id: i.id, at, title, summary: reportSummary(body), text: raw, sender });
           break;
         }
         // T3 inlines attachment references as markdown images; the attachments render on their own.
