@@ -15,7 +15,7 @@ const entry = entryChunk(bundle);
 assert.ok(entry);
 const filename = join(directory, "client.mjs");
 await writeFile(filename, entry.code);
-const { T3Client, T3RpcError, threadKey, threadTarget, environmentHttp } = await import(pathToFileURL(filename).href);
+const { T3Client, T3RpcError, threadKey, threadTarget, environmentHttp, setLocalEnvironment } = await import(pathToFileURL(filename).href);
 let sockets, reconnects;
 class Socket {
   static OPEN = 1;
@@ -118,6 +118,20 @@ test("remote transport preflights its permission and never falls back to local R
   assert.equal((await result).thread.id, "same-id");
   assert.deepEqual(threadTarget(threadKey({ environmentId: "remote", threadId: "colon:id/with spaces" })), { environmentId: "remote", threadId: "colon:id/with spaces" });
   assert.notEqual(threadKey({ environmentId: "remote", threadId: "same-id" }), threadKey({ threadId: "same-id" }));
+});
+
+test("a ref to this gateway's own environment is a local thread, and delegated-task ids round-trip exactly", () => {
+  // T3 stores a delegated task's id with its colons already percent-encoded.
+  const delegated = "thread:delegated-task:command%3Amcp%3A0f07eb9d%3Adelegate-task%3A5d71cd8e";
+  for (const threadId of [delegated, "mcp:launch:abc", "100%", "a/b c"]) {
+    assert.deepEqual(threadTarget(threadKey({ environmentId: "remote", threadId })), { environmentId: "remote", threadId });
+  }
+  setLocalEnvironment("this-machine");
+  try {
+    assert.equal(threadKey({ environmentId: "this-machine", threadId: delegated }), delegated);
+    assert.deepEqual(threadTarget(`environment:this-machine:${encodeURIComponent(delegated)}`), { threadId: delegated });
+    assert.deepEqual(threadTarget(threadKey({ environmentId: "remote", threadId: delegated })), { environmentId: "remote", threadId: delegated });
+  } finally { setLocalEnvironment(null); }
 });
 
 test("denied remote credential fails pending reads with an actionable error before any socket opens", async () => {

@@ -57,3 +57,18 @@ test('the hand-written routes file wins over paired machines, and a routes file 
   const unwritten = createEnvironmentRouter({ file: [undefined, 'not-written-yet'], readPrivate, fetcher });
   await assert.rejects(unwritten('mine'), { status: 403 });
 });
+
+test("the local T3's own environment id routes locally, and other ids still go remote", async () => {
+  const local = { baseUrl: 'http://local', token: 'local-only' };
+  const router = createEnvironmentRouter({ local, localId: async () => 'this-machine', file: 'routes',
+    readPrivate: async file => file === 'routes' ? JSON.stringify({ remote: { baseUrl: 'https://peer.test', tokenFile: 'peer-token' } }) : 'remote-only',
+    fetcher: async () => Response.json({ environmentId: 'remote' }) });
+  assert.equal(await router('this-machine'), local);
+  assert.deepEqual(await router('remote'), { baseUrl: 'https://peer.test', token: 'remote-only' });
+  await assert.rejects(router('unknown'), { status: 403 });
+  // A local T3 that doesn't answer names no environment: its id is not trusted as local.
+  const offline = createEnvironmentRouter({ local, localId: async () => { throw new Error('down'); }, file: [] });
+  await assert.rejects(offline('this-machine'), { status: 403 });
+  // A router without a local target never hands one out.
+  await assert.rejects(createEnvironmentRouter({ localId: async () => 'this-machine', file: [] })('this-machine'), { status: 403 });
+});

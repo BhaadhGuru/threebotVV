@@ -287,12 +287,19 @@ export function allT3Clients(): T3Client[] {
   return [t3, ...environments.values()];
 }
 export type ThreadTarget = { threadId: string; environmentId?: string };
+let localEnvironmentId: string | null = null;
+/** This gateway's own T3 environment: a ref to it is a plain local thread id, not a remote one. */
+export function setLocalEnvironment(environmentId: string | null | undefined) {
+  localEnvironmentId = environmentId || null;
+}
 export function threadKey({ threadId, environmentId }: ThreadTarget) {
-  return environmentId ? `environment:${encodeURIComponent(environmentId)}:${encodeURIComponent(threadId)}` : threadId;
+  return environmentId && environmentId !== localEnvironmentId ? `environment:${encodeURIComponent(environmentId)}:${encodeURIComponent(threadId)}` : threadId;
 }
 export function threadTarget(key: string): ThreadTarget {
   const match = /^environment:([^:]+):(.+)$/.exec(key);
-  return match ? { environmentId: decodeURIComponent(match[1]), threadId: decodeURIComponent(match[2]) } : { threadId: key };
+  if (!match) return { threadId: key };
+  const environmentId = decodeURIComponent(match[1]), threadId = decodeURIComponent(match[2]);
+  return environmentId === localEnvironmentId ? { threadId } : { environmentId, threadId };
 }
 export function threadClient(key: string) { return environmentT3(threadTarget(key).environmentId); }
 export async function environmentHttp<T = unknown>(environmentId: string | undefined, path: string, init: RequestInit = {}): Promise<T> {

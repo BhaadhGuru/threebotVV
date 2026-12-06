@@ -1,7 +1,7 @@
 import { api } from "../lib/api";
 import { clearOutbox } from "../lib/outbox";
 import { resetAssetCopies } from "../lib/assetCopies";
-import { allT3Clients, t3, threadKey, threadTarget } from "../lib/t3";
+import { allT3Clients, setLocalEnvironment, t3, threadKey, threadTarget } from "../lib/t3";
 import { clearCache, FORGET_CHANNEL, readBoot, stopCacheWrites, type CachedBoot } from "../lib/threadCache";
 import type { Bot, Machine, Provider } from "../lib/types";
 import { vaultApi } from "../lib/vault";
@@ -266,7 +266,10 @@ export async function loadVault() {
 
 export async function loadMachines(fresh = false) {
   const result = await api.machines(fresh).catch(() => null);
-  if (result) set({ machines: result.machines });
+  if (result) {
+    setLocalEnvironment(result.machines?.find((machine) => machine.local)?.environmentId);
+    set({ machines: result.machines });
+  }
   return result;
 }
 
