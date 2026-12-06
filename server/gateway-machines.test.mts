@@ -11,6 +11,7 @@ import { startFakeT3 } from "../scripts/fixture-t3.mts";
 import { createDatabase } from "./db.mts";
 import { createRooms } from "./rooms.mts";
 import { T3Client } from "./t3rpc.mts";
+import { createVault } from "./vault.mts";
 
 async function home(t: TestContext) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "threebot-machines-")));
@@ -108,6 +109,13 @@ test("cluster peers import SQLite snapshots live, debounce local writes and reta
   const rooms = createRooms({ db, file: path.join(appDir, "rooms.json") });
   const room = await rooms.create({ name: "Original room", members: [] });
   db.close();
+  // Node 24's --permission model forbids FileHandle.sync() on non-macOS fixtures (see scripts/fixture.mts).
+  // Seed the Vault from the test process there so join-time key bootstrap and encrypted sync still run everywhere.
+  const canGatewayVaultWrite = process.platform === "darwin" || Number(process.versions.node.split(".")[0]) < 24;
+  if (!canGatewayVaultWrite) {
+    const seedVault = createVault({ file: path.join(leftHome, "vault.enc"), keyFile: path.join(leftHome, ".vault-key") });
+    await seedVault.create({ type: "login", website: "https://example.invalid", username: "fixture" });
+  }
   const left = await start(leftHome, { THREEBOT_REMOTE_ONLY: "1" });
   t.after(() => left.stop());
   let right = await start(rightHome, { THREEBOT_REMOTE_ONLY: "1" });
@@ -116,7 +124,9 @@ test("cluster peers import SQLite snapshots live, debounce local writes and reta
     assert.deepEqual((await right.request("/api/rooms")).rooms, []);
     assert.deepEqual((await right.request("/api/projects")).items, []);
     const { items: [item] } = await left.request("/api/projects/items", "POST", { items: [{ kind: "note", title: "Original note" }] });
-    await left.request("/api/vault", "POST", { type: "login", website: "https://example.invalid", username: "fixture" });
+    if (canGatewayVaultWrite) {
+      await left.request("/api/vault", "POST", { type: "login", website: "https://example.invalid", username: "fixture" });
+    }
     const { code } = await left.request("/api/cluster/join-code", "POST");
     await right.request("/api/cluster/join", "POST", { peerUrl: left.url, code });
     assert.equal((await right.request("/api/projects")).items[0].title, "Original note");
@@ -136,9 +146,11 @@ test("cluster peers import SQLite snapshots live, debounce local writes and reta
     await left.request("/api/projects/delete", "POST", { ids: [item.id] });
     await eventually(async () => (await right.request("/api/projects")).items.length === 0 &&
       (await right.request("/api/rooms")).rooms[0].name === "Renamed room");
-    const login = (await right.request("/api/vault")).items[0];
-    await right.request(`/api/vault/${login.id}`, "PUT", { username: "updated on peer" });
-    await eventually(async () => (await left.request("/api/vault")).items[0].username === "updated on peer");
+    if (canGatewayVaultWrite) {
+      const login = (await right.request("/api/vault")).items[0];
+      await right.request(`/api/vault/${login.id}`, "PUT", { username: "updated on peer" });
+      await eventually(async () => (await left.request("/api/vault")).items[0].username === "updated on peer");
+    }
     await left.request("/api/bots", "POST", { name: "Scout", label: "Cluster Bot" });
     await eventually(async () => (await right.request("/api/bots")).bots.some((bot: { label: string }) => bot.label === "Cluster Bot"));
     await right.stop();
