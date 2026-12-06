@@ -95,3 +95,19 @@ test('one conversation over its budget keeps its newest rows', async () => {
   assert.ok((saved?.items.length ?? 0) < big.length, 'the old end goes first');
   assert.equal(saved?.items.at(-1)?.id, 'm399', 'the newest row survives');
 });
+
+test('a link to this machine opened before its id is known becomes the local thread once the machines answer', async () => {
+  const delegated = 'thread:delegated-task:command%3Amcp%3Aabc%3Adelegate-task%3Adef';
+  const original = api.machines;
+  app.useApp.setState({ selectedThreadId: `environment:this-machine:${encodeURIComponent(delegated)}` });
+  try {
+    api.machines = async () => ({ machines: [{ environmentId: 'this-machine', local: true, status: 'online', route: 'local' }] });
+    await app.loadMachines(true);
+    assert.equal(app.useApp.getState().selectedThreadId, delegated);
+    // A later answer from an unreachable T3 carries the placeholder id and does not undo it.
+    api.machines = async () => ({ machines: [{ environmentId: 'local', local: true, status: 'unreachable', route: 'local' }] });
+    app.useApp.setState({ selectedThreadId: `environment:this-machine:${encodeURIComponent(delegated)}` });
+    await app.loadMachines(true);
+    assert.equal(app.useApp.getState().selectedThreadId, delegated);
+  } finally { api.machines = original; }
+});

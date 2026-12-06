@@ -267,8 +267,13 @@ export async function loadVault() {
 export async function loadMachines(fresh = false) {
   const result = await api.machines(fresh).catch(() => null);
   if (result) {
-    setLocalEnvironment(result.machines?.find((machine) => machine.local)?.environmentId);
-    set({ machines: result.machines });
+    // Only a T3 that answered names this machine; "local" is a placeholder, so keep the last id seen.
+    const local = result.machines?.find((machine) => machine.local);
+    if (local?.status === "online") setLocalEnvironment(local.environmentId);
+    // A link opened before this answer named this machine by id: open it as the local thread it is.
+    const selected = get().selectedThreadId;
+    const target = selected ? threadTarget(selected) : null;
+    set({ machines: result.machines, ...(target && !target.environmentId && target.threadId !== selected ? { selectedThreadId: target.threadId } : {}) });
   }
   return result;
 }
