@@ -46,6 +46,6 @@ Install on Windows:
 ```powershell
 # portable bundle: unzip, then double-click Threebot.exe
 # or from a checkout:
-irm https://raw.githubusercontent.com/RokaSwK/threebot/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/swk-tools/threebot/main/install.ps1 | iex
 threebot up
 ```

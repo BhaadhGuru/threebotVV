@@ -9,7 +9,7 @@
     "FileSubType": "00"
   },
   "StringFileInfo": {
-    "Comments": "A Windows portable bundle for Threebot, a fork of RokaSwK/threebot.",
+    "Comments": "A Windows portable bundle for Threebot (github.com/swk-tools/threebot).",
     "CompanyName": "Threebot",
     "FileDescription": "Threebot: your Bot is a T3 thread",
     "FileVersion": "0.1.9",

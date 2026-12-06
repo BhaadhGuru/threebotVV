@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { buildReleaseNotes, countContributors, formatFooter, formatHeader, main, readChanges, readHighlights } from "./release-notes.mts";
 
-const pr = (n: number) => `https://github.com/RokaSwK/threebot/pull/${n}`;
+const pr = (n: number) => `https://github.com/swk-tools/threebot/pull/${n}`;
 const GENERATED = `## What's Changed
 * Show the GitHub star count by @alice in ${pr(1)}
 * fix: keep the release pill current by @alice in ${pr(2)}
@@ -17,7 +17,7 @@ const GENERATED = `## What's Changed
 ## New Contributors
 * @carol made their first contribution in ${pr(6)}
 
-**Full Changelog**: https://github.com/RokaSwK/threebot/compare/v0.1.6...v0.1.7`;
+**Full Changelog**: https://github.com/swk-tools/threebot/compare/v0.1.6...v0.1.7`;
 
 test("reads GitHub's What's Changed list and leaves New Contributors out", () => {
   const changes = readChanges(GENERATED);
@@ -103,7 +103,7 @@ test("the command asks gh for the notes and the authors, then writes the body", 
     };
     const out = path.join(dir, "notes.md");
     main(["v0.1.6", "v0.1.7", "--highlights", path.join(dir, "highlights.md"), "--out", out], run);
-    assert.deepEqual(calls[0], ["api", "repos/RokaSwK/threebot/releases/generate-notes", "-f", "tag_name=v0.1.7", "-f", "previous_tag_name=v0.1.6", "--jq", ".body"]);
+    assert.deepEqual(calls[0], ["api", "repos/swk-tools/threebot/releases/generate-notes", "-f", "tag_name=v0.1.7", "-f", "previous_tag_name=v0.1.6", "--jq", ".body"]);
     assert.equal(calls[1][1], "graphql");
     assert.match(calls[1].join(" "), /pr1: pullRequest\(number: 1\).*pr6: pullRequest\(number: 6\)/);
     const body = await readFile(out, "utf8");

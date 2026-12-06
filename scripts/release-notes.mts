@@ -25,7 +25,7 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const DEFAULT_REPO = "RokaSwK/threebot";
+export const DEFAULT_REPO = "swk-tools/threebot";
 export const MAX_HIGHLIGHTS = 7;
 
 export interface Change { title: string; login: string; number: number | null; url: string }

@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const REPO = "RokaSwK/threebot";
+export const REPO = "swk-tools/threebot";
 
 export type Channel = "stable" | "preview";
 type HeaderRecord = Headers | Record<string, string | undefined> | undefined;

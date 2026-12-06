@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install Threebot:  curl -fsSL https://raw.githubusercontent.com/RokaSwK/threebot/main/install.sh | sh
+# Install Threebot:  curl -fsSL https://raw.githubusercontent.com/swk-tools/threebot/main/install.sh | sh
 #
 # Downloads a release from GitHub, checks it against the release's SHA256SUMS, and installs it in
 # $THREEBOT_HOME/runtime/versions/<version>, with `current` pointing at it, like T3 Code's installer.
@@ -12,7 +12,7 @@
 #   THREEBOT_RELEASE_BASE_URL  download mirror; files are read from <base>/v<version>/
 set -eu
 
-REPO="RokaSwK/threebot"
+REPO="swk-tools/threebot"
 HOME_DIR="${THREEBOT_HOME:-$HOME/.threebot}"
 BIN_DIR="${THREEBOT_INSTALL_BIN_DIR:-$HOME/.local/bin}"
 BASE_URL="${THREEBOT_RELEASE_BASE_URL:-https://github.com/$REPO/releases/download}"

@@ -7,7 +7,7 @@ Threebot is one Node process next to a T3 Code server. It keeps everything in `T
 The installer and the `threebot` command work like T3 Code's `install.sh` and `t3`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/RokaSwK/threebot/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/swk-tools/threebot/main/install.sh | sh
 threebot up            # token from T3 Code, background service, address
 threebot status        # version, service, remote access
 threebot update        # newest release; rolls back if it doesn't start
