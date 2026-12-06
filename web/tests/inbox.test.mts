@@ -206,17 +206,21 @@ test('dragging a Bot moves it to a section, out of it and to the pinned Bots',as
  await act(async()=>root.render(h(Sidebar)));
  const fire=(target,type,types=['application/x-threebot-bot'])=>act(async()=>{const event=Object.assign(new window.Event(type,{bubbles:true,cancelable:true}),{dataTransfer:{types,setData(){},setDragImage(){}}});target.dispatchEvent(event);accepted=event.defaultPrevented;});
  let accepted=false;
- const row=()=>host.querySelector('[aria-label="Chat with Moved"]').closest('[draggable]');
+ const row=()=>{const rows=host.querySelectorAll('[draggable]');assert.equal(rows.length,1,'only the moved Bot can be dragged');return rows[0];};
  const section=(name)=>host.querySelector(`[aria-label^="${name}, "]`)?.parentElement;
  assert.equal(host.querySelector('[aria-label="Main, main bot"]').closest('[draggable]'),null,'the Main Bot stays where it is');
  assert.equal(section('Unassigned'),undefined);
  await fire(row(),'dragstart');await fire(section('Besties'),'dragover',['Files']);
  assert.equal(accepted,false,'a dragged file is not a Bot');
- for(const target of [()=>section('Besties'),()=>section('Unassigned'),()=>host.querySelector('.pinned-bots')]){
-  await fire(row(),'dragstart');await fire(target(),'dragover');await fire(target(),'drop');
- }
+ const drag=async(target)=>{await fire(row(),'dragstart');await fire(target(),'dragover');await fire(target(),'drop');};
+ for(const target of [()=>section('Work'),()=>section('Besties'),()=>section('Unassigned'),()=>host.querySelector('.pinned-bots')]) await drag(target);
+ assert.deepEqual(saved.splice(0),[['moved',{section:'Besties',pinned:false}],['moved',{section:null,pinned:false}],['moved',{pinned:true}]],'dropping a Bot on its own section saves nothing');
+ useApp.setState({bots:{...useApp.getState().bots,moved:{...moved,section:null,pinned:true}}});
+ await act(async()=>root.render(h(Sidebar)));
+ await drag(()=>host.querySelector('.pinned-bots'));
+ await drag(()=>section('Unassigned'));
  api.saveBot=original;
- assert.deepEqual(saved,[['moved',{section:'Besties',pinned:false}],['moved',{section:null,pinned:false}],['moved',{pinned:true}]]);
+ assert.deepEqual(saved,[['moved',{section:null,pinned:false}]],'a pinned Bot can be dropped back to Unassigned, and dropping it on the pinned Bots saves nothing');
 });
 
 test('existing search reaches historical Bot identities after removing the Archived view',async()=>{

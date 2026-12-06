@@ -232,6 +232,9 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
     onDrop: (event: DragEvent) => {
       event.preventDefault();
       setDragged(null); setDropZone(null);
+      // Dropping a Bot where it already is changes nothing.
+      const current: Partial<Bot> = { section: dragged.section ?? null, pinned: isPinnedBot(dragged) };
+      if (Object.entries(patch).every(([key, value]) => current[key as keyof Bot] === value)) return;
       updateBot(dragged.slug, patch).catch((error: unknown) => toast(error instanceof Error ? error.message : "Couldn't update the Bot"));
     },
   } : {};
@@ -304,7 +307,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
           </div>
         )}
 
-        {[...groups, ...(dragged?.section && !groups.some((g) => !g.name || g.name === "Unassigned") ? [{ name: "Unassigned", bots: [] }] : [])].map((g) => (
+        {[...groups, ...(dragged && (dragged.section || isPinnedBot(dragged)) && !groups.some((g) => !g.name || g.name === "Unassigned") ? [{ name: "Unassigned", bots: [] }] : [])].map((g) => (
           <div key={g.name || "_"} {...dropProps(`section:${g.name}`, { section: g.name && g.name !== "Unassigned" ? g.name : null, pinned: false })} className={clsx("mb-2 rounded-[10px]", dropZone === `section:${g.name}` && "bg-hover")}>
             {g.name && (
               <RosterButton
