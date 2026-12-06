@@ -191,12 +191,13 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
   // Scrolling up loads earlier messages before the top is reached. After a failed load, the button is there to try again.
   const earlierButton = useRef<HTMLButtonElement>(null);
   const loadAhead = useEffectEvent((seen: IntersectionObserverEntry[]) => { if (seen.at(-1)?.isIntersecting) showEarlier(); });
+  const hasEarlier = hiddenCount > 0 || (!!data?.hasMoreHistory && !offline && !data.stale);
   useEffect(() => {
-    if (!earlierButton.current || !showJump || olderLoading || stuckThread === threadId) return;
+    if (!hasEarlier || !earlierButton.current || !showJump || olderLoading || stuckThread === threadId) return;
     const observer = new IntersectionObserver(loadAhead, { root: scroller.current, rootMargin: "2000px 0px 0px" });
     observer.observe(earlierButton.current);
     return () => observer.disconnect();
-  }, [showJump, olderLoading, stuckThread, threadId, visibleEntries]);
+  }, [hasEarlier, showJump, olderLoading, stuckThread, threadId, visibleEntries]);
   const workspace = useMemo(() => ({ workspaceRoot: bot.workspaceRoot, threadId, openFile: setOpenFile }), [bot.workspaceRoot, threadId]);
   // Ask in the conversation on screen (a side chat or child thread, not always the main one); a failed send must not vanish with the closed viewer.
   const askAboutFile = useCallback((fileName: string, text: string, path: string | null = null) => {
@@ -265,7 +266,7 @@ export function Chat({ bot, threadId = bot.mainThreadId, onBack, embedded = fals
           {greeting && !embedded && (
             <BotBubble text={`Hey${settings?.userName ? ` ${settings.userName}` : ""}, good to meet you. What do you want me around for? Anything concrete, or more of a general sidekick?`} />
           )}
-          {(hiddenCount > 0 || (data?.hasMoreHistory && !offline && !data.stale)) && <button ref={earlierButton} className="mx-auto my-3 rounded-full bg-card px-4 py-2 text-[13px] text-muted hover:bg-hover disabled:opacity-60" disabled={olderLoading} onClick={showEarlier}>{olderLoading ? "Loading…" : "Load earlier messages"}</button>}
+          {hasEarlier && <button ref={earlierButton} className="mx-auto my-3 rounded-full bg-card px-4 py-2 text-[13px] text-muted hover:bg-hover disabled:opacity-60" disabled={olderLoading} onClick={showEarlier}>{olderLoading ? "Loading…" : "Load earlier messages"}</button>}
           {openDay?.kind === "date" && <DateSep at={openDay.at} />}
           {visibleEntries.map((e, i) => (
             <div key={e.id} className="contents" data-chat-entry={e.id}>

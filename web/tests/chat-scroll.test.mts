@@ -116,6 +116,21 @@ test('an entry that arrives between messages leaves a reader above it where they
   assert.equal(scroller().scrollTop, 40);
 });
 
+test('an earlier message from the same day keeps the reader in place though the day divider changes', async () => {
+  const day = (id, ordinal, at) => [id, { ...message(id, ordinal), text: id, createdAt: at, startedAt: at, updatedAt: at }];
+  const first = Array.from({ length: 6 }, (_, index) => day(`day1-${index}`, index, '2026-01-01T12:00:00Z'));
+  const second = Array.from({ length: 19 }, (_, index) => day(`day2-${index}`, 20 + index, '2026-01-03T12:00:00Z'));
+  const items = Object.fromEntries([...first, ...second]);
+  await act(async () => useApp.setState({ threadData: { ...data, [childId]: { loaded: true, items, runs: {}, requests: {} } } }));
+  await render(alpha, childId);
+  assert.equal(host.querySelector('[data-chat-entry]')?.getAttribute('data-chat-entry'), 'date-day2-0', 'the day divider is the first entry shown');
+  await scroll(scroller(), 40);
+  const [id, earlier] = day('day2-earlier', 10, '2026-01-03T12:00:00Z');
+  await act(async () => { useApp.setState({ threadData: { ...data, [childId]: { loaded: true, items: { ...items, [id]: earlier }, runs: {}, requests: {} } } }); height += 100; });
+  assert.equal(host.querySelector('[data-chat-entry]')?.getAttribute('data-chat-entry'), 'date-day2-earlier');
+  assert.equal(scroller().scrollTop, 140);
+});
+
 test('scrolling up loads earlier messages until one load fails, and the button tries again', async (t) => {
   const seen = new Set<() => void>();
   const install = (value: unknown) => Object.defineProperty(globalThis, 'IntersectionObserver', { configurable: true, value });

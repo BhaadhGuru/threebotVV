@@ -46,7 +46,7 @@ export function useChatScroll({ threadKey, loaded, entries }: { threadKey: strin
   const written = useRef(new WeakMap<HTMLElement, Offset>());
   const [showJump, setShowJump] = useState(!view.followLatest);
   const [, refreshHistory] = useState(0);
-  const shown = useRef<{ key: string; count: number; first?: string; last?: string } | null>(null);
+  const shown = useRef<{ key: string; count: number; anchor?: string; anchorAt: number; last?: string } | null>(null);
   // Keep the oldest displayed entry when new content arrives. Initial snapshots
   // start at the latest batch; unrelated shell updates never expand history.
   if (loaded) {
@@ -111,12 +111,13 @@ export function useChatScroll({ threadKey, loaded, entries }: { threadKey: strin
   // number of entries. Readers away from the bottom keep their position.
   useLayoutEffect(() => {
     const before = shown.current, current = active.current, element = scroller.current;
-    const first = visibleEntries[0]?.id, last = visibleEntries.at(-1)?.id;
-    shown.current = { key: threadKey, count: visibleEntries.length, first, last };
-    // Entries above the same first and last ones: earlier messages arrived, so move down by their height.
-    // An entry inserted lower down leaves the old first one in place and must not move the reader.
+    // The first message, not a day divider: a divider takes its id from the day's first message, which an earlier one replaces.
+    const anchorAt = visibleEntries.findIndex((entry) => entry.kind !== "date"), last = visibleEntries.at(-1)?.id;
+    shown.current = { key: threadKey, count: visibleEntries.length, anchor: visibleEntries[anchorAt]?.id, anchorAt, last };
+    // Entries above the same first message and the same last one: earlier messages arrived, so move down by their height.
+    // An entry inserted lower down moves that first message no further from the top and must not move the reader.
     const added = visibleEntries.length - (before?.count ?? 0);
-    if (element && current && !view.followLatest && before?.key === threadKey && before.last === last && added > 0 && visibleEntries[added]?.id === before.first) {
+    if (element && current && !view.followLatest && before?.key === threadKey && before.last === last && added > 0 && before.anchor !== undefined && visibleEntries[before.anchorAt + added]?.id === before.anchor) {
       // Browsers that also hold the position themselves would move twice.
       element.style.overflowAnchor = "none";
       view.top = element.scrollTop + element.scrollHeight - current.height;
