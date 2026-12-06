@@ -15,7 +15,7 @@ import { createVault } from "./vault.mts";
 
 async function home(t: TestContext) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "threebot-machines-")));
-  t.after(() => rm(root, { force: true, recursive: true }));
+  t.after(() => rm(root, { force: true, recursive: true, maxRetries: 10, retryDelay: 50 }));
   await mkdir(path.join(root, "bots/.botapp/machines"), { recursive: true });
   await writeFile(path.join(root, "bots/.botapp/settings.json"), JSON.stringify({ beta: { projects: true, settleBotThreads: true } }));
   return root;
@@ -72,21 +72,22 @@ test("tokenless startup accepts a hand-configured route while its machine is off
 test("a gateway without a local token reads and maintains Bots on their paired T3", async (t) => {
   const root = await home(t);
   const fake = await startFakeT3(root, 0, { scenario: "latest-t3", environmentId: "paired" });
-  t.after(() => fake.close());
-  const tokenFile = path.join(root, "peer-token");
-  const baseUrl = `http://127.0.0.1:${fake.port}`;
-  await writeFile(tokenFile, "fixture-only", { mode: 0o600 });
-  await writeFile(path.join(root, "bots/.botapp/machines/environments.json"), JSON.stringify({ paired: { baseUrl, tokenFile }, offline: { baseUrl: "http://127.0.0.1:1", tokenFile } }), { mode: 0o600 });
-  for (const [slug, env] of [["alpha", "paired"], ["beta", "offline"]]) {
-    const dir = path.join(root, "bots", slug, ".bot");
-    await mkdir(dir, { recursive: true });
-    await writeFile(path.join(dir, "bot.json"), JSON.stringify({
-      name: slug, mainThreadId: `thread-${slug}`, projectId: `project-${slug}`, activeEnvironmentId: env,
-    }));
-  }
-  const rpc = new T3Client({ baseUrl, token: "fixture-only", timeoutMs: 2000 });
-  const node = await start(root);
+  let rpc: T3Client | undefined;
+  let node: Awaited<ReturnType<typeof start>> | undefined;
   try {
+    const tokenFile = path.join(root, "peer-token");
+    const baseUrl = `http://127.0.0.1:${fake.port}`;
+    await writeFile(tokenFile, "fixture-only", { mode: 0o600 });
+    await writeFile(path.join(root, "bots/.botapp/machines/environments.json"), JSON.stringify({ paired: { baseUrl, tokenFile }, offline: { baseUrl: "http://127.0.0.1:1", tokenFile } }), { mode: 0o600 });
+    for (const [slug, env] of [["alpha", "paired"], ["beta", "offline"]]) {
+      const dir = path.join(root, "bots", slug, ".bot");
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, "bot.json"), JSON.stringify({
+        name: slug, mainThreadId: `thread-${slug}`, projectId: `project-${slug}`, activeEnvironmentId: env,
+      }));
+    }
+    rpc = new T3Client({ baseUrl, token: "fixture-only", timeoutMs: 2000 });
+    node = await start(root);
     assert.equal((await fetch(node.url + "/t3/api/projects")).status, 503);
     const previews = await node.request("/api/thread-previews", "POST", { stamps: { "thread-alpha": "test", "thread-alpha-child": "test", "thread-beta": "test" } });
     assert.ok(previews.previews["thread-alpha"]?.text);
@@ -95,7 +96,7 @@ test("a gateway without a local token reads and maintains Bots on their paired T
     const usage = await node.request("/api/usage/bots");
     assert.deepEqual(usage.rows.map((row: { bot: string; turns: number }) => [row.bot, row.turns]), [["alpha", 3]]);
     await rpc.connect();
-    const thread = async (id: string) => (await rpc.call("orchestration.getThreadProjection", { threadId: id })).thread;
+    const thread = async (id: string) => (await rpc!.call("orchestration.getThreadProjection", { threadId: id })).thread;
     await eventually(async () => {
       const alpha = await thread("thread-alpha");
       return !!alpha.autoSettleDisabledAt && alpha.settledOverride === "settled";
@@ -103,7 +104,10 @@ test("a gateway without a local token reads and maintains Bots on their paired T
     // Both thread IDs exist on the paired server. Only Alpha belongs to it.
     assert.equal((await thread("thread-beta")).autoSettleDisabledAt, null);
     assert.equal((await thread("thread-beta")).settledOverride, null);
-  } finally { rpc.close(); await node.stop(); }
+  } finally {
+    rpc?.close();
+    await Promise.allSettled([node?.stop(), fake.close()]);
+  }
 });
 
 test("cluster peers import SQLite snapshots live, debounce local writes and retain them after restart", async (t) => {
@@ -122,9 +126,9 @@ test("cluster peers import SQLite snapshots live, debounce local writes and reta
     await seedVault.create({ type: "login", website: "https://example.invalid", username: "fixture" });
   }
   const left = await start(leftHome, { THREEBOT_REMOTE_ONLY: "1" });
-  t.after(() => left.stop());
-  let right = await start(rightHome, { THREEBOT_REMOTE_ONLY: "1" });
   try {
+    let right = await start(rightHome, { THREEBOT_REMOTE_ONLY: "1" });
+    try {
     // Prime the recipient's caches before it receives anything.
     assert.deepEqual((await right.request("/api/rooms")).rooms, []);
     assert.deepEqual((await right.request("/api/projects")).items, []);
@@ -163,5 +167,6 @@ test("cluster peers import SQLite snapshots live, debounce local writes and reta
     right = await start(rightHome, { THREEBOT_REMOTE_ONLY: "1" });
     assert.deepEqual((await right.request("/api/projects")).items, []);
     assert.equal((await right.request("/api/rooms")).rooms[0].name, "Renamed room");
-  } finally { await right.stop(); }
+    } finally { await right.stop(); }
+  } finally { await left.stop(); }
 });
