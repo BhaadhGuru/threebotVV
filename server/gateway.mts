@@ -641,6 +641,8 @@ const DEFAULT_SETTINGS = {
   beta: BETA_DEFAULTS,
   codingWork: null,
   desktop: null,
+  // The web app's one-time "Star Threebot on GitHub" reminder, once starred or closed.
+  starReminderDismissed: false,
 };
 const settingsPath = path.join(appDir, "settings.json");
 async function readSavedSettings(): Promise<SavedSettings | undefined> {
@@ -1829,6 +1831,7 @@ const server = http.createServer(async (req, res) => {
         if ("codingWork" in patch) next.codingWork = codingWorkPatch(patch.codingWork);
         if ("desktop" in patch) next.desktop = desktopPatch(patch.desktop);
         if ("chatPermissions" in patch && typeof patch.chatPermissions !== "boolean") return send(res, 400, { error: "chatPermissions must be true or false" });
+        if ("starReminderDismissed" in patch && typeof patch.starReminderDismissed !== "boolean") return send(res, 400, { error: "starReminderDismissed must be true or false" });
         await writeJson(settingsPath, next);
         if (next.chatPermissions !== current.chatPermissions) await syncChatPermissions(next.chatPermissions);
         if (!next.beta.projects) projectRoutes.closeStreams();

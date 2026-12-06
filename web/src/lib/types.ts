@@ -74,6 +74,8 @@ export type Settings = {
   codingWork?: CodingWork | null;
   /** Settings → Computer → Remote desktop: shown in the Computer view instead of T3's browser. */
   desktop?: { url: string; howTo: string } | null;
+  /** The "Star Threebot on GitHub" reminder was starred or closed: it never shows again. */
+  starReminderDismissed?: boolean;
 };
 
 export type ProviderOptionSelection = { id: string; value: string | boolean };
