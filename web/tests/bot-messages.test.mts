@@ -86,7 +86,11 @@ test('exchange includes actual messages in both directions and excludes summarie
 test('thread references preserve environment and colon-containing IDs',()=>{
  assert.deepEqual(parseThreadLink('t3-thread://v2/mac/mcp:launch:child'),{environmentId:'mac',threadId:'mcp:launch:child'});
  assert.deepEqual(parseThreadLink('t3-thread://v1/root'),{environmentId:null,threadId:'root'});
- assert.equal(parseThreadLink('https://example.com'),null);assert.equal(parseThreadLink('t3-thread://v2/mac/%broken'),null);
+ assert.equal(parseThreadLink('https://example.com'),null);assert.equal(parseThreadLink('t3-thread://v2/%broken/thread'),null);
+ // T3 writes ids into links as they are; a delegated task's id already holds %3A and must not be decoded again.
+ const delegated='thread:delegated-task:command%3Amcp%3A0f07eb9d%3Adelegate-task%3A5d71cd8e';
+ assert.deepEqual(parseThreadLink(`t3-thread://v2/91701ca3-c702-41c4-a0f9-c032387b509b/${delegated}`),{environmentId:'91701ca3-c702-41c4-a0f9-c032387b509b',threadId:delegated});
+ assert.deepEqual(parseThreadLink(`t3-thread://v1/${delegated}`),{environmentId:null,threadId:delegated});
 });
 test('rich reference transformation preserves code, links, surrounding text and email addresses',()=>{
  const tree={type:'root',children:[{type:'paragraph',children:[{type:'text',value:'Sent to t3-thread://v2/nas/b. Ask @Beta and mail me@Beta.test'},{type:'inlineCode',value:'@Beta'},{type:'link',url:'https://example.com',children:[{type:'text',value:'@Beta'}]}]}]};

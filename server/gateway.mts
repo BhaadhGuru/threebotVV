@@ -180,9 +180,19 @@ const appDir = path.join(cfg.botsRoot, ".botapp");
 await fs.mkdir(appDir, { recursive: true });
 // Direct routes to other machines: T3_ENVIRONMENTS_FILE wins over the ones paired in Settings → Machines.
 const routeFiles = [process.env.T3_ENVIRONMENTS_FILE, pairedRoutesFile(appDir)];
-const environmentRouter = createEnvironmentRouter({ local: { baseUrl: cfg.t3Url, token }, file: routeFiles });
+// The local T3's environment id, kept a minute: a thread ref may name this machine by its id.
+let localIdentity: { id: string | null; at: number } | null = null;
+async function localEnvironmentId() {
+  if (localIdentity && Date.now() - localIdentity.at < 60_000) return localIdentity.id;
+  const descriptor = await localDescriptor().catch(() => null);
+  const id = typeof descriptor?.environmentId === "string" ? descriptor.environmentId : null;
+  // An unreachable T3 is asked again next time, not remembered as having no id.
+  if (id) localIdentity = { id, at: Date.now() };
+  return id;
+}
+const environmentRouter = createEnvironmentRouter({ local: { baseUrl: cfg.t3Url, token }, localId: localEnvironmentId, file: routeFiles });
 async function resolveEnvironment(environmentId: string | null | undefined) {
-  if (!environmentId && checkProfileT3) await checkProfileT3();
+  if ((!environmentId || environmentId === localIdentity?.id) && checkProfileT3) await checkProfileT3();
   return environmentRouter(environmentId);
 }
 const pushStore = createPushStore({ file: path.join(appDir, "push.json") });

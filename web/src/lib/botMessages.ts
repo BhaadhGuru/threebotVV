@@ -75,10 +75,14 @@ export function botExchange(items: TurnItem[], left: string, right: string): Bot
   return [...messages.values()].sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
 }
 
+/**
+ * T3 writes the thread id into the link as it is, not percent-encoded: a delegated task's id already
+ * holds `%3A` (`thread:delegated-task:command%3Amcp%3A…`). Decoding it would name a thread T3 doesn't have.
+ */
 export function parseThreadLink(href: string): { threadId: string; environmentId: string | null } | null {
   const match = /^t3-thread:\/\/(?:v1\/([^\s<>]+)|v2\/([^/\s]+)\/([^\s<>]+))$/.exec(href);
   if (!match) return null;
   try {
-    return { threadId: decodeURIComponent(match[3] ?? match[1]), environmentId: match[2] ? decodeURIComponent(match[2]) : null };
+    return { threadId: match[3] ?? match[1], environmentId: match[2] ? decodeURIComponent(match[2]) : null };
   } catch { return null; }
 }

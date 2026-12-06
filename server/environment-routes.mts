@@ -19,13 +19,16 @@ async function privateFile(file: string): Promise<string> {
   if (!stat.isFile() || stat.isSymbolicLink() || (process.platform !== "win32" && ((stat.mode & 0o077) || (process.getuid && stat.uid !== process.getuid())))) throw failure('Environment credentials must be private files owned by the gateway user.');
   return readFile(file, 'utf8');
 }
-export function createEnvironmentRouter<Local = EnvironmentTarget>({ local, file, readPrivate = privateFile, fetcher = fetch }: {
+export function createEnvironmentRouter<Local = EnvironmentTarget>({ local, localId, file, readPrivate = privateFile, fetcher = fetch }: {
   local?: Local; file?: string | (string | undefined)[]; readPrivate?: (file: string) => Promise<string>; fetcher?: EnvironmentFetch;
+  /** The local T3's own environment id. A request scoped to it is a local request. */
+  localId?: () => Promise<string | null | undefined>;
 })  {
   return async (environmentId: string | null | undefined): Promise<Local | EnvironmentTarget> => {
     // Callers that route local requests pass `local`; the others never ask for it.
     if (!environmentId) return local as Local;
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(environmentId)) throw failure('Invalid environment', 400);
+    if (local !== undefined && localId && environmentId === await localId().catch(() => null)) return local;
     const files = (Array.isArray(file) ? file : [file]).filter((name): name is string => Boolean(name));
     if (!files.length) throw failure('This machine has no scoped gateway access. Configure a credential for this environment.');
     let route = null;
