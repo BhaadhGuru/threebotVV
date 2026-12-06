@@ -199,28 +199,30 @@ test('a Bot row shows dots while it works, and Move to opens beside its menu on 
 
 test('dragging a Bot moves it to a section, out of it and to the pinned Bots',async()=>{
  const saved:unknown[]=[];
- const original=api.saveBot;
- api.saveBot=async(slug,patch)=>{saved.push([slug,patch]);return {...bot,...patch};};
+ const original={saveBot:api.saveBot,bots:api.bots};
  const moved={...bot,slug:'moved',name:'Moved',primary:false,pinned:false,section:'Work',mainThreadId:'moved-main'};
- useApp.setState({bots:{main:{...bot,slug:'main',name:'Main',primary:true},moved},settings:{...useApp.getState().settings,sections:['Work','Besties']}});
- await act(async()=>root.render(h(Sidebar)));
- const fire=(target,type,types=['application/x-threebot-bot'])=>act(async()=>{const event=Object.assign(new window.Event(type,{bubbles:true,cancelable:true}),{dataTransfer:{types,setData(){},setDragImage(){}}});target.dispatchEvent(event);accepted=event.defaultPrevented;});
- let accepted=false;
- const row=()=>{const rows=host.querySelectorAll('[draggable]');assert.equal(rows.length,1,'only the moved Bot can be dragged');return rows[0];};
- const section=(name)=>host.querySelector(`[aria-label^="${name}, "]`)?.parentElement;
- assert.equal(host.querySelector('[aria-label="Main, main bot"]').closest('[draggable]'),null,'the Main Bot stays where it is');
- assert.equal(section('Unassigned'),undefined);
- await fire(row(),'dragstart');await fire(section('Besties'),'dragover',['Files']);
- assert.equal(accepted,false,'a dragged file is not a Bot');
- const drag=async(target)=>{await fire(row(),'dragstart');await fire(target(),'dragover');await fire(target(),'drop');};
- for(const target of [()=>section('Work'),()=>section('Besties'),()=>section('Unassigned'),()=>host.querySelector('.pinned-bots')]) await drag(target);
- assert.deepEqual(saved.splice(0),[['moved',{section:'Besties',pinned:false}],['moved',{section:null,pinned:false}],['moved',{pinned:true}]],'dropping a Bot on its own section saves nothing');
- useApp.setState({bots:{...useApp.getState().bots,moved:{...moved,section:null,pinned:true}}});
- await act(async()=>root.render(h(Sidebar)));
- await drag(()=>host.querySelector('.pinned-bots'));
- await drag(()=>section('Unassigned'));
- api.saveBot=original;
- assert.deepEqual(saved,[['moved',{section:null,pinned:false}]],'a pinned Bot can be dropped back to Unassigned, and dropping it on the pinned Bots saves nothing');
+ const server={main:{...bot,slug:'main',name:'Main',primary:true},moved};
+ api.saveBot=async(slug,patch)=>{saved.push([slug,patch]);server[slug]={...server[slug],...patch};return server[slug];};
+ api.bots=async()=>Object.values(server);
+ try{
+  useApp.setState({bots:{...server},settings:{...useApp.getState().settings,sections:['Work','Besties']}});
+  await act(async()=>root.render(h(Sidebar)));
+  let accepted=false;
+  const fire=(target,type,types=['application/x-threebot-bot'])=>act(async()=>{const event=Object.assign(new window.Event(type,{bubbles:true,cancelable:true}),{dataTransfer:{types,setData(){},setDragImage(){}}});target.dispatchEvent(event);accepted=event.defaultPrevented;});
+  const row=()=>{const rows=host.querySelectorAll('[draggable]');assert.equal(rows.length,1,'only the moved Bot can be dragged');return rows[0];};
+  const section=(name)=>host.querySelector(`[aria-label^="${name}, "]`)?.parentElement;
+  const place=()=>row().closest('.pinned-bots')?'pinned':row().parentElement.querySelector('[aria-label*=", "]')?.getAttribute('aria-label').split(',')[0];
+  const drag=async(target)=>{await fire(row(),'dragstart');await fire(target(),'dragover');await fire(target(),'drop');await act(async()=>{await new Promise((resolve)=>setTimeout(resolve,0));});};
+  assert.equal(host.querySelector('[aria-label="Main, main bot"]').closest('[draggable]'),null,'the Main Bot stays where it is');
+  assert.equal(section('Unassigned'),undefined);
+  assert.equal(place(),'Work');
+  await fire(row(),'dragstart');await fire(section('Besties'),'dragover',['Files']);
+  assert.equal(accepted,false,'a dragged file is not a Bot');
+  await fire(row(),'dragend');
+  const steps=[['Work','Work'],['Besties','Besties'],['Unassigned','Unassigned'],['pinned','pinned'],['pinned','pinned'],['Unassigned','Unassigned']];
+  for(const [target,expected] of steps){await drag(()=>target==='pinned'?host.querySelector('.pinned-bots'):section(target));assert.equal(place(),expected,`dropped on ${target}`);}
+  assert.deepEqual(saved,[['moved',{section:'Besties',pinned:false}],['moved',{section:null,pinned:false}],['moved',{pinned:true}],['moved',{section:null,pinned:false}]],'dropping a Bot where it already is saves nothing');
+ }finally{Object.assign(api,original);}
 });
 
 test('existing search reaches historical Bot identities after removing the Archived view',async()=>{
