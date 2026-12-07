@@ -1,21 +1,77 @@
 // T3 stores one text per message, so a reply carries its quote as a leading
 // block: the Bot reads it as context and the transcript renders it as a chip.
-const REPLY_BLOCK = /^<reply-context>\n?([\s\S]*?)\n?<\/reply-context>\s*/;
+const REPLY_BLOCK = /^<reply-context(?: data-origin="([^"]*)")?>\n?([\s\S]*?)\n?<\/reply-context>\s*/;
 const MAX_QUOTE = 1000;
 
-export function withReply(text: string, quote: string | null | undefined) {
-  const cleaned = quote?.replace(/<\/?reply-context>/g, "").trim().slice(0, MAX_QUOTE);
-  return cleaned ? `<reply-context>\n${cleaned}\n</reply-context>\n\n${text}` : text;
+export type ReplyOrigin = { text: string; threadId: string; itemId: string; replyPart?: true };
+export type ReplyQuote = string | ReplyOrigin;
+export function replyText(quote: ReplyQuote) { return typeof quote === "string" ? quote : quote.text; }
+export function readReplyQuote(value: unknown): ReplyQuote | null {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.text !== "string" || typeof v.threadId !== "string" || !v.threadId || typeof v.itemId !== "string" || !v.itemId) return null;
+  return { text: v.text, threadId: v.threadId, itemId: v.itemId, ...(v.replyPart === true ? { replyPart: true as const } : {}) };
 }
 
-export function parseReply(text: string): { quote: string | null; text: string } {
+export function withReply(text: string, quote: ReplyQuote | null | undefined) {
+  const cleaned = quote && replyText(quote).replace(/<\/?reply-context[^>]*>/g, "").trim().slice(0, MAX_QUOTE);
+  if (!cleaned) return text;
+  const origin = typeof quote === "object" && quote ? ` data-origin="${encodeURIComponent(JSON.stringify({ threadId: quote.threadId, itemId: quote.itemId, ...(quote.replyPart ? { replyPart: true } : {}) }))}"` : "";
+  return `<reply-context${origin}>\n${cleaned}\n</reply-context>\n\n${text}`;
+}
+
+export function parseReply(text: string): { quote: ReplyQuote | null; text: string } {
   const match = REPLY_BLOCK.exec(text);
-  return match ? { quote: match[1], text: text.slice(match[0].length) } : { quote: null, text };
+  if (!match) return { quote: null, text };
+  let quote: ReplyQuote = match[2];
+  if (match[1]) try {
+    const origin = JSON.parse(decodeURIComponent(match[1]));
+    quote = readReplyQuote({ ...origin, text: match[2] }) ?? quote;
+  } catch { /* Invalid origin leaves the quote readable. */ }
+  return { quote, text: text.slice(match[0].length) };
 }
 
 /** The first line of a quote, as the chip shows it. */
 export function replyLabel(quote: string) {
   return quote.replace(/\s+/g, " ").trim();
+}
+
+/** Where a rendered selection sits in the message text, tolerating whitespace differences between blocks. */
+export function findSelection(text: string, selected: string): [number, number] | null {
+  const needle = selected.trim();
+  if (!needle) return null;
+  const direct = text.indexOf(needle);
+  if (direct >= 0) return [direct, direct + needle.length];
+  const pattern = new RegExp(needle.split(/\s+/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+"));
+  const match = pattern.exec(text);
+  return match ? [match.index, match.index + match[0].length] : null;
+}
+
+/** The sentence around a caret, trimmed, for the sheet's one-tap picks. */
+export function sentenceSelection(text: string, caret: number): [number, number] | null {
+  if (!text.trim()) return null;
+  const at = Math.max(0, Math.min(caret, text.length - 1));
+  const segment = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(text).containing(at) : null;
+  const raw = segment?.segment ?? text, index = segment?.index ?? 0;
+  const start = index + (raw.length - raw.trimStart().length), end = index + raw.trimEnd().length;
+  return end > start ? [start, end] : null;
+}
+
+/** The paragraph (blank-line block) around a caret, trimmed; the first one when the caret is above them all. */
+export function paragraphSelection(text: string, caret: number): [number, number] | null {
+  if (!text.trim()) return null;
+  const at = Math.max(0, Math.min(caret, text.length));
+  const blocks: Array<[number, number]> = [];
+  let offset = 0;
+  for (const chunk of text.split(/(\n[ \t]*\n+)/)) {
+    const start = offset;
+    offset += chunk.length;
+    if (!chunk.trim()) continue;
+    blocks.push([start + (chunk.length - chunk.trimStart().length), start + chunk.trimEnd().length]);
+  }
+  if (!blocks.length) return null;
+  return blocks.findLast(([start]) => start <= at) ?? blocks[0];
 }
 
 /** What Cite adds at the end of a draft: the selection as a Markdown blockquote, then a blank line. */
