@@ -443,6 +443,19 @@ for (const contextMenuFirst of [false, true]) test(`a long press on a Bot reply 
   assert.equal(Boolean(document.querySelector('[role="menu"]')), false); assert.equal(window.getSelection().rangeCount, 0);
 });
 
+test("a long-pressed sentence can be the reply, with its message as the origin", async () => {
+  const replies = [];
+  await act(async () => {
+    root.render(h(EntryView, { entry: { kind: "bot", id: "message-example", at: "2026-01-01T00:00:00Z", text: "First one here. Second part here. Third.", attachments: [] }, bot, threadId: "main", accent: "monochrome", onOpenFile() {}, onCite() {}, onReply: (...args) => replies.push(args) }));
+    await flush();
+  });
+  touchAt("Second");
+  await longPress(host.querySelector(".bubble"));
+  await click(button("Reply to selection"));
+  assert.deepEqual(replies, [["Second part here.", "message-example", true]]);
+  assert.equal(window.getSelection().rangeCount, 0);
+});
+
 test("an active selection is not replaced by another long press", async () => {
   await render("bot", "First sentence. Second sentence.", [], "main", () => {});
   touchAt("First");

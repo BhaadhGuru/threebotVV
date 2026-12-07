@@ -44,7 +44,7 @@ function barInside(rect: { top: number; bottom: number; left: number }, view: Vi
   const below = y + height - rect.bottom, above = rect.top - y;
   const top = below >= barHeight + BAR_GAP || below >= above
     ? Math.max(y + BAR_INSET, Math.min(rect.bottom + BAR_GAP, y + height - barHeight - BAR_INSET))
-    : Math.max(y + BAR_INSET, rect.top - barHeight - BAR_GAP);
+    : Math.max(y + BAR_INSET, Math.min(rect.top - barHeight - BAR_GAP, y + height - barHeight - BAR_INSET));
   const left = Math.max(x + BAR_GAP, Math.min(rect.left, x + width - barWidth - BAR_GAP));
   return { left, top, ...(mobile ? { width: barWidth } : {}) };
 }
@@ -396,6 +396,7 @@ export function ChatMessageActions({ text, at, threadId, itemId, runId, onReply,
       {picking ? <EmojiPicker onBack={() => setPicking(false)} onPick={react} /> : <>
       {position.sentence && <div role="group" aria-label="Cite" className="chat-message-action-group">
         <button type="button" role="menuitem" onPointerDown={keepSelection} onMouseDown={keepSelection} onClick={cite}><TextQuote size={20} aria-hidden="true" />{window.getSelection()?.toString() === position.quote ? "Cite sentence" : "Cite selection"}</button>
+        {onReply && <button type="button" role="menuitem" onPointerDown={keepSelection} onMouseDown={keepSelection} onClick={replyToSelection}><Reply size={20} aria-hidden="true" />Reply to selection</button>}
       </div>}
       {threadId && itemId && <div role="group" aria-label="Reactions" className="chat-reaction-grid">
         {QUICK_REACTIONS.map((emoji) => <button key={emoji} type="button" aria-pressed={!!reactions?.includes(emoji)} aria-label={reactions?.includes(emoji) ? `Remove ${emoji} reaction` : `React with ${emoji}`} onClick={() => react(emoji)}>{emoji}</button>)}
