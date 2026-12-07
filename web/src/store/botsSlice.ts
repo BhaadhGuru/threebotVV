@@ -411,8 +411,11 @@ export function readDrawingOption(thread: ThreadShell): Promise<DrawingOption> {
   if (known) return known;
   const read = threadClient(thread.id).call<{ turnItems: TurnItem[]; runs?: Run[] }>("orchestration.getThreadProjection", { threadId: threadTarget(thread.id).threadId })
     .then(async (projection): Promise<DrawingOption> => {
-      await loadLegacyValidator();
-      const { retry, ...result } = drawingResult(thread, projection.turnItems ?? [], projection.runs ?? []);
+      const read = () => drawingResult(thread, projection.turnItems ?? [], projection.runs ?? []);
+      let option = read();
+      // A drawing only the 0.2 renderer accepts needs its validator first.
+      if (option.status !== "ready") { await loadLegacyValidator(); option = read(); }
+      const { retry, ...result } = option;
       if (retry === undefined) return result;
       const bot = Object.values(get().bots).find((candidate) => candidate.projectId === thread.projectId);
       if (!bot) return { status: "failed", thread, error: retry };

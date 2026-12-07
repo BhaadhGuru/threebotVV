@@ -132,5 +132,3 @@ export function RemoteAccessPane() {
     </Group>
   </>;
 }
-
-/** Cheap: the gateway answers from the result of its own 15-minute check, without asking GitHub. */

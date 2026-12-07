@@ -1,12 +1,13 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Plus, Settings2, UserRound } from "lucide-react";
 import { api, type ProfileConnection, type ProfileDirectory } from "../lib/api";
-import { useApp } from "../store";
+import { toast, useApp } from "../store";
+import { optionalView } from "./optionalView";
 import { Menu, RoundButton } from "./ui";
 import { ProfileIcon, profileDestination, type ProfilePane } from "./ProfileIcon";
 
 // Managing profiles is a dialog; it loads when opened.
-const ProfileManager = lazy(() => import("./ProfileManager").then((module) => ({ default: module.ProfileManager })));
+const ProfileManager = optionalView(() => import("./ProfileManager").then((module) => module.ProfileManager));
 
 const STARTUP_KEY = "threebot.profile-picker-on-startup";
 function readStartup() {
@@ -106,6 +107,6 @@ export function ProfileSwitcher() {
       { label: "Add profile", icon: <Plus size={14} />, onSelect: () => openManager("add") },
       { label: "Manage profiles", icon: <Settings2 size={14} />, onSelect: () => openManager("manage") },
     ]} />}
-    {pane && <Suspense fallback={null}><ProfileManager pane={pane} setPane={setPane} directory={directory} setDirectory={setDirectory} startup={startup} setStartup={toggleStartup} /></Suspense>}
+    {pane && <ProfileManager onFail={() => { toast("Profiles need a connection the first time they open."); setPane(null); }} pane={pane} setPane={setPane} directory={directory} setDirectory={setDirectory} startup={startup} setStartup={toggleStartup} />}
   </>;
 }

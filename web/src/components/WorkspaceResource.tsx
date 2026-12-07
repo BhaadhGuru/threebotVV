@@ -1,10 +1,11 @@
-import { createContext, lazy, Suspense, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { ArrowUp } from "lucide-react";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { assetKey, assetSource, dropAsset, isAssetSource } from "../lib/assetCopies";
 import { workspaceFileKind, workspaceLinkPath, type LibraryResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
-import { IconButton } from "./ui";
+import { IconButton, Modal } from "./ui";
+import { optionalView } from "./optionalView";
 import { ImageViewer, useOpenImage, type ViewerImage } from "./ImageViewer";
 import "./PageCard.css";
 
@@ -59,14 +60,14 @@ function InlineImage({ buttonRef, src, alt, onOpen, onError, viewer }: { buttonR
 export type ResourceViewerProps = { scopeThreadId?: string | null; resource: LibraryResource | null; title: string; fileKind?: ReturnType<typeof workspaceFileKind>; onClose: () => void; renderText?: (text: string) => ReactNode; onAsk?: (text: string) => Promise<void> };
 
 // Documents (PDF, Office, CSV, HTML, text) open in a sheet that loads with its first file.
-const ResourceSheet = lazy(() => import("./ResourceSheet"));
+const ResourceSheet = optionalView(() => import("./ResourceSheet").then((module) => module.default));
 
 /** Use T3's signed resource endpoint for reads and previews, retaining the mounted conversation. Images open full screen. */
 export function WorkspaceResourceViewer(props: ResourceViewerProps) {
   const workspaceContext = useContext(WorkspaceFileContext);
   const { resource, title, fileKind, onClose, scopeThreadId } = props;
   const kind = fileKind ?? workspaceFileKind(resource?._tag === "workspace-file" ? resource.path : title);
-  if (kind !== "image" || !resource) return <Suspense fallback={null}><ResourceSheet {...props} /></Suspense>;
+  if (kind !== "image" || !resource) return <ResourceSheet {...props} failed={<Modal title={title} onClose={onClose}><p role="alert" className="p-6 text-center text-[14px] text-muted">{navigator.onLine === false ? "You're offline. Reload to open this file once you're back online." : "Couldn't open this file. Try again in a moment."}</p></Modal>} />;
   return <ImageViewer images={[{ key: JSON.stringify(resource), alt: title, name: title, resource }]} initialIndex={0} onClose={onClose} scopeThreadId={scopeThreadId ?? workspaceContext?.threadId ?? null} />;
 }
 

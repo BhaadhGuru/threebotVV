@@ -10,6 +10,7 @@ import { IconButton, Pill, Spinner, Switch } from "./ui";
 
 export const message = (error: unknown) => (error instanceof Error ? error.message : "Something went wrong");
 
+/** Cheap: the gateway answers from the result of its own 15-minute check, without asking GitHub. */
 const UPDATE_POLL_MS = 2 * 60 * 1000;
 
 /**

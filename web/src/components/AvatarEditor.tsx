@@ -175,8 +175,9 @@ function AvatarImport({ color, disabled, onImport }: { color: string; disabled: 
   const [json, setJson] = useState("");
   const [error, setError] = useState("");
   const use = async () => {
-    await loadLegacyValidator();
-    const result = importDefinition(json);
+    let result = importDefinition(json);
+    // A drawing only the 0.2 renderer accepts needs its validator first.
+    if (!result.ok) { await loadLegacyValidator(); result = importDefinition(json); }
     if (!result.ok) return setError(result.error);
     setError(""); setJson("");
     onImport({ shape: objectShape(result.definition.id), color, avatarImage: null, avatarDefinition: result.definition });
