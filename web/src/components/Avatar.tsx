@@ -1,10 +1,10 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import { WandSparkles } from "lucide-react";
 import type { BotRole } from "../lib/botRoles";
 import { AvatarPlayer } from "./avatarPlayer";
 import { ObjectAvatar } from "./ObjectAvatar";
-import { isObjectShape, objectDefinition, safeDefinition } from "../lib/objectAvatars";
+import { isObjectShape, legacyValidatorRevision, objectDefinition, safeDefinition, subscribeLegacyValidator } from "../lib/objectAvatars";
 import { useApp } from "../store";
 import { botColor, type AvatarState } from "../lib/character";
 import type { AvatarMaterialName } from "../../../shared/avatar-material.mts";
@@ -12,7 +12,13 @@ import type { AvatarMaterialName } from "../../../shared/avatar-material.mts";
 export { SHAPE_NAMES, COLORS, COLOR_NAMES, botColor } from "../lib/character";
 export type { AppAvatarState, AvatarState } from "../lib/character";
 
+/** Re-renders once the 0.2 avatar validator loads, so a drawing only it accepts appears. */
+export function useLegacyValidatorRevision() {
+  return useSyncExternalStore(subscribeLegacyValidator, legacyValidatorRevision);
+}
+
 export function useObjectDefinition({ shape = "sphere", picture, definition }: { shape?: string; picture?: string | null; definition?: unknown }, enabled = true) {
+  useLegacyValidatorRevision();
   return useApp((s) => enabled && !picture && isObjectShape(shape) ? safeDefinition(definition) ?? objectDefinition(shape, Object.values(s.bots)) ?? objectDefinition(shape, Object.values(s.historicalBots)) : null);
 }
 

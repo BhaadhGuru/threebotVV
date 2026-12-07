@@ -7,7 +7,7 @@ import { ProfileSwitcher } from "./ProfileSwitcher";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { Avatar } from "./Avatar";
 import { Menu, Modal, Pill, RoundButton, type MenuItem } from "./ui";
-import { useUsagePeak } from "./UsagePanel";
+import { useUsagePeak } from "./useUsagePeak";
 import { UpdatePopover, useUpdateNotice } from "./RemoteAccess";
 import { StarReminder } from "./StarReminder";
 import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openDialog, openProjects, prefetchBotThread, saveSettings, select, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openBotMap, openWork } from "../store";

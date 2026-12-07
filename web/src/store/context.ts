@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { columnWidth } from "../lib/layout";
+import { columnWidth, MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import { writeBoot, type CachedBoot } from "../lib/threadCache";
 import type { RoomSummary, RoomView } from "../lib/rooms";
 import type { RoutineRecord, RoutineRunRef } from "../lib/routineAlerts";
@@ -167,7 +167,8 @@ export const useApp = create<State>(() => ({
   selected: localStorage.getItem("bot.selected"),
   selectedThreadId: null,
   exchangeBotSlug: null,
-  detailsOpen: localStorage.getItem("bot.details") !== "0",
+  // A phone starts with details closed (the shell closes them there anyway), so it never loads them at startup.
+  detailsOpen: localStorage.getItem("bot.details") !== "0" && !(typeof matchMedia === "function" && matchMedia(MOBILE_LAYOUT_QUERY).matches),
   sidebarCompact: localStorage.getItem("bot.sidebar.compact") === "1",
   sidebarWidth: columnWidth("sidebar", localStorage.getItem("bot.sidebar.width")),
   detailsWidth: columnWidth("details", localStorage.getItem("bot.details.width")),

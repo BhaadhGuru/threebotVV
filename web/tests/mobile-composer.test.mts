@@ -38,7 +38,7 @@ const bundle = await buildOnce({
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined,
   }],
-  ssr: { noExternal: true }, build: { ssr: "virtual:mobile-composer", write: false },
+  ssr: { noExternal: true }, build: { ssr: "virtual:mobile-composer", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const entry = entryChunk(bundle);
 assert.ok(entry);

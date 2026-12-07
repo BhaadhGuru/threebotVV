@@ -3,7 +3,7 @@ import { api, type AccessState } from "../lib/api";
 import { mobileLink, type MobileLink } from "../lib/mobileLink";
 import { openDialog, useApp } from "../store";
 import { QrCode } from "./QrCode";
-import { Address } from "./RemoteAccess";
+import { Address } from "./RemoteAccessPane";
 import { Modal, Pill, Spinner } from "./ui";
 
 /** Opens Settings › Remote access in place of this dialog. */

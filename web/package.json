@@ -35,6 +35,9 @@
   "overrides": {
     "micromark-extension-math-extended": {
       "katex": "$katex"
+    },
+    "mermaid": {
+      "katex": "$katex"
     }
   },
   "devDependencies": {

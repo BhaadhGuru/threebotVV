@@ -18,7 +18,7 @@ const bundle = await buildOnce({ configFile:false, logLevel:'silent', define:{'p
  export { WatchdogNotice } from ${JSON.stringify(src + 'components/WatchdogNotice.tsx')};
  export { useApp } from ${JSON.stringify(src + 'store.ts')};
  export { t3 } from ${JSON.stringify(src + 'lib/t3.ts')};
- export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client';`:undefined }], ssr:{noExternal:true}, build:{ssr:'virtual:exchange-states',write:false} });
+ export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client';`:undefined }], ssr:{noExternal:true}, build:{ssr:'virtual:exchange-states',write:false, rollupOptions: { output: { codeSplitting: false } } } });
 const chunk=entryChunk(bundle); assert.ok(chunk);
 const dir=await mkdtemp(join(tmpdir(),'exchange-states-')); const file=join(dir,'test.mjs'); await writeFile(file,chunk.code);
 const { BotExchange, WatchdogNotice, useApp, t3, createElement:h, act, createRoot }=await import(pathToFileURL(file).href);

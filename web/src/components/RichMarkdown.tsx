@@ -8,7 +8,6 @@ import { remarkProse } from "../lib/remarkProse";
 import { parseThreadLink } from "../lib/botMessages";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
 import { MermaidDiagram } from "./MermaidDiagram";
-import "katex/dist/katex.min.css";
 import "./MermaidDiagram.css";
 
 export type RichMarkdownProps = {
@@ -22,15 +21,23 @@ function literalCode(node: ExtraProps["node"]) {
   return node?.children.map((child) => child.type === "text" ? child.value : "").join("") ?? "";
 }
 
-// KaTeX is a sixth of the app's startup code, and most chats have no formulas.
+// KaTeX is a sixth of the app's startup code, and most chats have no formulas. Its stylesheet comes
+// with it, so its 19 fonts stay out of the core shell: the worker caches them once math first paints.
 let loadedKatex: typeof Katex | undefined;
+let loadingKatex: Promise<typeof Katex> | undefined;
+function loadKatex() {
+  loadingKatex ??= Promise.all([import("katex"), import("katex/dist/katex.min.css")])
+    .then(([module]) => (loadedKatex = module.default))
+    .catch((error: unknown) => { loadingKatex = undefined; throw error; });
+  return loadingKatex;
+}
 
 function MathMarkup({ source, display }: { source: string; display: boolean }) {
   const [katex, setKatex] = useState(() => loadedKatex);
   useEffect(() => {
     if (katex) return;
     let current = true;
-    void import("katex").then((module) => { loadedKatex = module.default; if (current) setKatex(() => loadedKatex); }).catch(() => { /* The formula stays readable as text. */ });
+    void loadKatex().then((module) => { if (current) setKatex(() => module); }).catch(() => { /* The formula stays readable as text. */ });
     return () => { current = false; };
   }, [katex]);
   const html = useMemo(() => katex && source.length <= 20000 ? katex.renderToString(source, {

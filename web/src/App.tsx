@@ -2,7 +2,7 @@ import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode 
 import { Avatar } from "./components/Avatar";
 import { Chat } from "./components/Chat";
 import { RemoteThread } from "./components/RemoteThread";
-import { Details } from "./components/Details";
+import { LazyDetails, preloadDetails } from "./components/LazyDetails";
 import { UsageStatsPrompt } from "./components/UsageStats";
 import { Sidebar } from "./components/Sidebar";
 import { useAutoUpdateNotice } from "./components/RemoteAccess";
@@ -35,6 +35,9 @@ const ProjectsPage = lazy(() => import("./components/Projects").then((module) =>
 const RoomDialog = lazy(() => import("./components/RoomDialog").then((module) => ({ default: module.RoomDialog })));
 const RoomView = lazy(() => import("./components/RoomView").then((module) => ({ default: module.RoomView })));
 const WorkPage = lazy(() => import("./components/Work").then((module) => ({ default: module.WorkPage })));
+
+// Open at startup (the desktop default): fetch the column alongside the chat, not after it.
+if (useApp.getState().detailsOpen) preloadDetails();
 
 function useTheme() {
   const theme = useApp((s) => s.settings?.theme ?? "dark");
@@ -192,7 +195,7 @@ function Shell() {
                 : <Chat bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />}
               {detailsOpen && <div data-popover={narrow || undefined} className={narrow ? "fixed inset-0 z-40 flex justify-end bg-[var(--overlay)]" : "contents"} onClick={(event) => { if (narrow && event.target === event.currentTarget) setDetailsOpen(false); }}>
                 {!narrow && <ColumnDivider key="divider" column="details" />}
-                <Details key="details" bot={bot} threadId={remoteLinked ? botMainThreadKey(bot) : activeThreadId} />
+                <LazyDetails key="details" bot={bot} threadId={remoteLinked ? botMainThreadKey(bot) : activeThreadId} />
               </div>}
             </ErrorBoundary>
           ) : settings ? (

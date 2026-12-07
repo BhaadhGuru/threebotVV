@@ -1,17 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { watchProviderData } from "../lib/providerData";
-import { parseProviderUsage, peakUsage, resetsIn, limitGroups, groupUsage, totalIn, formatTokens, readBotUsage, readUsageAccounts, type BotUsage, type UsageAccount, type UsageAccounts, type ProviderUsage, type UsageLimitCard, type UsageSeries } from "../lib/usageApi";
+import { parseProviderUsage, resetsIn, limitGroups, groupUsage, totalIn, formatTokens, readBotUsage, readUsageAccounts, type BotUsage, type UsageAccount, type UsageAccounts, type ProviderUsage, type UsageLimitCard, type UsageSeries } from "../lib/usageApi";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { Pill, Spinner } from "./ui";
 import { useApp } from "../store";
 import { botColor } from "../lib/character";
-
-/** The most-used limit across providers, for the Settings row. */
-export function useUsagePeak() {
-  const [peak, setPeak] = useState<number | null>(null);
-  useEffect(() => watchProviderData((value) => { try { setPeak(peakUsage(parseProviderUsage(value))); } catch { setPeak(null); } }, () => setPeak(null)), []);
-  return peak;
-}
 
 const dayFmt = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" });
 const fmtDay = (day: string) => dayFmt.format(new Date(`${day}T00:00:00Z`));

@@ -48,7 +48,7 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { McpServersPane } from ${JSON.stringify(`${src}components/McpServers.tsx`)};
-      export { RemoteAccessPane } from ${JSON.stringify(`${src}components/RemoteAccess.tsx`)};
+      export { RemoteAccessPane } from ${JSON.stringify(`${src}components/RemoteAccessPane.tsx`)};
       export { useApp, subscribeTasks, syncRemoteTasks, setTaskEnabled, runTaskNow, deleteTask } from ${JSON.stringify(`${src}store.ts`)};
       export { changeRoutineEnabled } from ${JSON.stringify(`${src}lib/routines.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined }],

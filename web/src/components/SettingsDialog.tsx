@@ -3,14 +3,16 @@ import { DEFAULT_PALETTE, PALETTES, paletteLabel } from "../lib/themes";
 import clsx from "clsx";
 import { Activity, Bell, Blocks, Bot as BotIcon, Sun, Moon, ChevronRight, Download, FlaskConical, FolderGit2, Globe, Monitor, Network, Pencil, Plug, Settings as Gear, Shield, Trash2, Upload, Vault, Palette } from "lucide-react";
 import { Avatar } from "./Avatar";
-import { UsagePanel, useUsagePeak } from "./UsagePanel";
+import { UsagePanel } from "./UsagePanel";
+import { useUsagePeak } from "./useUsagePeak";
 import { SkillsDialog } from "./SkillsDialog";
 import { ModelPicker } from "./ModelPicker";
 import { VaultPane } from "./Vault";
 import { ConnectApps } from "./ConnectApps";
 import { IconButton, Modal, Pill, Spinner, Switch } from "./ui";
 import { Group, Row, Select } from "./SettingsParts";
-import { RemoteAccessPane, UpdatesPane, useUpdateNotice } from "./RemoteAccess";
+import { UpdatesPane, useUpdateNotice } from "./RemoteAccess";
+import { RemoteAccessPane } from "./RemoteAccessPane";
 import { UsageStatsPane } from "./UsageStats";
 import { MachinesPane } from "./MachinesPane";
 import { BotImportPreview } from "./BotArchive";
@@ -25,7 +27,7 @@ import { t3http } from "../lib/t3";
 import type { ModelSelection, Settings } from "../lib/types";
 import { saveVoiceSettings } from "../lib/voiceChat";
 import { cloudTranscription, PROVIDER_LABELS, saveCloudTranscription, type CloudProvider, type CloudTranscription, type CloudTranscriptionPatch } from "../lib/cloudSpeech";
-import { useVoiceSettings, voiceLanguageOptions } from "./VoiceDock";
+import { useVoiceSettings, voiceLanguageOptions } from "./voiceSettings";
 
 const PANES = [
   { id: "general", label: "General", icon: <Gear size={16} /> },
