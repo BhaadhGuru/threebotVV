@@ -278,7 +278,10 @@ test('a launcher and the server it started are both stopped', { timeout: 8000, s
   await assert.rejects(verifyMcpServer({ command: process.execPath, args: [fixture], env: { FIXTURE_MODE: 'launcher', PID_FILE: pidFile } }, { timeoutMs: 500 }), /didn't answer/);
   const pid = Number(await readFile(pidFile, 'utf8'));
   assert.ok(Number.isInteger(pid) && pid > 0);
-  assert.throws(() => process.kill(pid, 0), /ESRCH/, 'the server the launcher started is gone too');
+  // A killed process can take a moment to be reaped once its launcher is gone; it must go, not just be signalled.
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  for (const deadline = Date.now() + 3000; alive() && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(alive(), false, 'the server the launcher started is gone too');
 });
 
 test('an initialize answer without a protocol version is not a passing check', async (t) => {
