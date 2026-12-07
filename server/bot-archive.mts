@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import * as yauzl from "yauzl";
 import * as yazl from "yazl";
 import { avatarColorPatch } from "../shared/avatar-color.mts";
+import { avatarMaterial } from "../shared/avatar-material.mts";
 import { readAvatarImage, decodeAvatarImage } from "./avatar-images.mts";
 import { MANAGED_START, splitManaged } from "./bot-template.mts";
 import { sanitizeInstructions } from "./instructions.mts";
@@ -34,14 +35,19 @@ export function archivePath(name: string): string | null {
 export function excludedArchivePath(name: string): boolean {
   return name.split("/").some((part) => /^(?:\.git|node_modules|\.env.*)$/i.test(part)
     || /private.*key/i.test(part) || /\.(?:pem|key)$/i.test(part)
-    || /(?:vault|token)/i.test(part));
+    || /(?:vault|token|secret|credential|password)/i.test(part)
+    || /^(?:\.npmrc|\.netrc|\.pypirc|\.pgpass|id_(?:rsa|dsa|ecdsa|ed25519))$/i.test(part) || /\.(?:p12|pfx|keystore|jks)$/i.test(part));
 }
 
 /** High-confidence patterns only; this is not a guarantee that text has no secrets. */
 export function redactArchiveText(text: string): { text: string; redacted: boolean } {
-  const pattern = /-----BEGIN (?:[A-Z ]*PRIVATE KEY)-----[\s\S]*?-----END (?:[A-Z ]*PRIVATE KEY)-----|\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b/g;
+  const pattern = /-----BEGIN (?:[A-Z ]*PRIVATE KEY)-----[\s\S]*?-----END (?:[A-Z ]*PRIVATE KEY)-----|\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b|\bBearer\s+[A-Za-z0-9._~+\/=-]{20,}/g;
+  // A value assigned to a credential-looking name ("password: …", API_KEY=…) is dropped; the name stays.
+  const assignment = /\b((?:password|passwd|pwd|api[_-]?key|secret|access[_-]?token|auth[_-]?token|client[_-]?secret)\s*[:=]\s*)(["']?)[^\s"']{6,}\2/gi;
   let redacted = false;
-  return { text: text.replace(pattern, () => { redacted = true; return "[REDACTED]"; }), redacted };
+  const cleaned = text.replace(pattern, () => { redacted = true; return "[REDACTED]"; })
+    .replace(assignment, (_match, name: string, quote: string) => { redacted = true; return `${name}${quote}[REDACTED]${quote}`; });
+  return { text: cleaned, redacted };
 }
 
 export async function readBotArchive(buffer: Buffer): Promise<Map<string, Buffer>> {
@@ -216,7 +222,7 @@ export async function validateBotArchive(bytes: Buffer): Promise<{ preview: Arch
   const skills = [...new Set([...files.keys()].flatMap(name => skillRoots.flatMap(root => name.startsWith(`${root}/`) ? [`${root}/${name.slice(root.length + 1).split("/")[0]}`] : [])))].sort();
   const report: Report = { included: [...files.keys()].sort(), excluded: Array.isArray(manifest?.report?.excluded) ? manifest.report.excluded.filter((x: unknown) => typeof x === "string").slice(0, 5000) : [], redacted: Array.isArray(manifest?.report?.redacted) ? manifest.report.redacted.filter((x: unknown) => typeof x === "string").slice(0, 5000) : [], warnings: ["Archive contents are untrusted. Review instructions and skills before using this Bot."] };
   if (rawInstructions !== instructions) report.warnings.push("Some unsafe instruction markers or control characters were removed.");
-  return { preview: { name: bot.name.trim(), label: bot.label, shape: appearance.shape as string, color: appearance.color, material: bot.material, avatarDefinition: appearance.avatarDefinition, avatarImage, instructions, memory, skills, report }, files };
+  return { preview: { name: bot.name.trim(), label: bot.label, shape: appearance.shape as string, color: appearance.color, ...(bot.material !== undefined ? { material: avatarMaterial(bot.material) } : {}), avatarDefinition: appearance.avatarDefinition, avatarImage, instructions, memory, skills, report }, files };
 }
 
 /** Retry transient Windows sharing violations when installing an imported file. */

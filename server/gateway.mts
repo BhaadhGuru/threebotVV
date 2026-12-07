@@ -1972,6 +1972,9 @@ const server = http.createServer(async (req, res) => {
     if (exportMatch && req.method === "GET") {
       const bot = await getBot(exportMatch[1]);
       if (!bot) return send(res, 404, { error: "Bot not found" });
+      // A Bot hosted on another machine keeps its files there; a copy from here would be stale.
+      const hostedOn = bot.environmentId ?? "local";
+      if (hostedOn !== "local" && hostedOn !== (await localEnvironmentId().catch(() => null))) return send(res, 409, { error: "Export this Bot from the machine that hosts it." });
       const archive = await exportBotArchive(bot);
       return send(res, 200, archive.bytes, { "content-type": "application/zip", "content-disposition": `attachment; filename="${bot.slug}.zip"`, "cache-control": "no-store" });
     }

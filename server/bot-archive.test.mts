@@ -10,6 +10,7 @@ test("archive paths reject traversal on Unix and Windows", () => {
 
 test("sensitive paths are excluded at every depth", () => {
   for (const name of ["skills/x/.env.local", "skills/x/private-ssh-key.txt", "skills/x/id.key", "skills/x/token.json", "skills/.git/config", "skills/node_modules/x"]) assert.equal(excludedArchivePath(name), true, name);
+  for (const name of ["skills/x/credentials.json", "skills/x/.npmrc", "skills/x/id_ed25519", "skills/x/client_secret.txt", "skills/x/cert.p12"]) assert.equal(excludedArchivePath(name), true, name);
   assert.equal(excludedArchivePath("skills/x/SKILL.md"), false);
 });
 
@@ -18,6 +19,13 @@ test("redaction reports high confidence secrets without claiming complete covera
   assert.equal(result.redacted, true);
   assert.equal(result.text, "hello [REDACTED] end");
   assert.equal(redactArchiveText("nothing detected").redacted, false);
+  for (const secret of [`xoxb-${"1".repeat(12)}`, `Bearer ${"a".repeat(24)}`, `AIza${"b".repeat(35)}`, `sk_live_${"c".repeat(20)}`, "eyJhbGciOiJI.eyJzdWIiOiIx.SflKxwRJSMeK"]) {
+    const cleaned = redactArchiveText(`key ${secret} end`);
+    assert.equal(cleaned.redacted, true, secret);
+    assert.doesNotMatch(cleaned.text, new RegExp(secret.slice(0, 12).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  }
+  const assigned = redactArchiveText('password: hunter2pass\nAPI_KEY="abcdef123456"\nNo password here.');
+  assert.equal(assigned.text, 'password: [REDACTED]\nAPI_KEY="[REDACTED]"\nNo password here.');
 });
 
 test("archive round trips allowed files and rejects unsupported entries", async () => {
