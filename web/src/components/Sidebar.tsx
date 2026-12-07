@@ -10,7 +10,7 @@ import { Menu, Modal, Pill, RoundButton, type MenuItem } from "./ui";
 import { useUsagePeak } from "./UsagePanel";
 import { UpdatePopover, useUpdateNotice } from "./RemoteAccess";
 import { StarReminder } from "./StarReminder";
-import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, markThreadUnread, openDialog, openProjects, saveSettings, select, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openBotMap, openWork } from "../store";
+import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openDialog, openProjects, saveSettings, select, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openBotMap, openWork } from "../store";
 import { followBoard, isOpenTask, useBoard } from "../lib/projects";
 import { copyText } from "../lib/t3";
 import { api, signOutTarget } from "../lib/api";
@@ -42,6 +42,8 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
   const projects = useApp((s) => s.projects);
   const threads = useApp((s) => s.threads);
   const previews = useApp((s) => s.previews);
+  // A routine's quiet pass clears the ink dot once the notifier records it.
+  useApp((s) => s.quietRuns);
   const selected = useApp((s) => s.page === "work" ? null : s.selected);
   const settings = useApp((s) => s.settings);
   const compact = useApp((s) => s.sidebarCompact);
@@ -80,8 +82,8 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
   }, []);
   const surface: ChatSurface = { selected, selectedThreadId, exchangeBotSlug, dialog, detailsOpen, page };
   const dotFor = (bot: Bot) => {
-    const key = botMainThreadKey(bot);
-    return key ? threadDot(mainThread(bot), { viewed: chatOnScreen(surface, bot, key, { visible: documentVisible, narrow: wide }) }) : null;
+    const key = botMainThreadKey(bot), thread = mainThread(bot);
+    return key ? threadDot(thread, { viewed: chatOnScreen(surface, bot, key, { visible: documentVisible, narrow: wide }), quiet: !!thread && quietRoutinePass(thread) }) : null;
   };
   const projectsOn = useProjectsOn();
   const [, tick] = useState(0);
@@ -191,7 +193,8 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
       ? { label: wide ? "Replace Primary Bot…" : "Replace with different Bot", icon: <ArrowLeftRight size={14} />, onSelect: () => openDialog({ kind: "main-bot", intent: { kind: "replace" } }) }
       : { label: "Replace with different Bot", icon: <Star size={14} />, onSelect: () => openDialog({ kind: "main-bot", intent: { kind: "replace" }, initialSlug: bot.slug }) };
     // The same read state as the dot, so a working Bot with an unread reply offers Mark as Read.
-    const unread = threadNeedsRead(mainThread(bot));
+    const shell = mainThread(bot);
+    const unread = !!shell && !quietRoutinePass(shell) && threadNeedsRead(shell);
     const mainKey = botMainThreadKey(bot);
     const unreadItem: MenuItem = { label: unread ? wide ? "Mark Read" : "Mark as Read" : "Mark as Unread", icon: unread && wide ? <CircleCheck size={14} /> : <MailOpen size={14} />, onSelect: () => mainKey && report(unread ? markThreadRead(mainKey) : markThreadUnread(mainKey)) };
     const renameItem: MenuItem = { label: "Rename Bot", icon: <Pencil size={14} />, onSelect: () => openDialog({ kind: "rename-bot", slug: bot.slug }) };
@@ -446,7 +449,8 @@ function BotRow({ bot, selected, onMenu, large, visible }: { large: boolean; vis
   const thread = useApp((s) => mainThread(bot, s));
   const key = botMainThreadKey(bot);
   const viewed = useApp((s) => key ? chatOnScreen(s, bot, key, { visible, narrow: large }) : false);
-  const dot = threadDot(thread, { viewed });
+  const quiet = useApp((s) => !!thread && quietRoutinePass(thread, s));
+  const dot = threadDot(thread, { viewed, quiet });
   const working = isThreadWorking(thread);
   return (
     <div className="roster-row relative" data-status={st} data-dot={dot?.state} data-working={working || undefined}>

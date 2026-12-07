@@ -212,7 +212,7 @@ export function isSettled(thread: ThreadShell | undefined) { return thread?.sett
  * the run it saw; the preview, which carries the routine's run, covers a reload that never saw a
  * transition. A manual (pass) with no routine dispatch behind it is not one, and a failed run never is.
  */
-function quietRoutinePass(thread: ThreadShell, s: State): boolean {
+export function quietRoutinePass(thread: ThreadShell, s: Pick<State, "quietRuns" | "previews"> = get()): boolean {
   if (thread.status === "failed" || thread.lastErrorClass) return false;
   if (s.quietRuns[thread.id] && s.quietRuns[thread.id] === thread.latestRunId) return true;
   const preview = s.previews[thread.id];

@@ -61,16 +61,18 @@ export function threadNeedsRead(thread: ThreadShell | undefined): boolean {
 export type DotContext = {
   /** The chat is visibly on screen, so ink and coral's seen state are settled without a dot. */
   viewed?: boolean;
+  /** A routine's quiet (pass) run: nothing to read, so no ink. Amber and coral still show. */
+  quiet?: boolean;
 };
 
 /** The highest-priority dot a thread contributes, or null when it has nothing to say. */
-export function threadDot(thread: ThreadShell | undefined, { viewed = false }: DotContext = {}): NotificationDot | null {
+export function threadDot(thread: ThreadShell | undefined, { viewed = false, quiet = false }: DotContext = {}): NotificationDot | null {
   if (!thread || thread.archivedAt) return null;
   if (thread.pendingRuntimeRequest) return { state: "needs_you", seen: false };
   const working = isThreadWorking(thread);
   const failed = failureAt(thread);
   if (!working && failed) return { state: "failed", seen: viewed || !after(failed, thread.lastVisitedAt) };
-  if (!viewed && after(unreadAt(thread), thread.lastVisitedAt)) return { state: "unread", seen: false };
+  if (!viewed && !quiet && after(unreadAt(thread), thread.lastVisitedAt)) return { state: "unread", seen: false };
   return null;
 }
 

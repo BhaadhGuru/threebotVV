@@ -103,6 +103,16 @@ test("unread ink and the working spinner coexist without hiding each other", asy
   assert.ok(row.querySelector('[data-dot="unread"]'));
 });
 
+test("a routine's quiet pass shows no ink on the row", async () => {
+  thread = baseThread({ latestRunId: "run-quiet" });
+  useApp.setState({ threads: { main: thread }, quietRuns: { main: "run-quiet" } });
+  try {
+    await render();
+    assert.ok(host.querySelector('[aria-label="Chat with Alpha"]'), "the quiet pass names no unread state");
+    assert.ok(!host.querySelector('[data-dot="unread"]'));
+  } finally { useApp.setState({ quietRuns: {} }); }
+});
+
 test("compact and pinned rows include the semantic and working states in their names", async () => {
   thread = baseThread({ pendingRuntimeRequest: request });
   useApp.setState({ threads: { main: thread }, sidebarCompact: true });

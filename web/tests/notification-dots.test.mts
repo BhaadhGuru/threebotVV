@@ -158,3 +158,9 @@ test("a receipt retries on a new reply or failure, not on a visit", () => {
   assert.equal(threadNewsAt(thread({ latestRunCompletedAt: null, latestRunStartedAt: at(13), status: "failed" })), at(13), "a failure without a completion counts");
   assert.equal(threadNewsAt(undefined), null);
 });
+
+test("a routine's quiet pass leaves no ink, but a failure or a card still shows", () => {
+  assert.equal(threadDot(thread(), { quiet: true }), null);
+  assert.equal(threadDot(thread({ status: "failed" }), { quiet: true })?.state, "failed");
+  assert.equal(threadDot(thread({ pendingRuntimeRequest: request }), { quiet: true })?.state, "needs_you");
+});
