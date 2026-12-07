@@ -75,11 +75,11 @@ test("Linux discovers an actual listening socket owned by the workspace process"
   } finally { await new Promise<void>((resolve) => socket.close(() => resolve())); }
 });
 
-import { createDevServerScanner, forViewer, linuxListeners, systemInterfaces, viewerReach } from "./dev-servers.mts";
+import { createDevServerScanner, forViewer, linuxListeners, systemInterfaces, viewerReach, type Listener } from "./dev-servers.mts";
 
 test("only processes inside a workspace have their sockets read, and nothing is scanned without a local Bot", async () => {
   const asked: string[] = [];
-  const scan = async (within: (cwd: string) => boolean) => { for (const cwd of ["/work/app/web", "/elsewhere"]) if (within(cwd)) asked.push(cwd); return []; };
+  const scan = async (within: (cwd: string, pid: number) => boolean) => { for (const cwd of ["/work/app/web", "/elsewhere"]) if (within(cwd, 1)) asked.push(cwd); return [] as Listener[]; };
   await discoverDevServers([{ slug: "a", name: "A", workspaceRoot: "/work/app" }], { scan, interfaces });
   assert.deepEqual(asked, ["/work/app/web"]);
   let scanned = false;
@@ -128,6 +128,8 @@ test("a viewer only gets addresses on networks they already reach", () => {
   assert.deepEqual(kinds(req("127.0.0.1", { "tailscale-user-login": "forged" })), ["localhost"]);
   assert.deepEqual(kinds(req("127.0.0.1", { "cf-ray": "x" })), ["localhost"]);
   assert.deepEqual(kinds(req("127.0.0.1", { "x-forwarded-for": "203.0.113.9" })), ["localhost"]);
+  assert.deepEqual(kinds(req("127.0.0.1", { "cf-ipcountry": "NL" })), ["localhost"], "any Cloudflare header");
+  assert.deepEqual(kinds(req("127.0.0.1", { "x-forwarded-port": "443" })), ["localhost"], "any forwarding header");
   assert.deepEqual(kinds(req("192.168.1.40", { "tailscale-user-login": "forged" })), ["localhost"]);
   // A loopback connection for another name is a local proxy (a tunnel or Funnel), not someone at the machine.
   assert.deepEqual(kinds(req("127.0.0.1", { host: "bots.example.com" })), ["localhost"]);
@@ -165,4 +167,12 @@ test("a scan that outlasts the TTL is still shared until it finishes", async () 
   assert.equal(scans, 1);
   finish(); await Promise.all([first, second]);
   clock = 64_999; await scanner(); assert.equal(scans, 1);
+});
+
+test("a scoped IPv6 listener is skipped without hiding the others", async () => {
+  assert.deepEqual(resolveServerUrls(3000, "fe80::1%eth0", interfaces), []);
+  const scan = async () => [{ pid: 4, cwd: "/work/app", port: 3000, bind: "fe80::1%eth0" }, { pid: 5, cwd: "/work/app", port: 3001, bind: "127.0.0.1" }];
+  const result = await discoverDevServers([{ slug: "a", name: "A", workspaceRoot: "/work/app" }], { scan, interfaces, self: -1 });
+  assert.equal(result.status, "available");
+  assert.deepEqual(result.servers.map((server) => [server.port, server.urls.length]), [[3000, 0], [3001, 1]]);
 });

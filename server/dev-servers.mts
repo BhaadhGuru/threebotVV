@@ -16,7 +16,8 @@ const canonical = (address: string) => (isIP(address) === 6 ? new URL(`http://[$
 
 export function resolveServerUrls(port: number, rawBind: string, interfaces: ServerInterface[]): ServerUrl[] {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return [];
-  const family = isIP(rawBind);
+  // A scoped (link-local) address only works with its zone, which a URL can't carry.
+  const family = rawBind.includes("%") ? 0 : isIP(rawBind);
   const bind = family ? canonical(rawBind) : rawBind;
   if (!family) return [];
   const wildcard = bind === "0.0.0.0" || bind === "::";
@@ -177,7 +178,7 @@ export function createDevServerScanner(listWorkspaces: () => Promise<Workspace[]
 
 type Reach = ServerUrl["kind"];
 // Any of these means something stands between the viewer and this gateway, so where they are is unknown.
-const PROXIED = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "cf-ray", "cf-connecting-ip", "cf-access-jwt-assertion", "tailscale-user-login"];
+const proxied = (headers: IncomingHttpHeaders) => Object.keys(headers).some((name) => name === "forwarded" || name === "x-real-ip" || name === "via" || /^(x-forwarded-|cf-|tailscale-)/i.test(name));
 function tailnetAddress(address: string) {
   if (isIP(address) === 4) { const [a, b] = address.split(".").map(Number); return a === 100 && b >= 64 && b <= 127; }
   return /^fd7a:115c:a1e0:/i.test(address);
@@ -195,8 +196,9 @@ const LOOPBACK_HOST = /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)*\.localhost|127(\.\d
  * anywhere else, only the port (no address of this machine's networks). Headers never widen it.
  */
 export function viewerReach(req: { headers: IncomingHttpHeaders; socket: { remoteAddress?: string } }, { tailnet = false } = {}): Set<Reach> {
+  // First: Serve itself adds forwarding and identity headers, and it replaces any a client sent (exposure.mts).
   if (tailnet) return new Set(["localhost", "tailscale"]);
-  if (PROXIED.some((name) => name in req.headers)) return new Set(["localhost"]);
+  if (proxied(req.headers)) return new Set(["localhost"]);
   const address = String(req.socket.remoteAddress ?? "").replace(/^::ffff:/i, "");
   // At the machine, the browser asks for localhost; a loopback connection for another name is a local proxy.
   if (address === "::1" || address.startsWith("127.")) return LOOPBACK_HOST.test(String(req.headers.host ?? "")) ? new Set(["localhost", "lan", "tailscale"]) : new Set(["localhost"]);
