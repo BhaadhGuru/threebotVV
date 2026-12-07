@@ -26,6 +26,8 @@ test("redaction reports high confidence secrets without claiming complete covera
   }
   const assigned = redactArchiveText('password: hunter2pass\nAPI_KEY="abcdef123456"\nNo password here.');
   assert.equal(assigned.text, 'password: [REDACTED]\nAPI_KEY="[REDACTED]"\nNo password here.');
+  // Structured config, as a skill's JSON file would hold it.
+  assert.equal(redactArchiveText('{"api_key": "abcdef123456", "name": "demo"}').text, '{"api_key": "[REDACTED]", "name": "demo"}');
 });
 
 test("archive round trips allowed files and rejects unsupported entries", async () => {

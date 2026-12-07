@@ -1174,7 +1174,8 @@ async function createBotUnlocked(input: NewBot, seed?: (bot: Bot) => Promise<voi
     await provisioner?.runNow();
     return (await getBot(slug)) ?? bot;
   } catch (error) {
-    if (seed) { importingSlugs.delete(slug); await fs.rm(dir, { recursive: true, force: true }); }
+    // The reservation holds until the folder is gone, so nothing picks up a half-removed Bot.
+    if (seed) { await fs.rm(dir, { recursive: true, force: true }).finally(() => importingSlugs.delete(slug)); }
     throw error;
   }
 }
