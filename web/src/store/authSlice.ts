@@ -3,7 +3,7 @@ import { clearOutbox } from "../lib/outbox";
 import { resetAssetCopies } from "../lib/assetCopies";
 import { allT3Clients, setLocalEnvironment, t3, threadKey, threadTarget } from "../lib/t3";
 import { clearCache, FORGET_CHANNEL, readBoot, stopCacheWrites, type CachedBoot } from "../lib/threadCache";
-import { shareIdFromSearch, withoutShareParam } from "../lib/shareTarget";
+import { isShareId, shareIdFromSearch, withoutShareParam } from "../lib/shareTarget";
 import type { Bot, Machine, Provider } from "../lib/types";
 import { vaultApi } from "../lib/vault";
 import { get, keepBoot, set, storeShared } from "./context";
@@ -19,7 +19,8 @@ let booted = false;
 let runtimeStarted = false;
 let bootRequest: Promise<void> | null = null;
 let routeRoomOpened = false;
-let routeShareOpened = false;
+let heldShare: string | null = null;
+const PENDING_SHARE = "bot.pendingShare";
 let forgetListener: BroadcastChannel | null = null;
 
 export function boot(): Promise<void> {
@@ -60,6 +61,7 @@ async function initialize() {
   set({ auth: "loading" });
   try {
     leaveLoginRoute();
+    holdShareRoute();
     const cachedBoot = await readBoot();
     if (cachedBoot) {
       openFromCopy(cachedBoot);
@@ -89,7 +91,7 @@ async function confirmLaunch() {
   const session = await api.session().catch(() => null);
   if (!session) {
     // Offline on the saved copy: the share sheet still opens, and sends once the connection is back.
-    openShareRoute(new URLSearchParams(location.search));
+    openShareRoute();
     return get().connection === "open" ? undefined : set({ offline: true });
   }
   if (!session.authenticated) return signedOut(session);
@@ -114,7 +116,7 @@ async function confirmLaunch() {
 
 function openRoute(bots: Bot[], historical: Bot[], { share = true } = {}) {
   const route = new URLSearchParams(location.search);
-  if (share) openShareRoute(route);
+  if (share) openShareRoute();
   const routeRoom = /^[A-Za-z0-9_-]{1,64}$/.test(route.get("room")?.trim() ?? "") ? route.get("room")!.trim() : null;
   const routeBot = bots.find((b) => b.slug === route.get("bot")) ?? historical.find((b) => `archived:${b.mainThreadId}` === route.get("bot"));
   if (!routeBot && route.get("environment") && route.get("thread")) set({ selected: bots.find((bot) => bot.slug === get().selected)?.slug ?? bots.find((bot) => bot.primary)?.slug ?? bots[0]?.slug ?? null, selectedThreadId: threadKey({ environmentId: route.get("environment")!, threadId: route.get("thread")! }) });
@@ -128,15 +130,27 @@ function openRoute(bots: Bot[], historical: Bot[], { share = true } = {}) {
   }
 }
 
-/** A share hands the app one route: the sheet over whatever was open, cold start or not. */
-function openShareRoute(route: URLSearchParams) {
-  const id = shareIdFromSearch(route.toString());
-  if (!id || routeShareOpened) return;
-  routeShareOpened = true;
-  // The payload is opened once. A reload must not bring a finished share back.
-  const query = withoutShareParam(route.toString());
+/**
+ * Take ?share=<id> out of the URL before anything renders, and hold it until the sheet opens.
+ * Navigation history rewrites the URL as soon as the app mounts, and an expired session goes
+ * through sign-in first; sessionStorage keeps the id through both in this tab.
+ */
+function holdShareRoute() {
+  const id = shareIdFromSearch(location.search);
+  if (!id) return;
+  heldShare = id;
+  try { sessionStorage.setItem(PENDING_SHARE, id); } catch { /* the in-memory copy still covers this page */ }
+  const query = withoutShareParam(location.search);
   history.replaceState(history.state, "", `${location.pathname}${query ? `?${query}` : ""}${location.hash}`);
-  set({ dialog: { kind: "share", id } });
+}
+
+/** A share hands the app one route: the sheet over whatever was open, once the session is known. */
+function openShareRoute() {
+  let stored: string | null = null;
+  try { stored = sessionStorage.getItem(PENDING_SHARE); sessionStorage.removeItem(PENDING_SHARE); } catch { /* storage may be unavailable */ }
+  const id = heldShare ?? (isShareId(stored) ? stored : null);
+  heldShare = null;
+  if (id) set({ dialog: { kind: "share", id } });
 }
 
 function openFromCopy(cachedBoot: CachedBoot) {
@@ -253,7 +267,7 @@ export function resetBootForTest() {
   booted = false;
   bootRequest = null;
   routeRoomOpened = false;
-  routeShareOpened = false;
+  heldShare = null;
   storeShared.forgetting = false;
 }
 
