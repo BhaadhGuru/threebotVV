@@ -565,7 +565,8 @@ function subscribedThread(threadId: string, bounded: boolean) {
   const handle = openThreadStream(threadId, bounded);
   void handle.done.catch((error: unknown) => {
     if (threadSubs.get(threadId)?.handle !== handle) return;
-    patchThread(threadId, (data) => ({ ...data, loadError: true }));
+    // Still `loaded`: the chat shows what it has instead of a spinner that never ends.
+    patchThread(threadId, (data) => ({ ...data, loaded: true, loadError: true }));
     toast(error instanceof Error ? error.message : "Couldn't read this conversation");
   });
   return handle;
