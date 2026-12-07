@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
-import { ArrowUp, AudioLines, Eraser, MessageCircle, Mic, Square, X } from "lucide-react";
+import { ArrowUp, AudioLines, Eraser, MessageCircle, Mic, X } from "lucide-react";
 import { PendingAttachments } from "./ChatAttachments";
 import { ComposerActions, type ComposerAction } from "./ComposerActions";
 import { useVoiceSettings } from "./VoiceDock";
@@ -17,18 +17,12 @@ import { composerFocusBehavior, isClearCommand, listNewline, replaceText } from 
 import { useMobileChat } from "../lib/useMobileChat";
 import { chatDraft } from "../lib/chatDrafts";
 import { citation, parseReply, replyLabel, withReply } from "../lib/reply";
-import { activeWork, messageCommand, useRuntimeWork, useWorkCommand } from "../lib/runtimeApi";
+import { messageCommand, useWorkCommand } from "../lib/runtimeApi";
+import { StopAllButton, useThreadRunning } from "./RunControls";
 import { WorkFeedback } from "./QueuedWork";
 import { MentionMenu } from "./MentionMenu";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
 import "../mobile-chat.css";
-
-function StopAllButton({ threadId }: { threadId: string }) {
-  const state = useRuntimeWork(threadId);
-  const shell = useApp(s => s.threads[threadId]);
-  const action = useWorkCommand(`${threadId}:${shell?.activeRunId}:${shell?.pendingRuntimeRequest?.id}:${state.runs.filter(run => ["preparing", "running", "starting", "waiting"].includes(run.status)).map(run => `${run.id}:${run.status}`).join(",")}:${state.background}`);
-  return <div className="composer-stop relative"><IconButton disabled={action.disabled} onClick={() => void action.send({ type: "thread.stop", threadId, stopDelegatedTasks: true })} className="size-9 bg-pill text-pill-fg hover:bg-pill hover:text-pill-fg hover:opacity-90" title="Stop" aria-label="Stop"><Square size={13} fill="currentColor" /></IconButton>{action.state === "error" && <div className="absolute right-0 bottom-full z-20 w-52 rounded-xl bg-elevated p-2 shadow-lg"><WorkFeedback action={action} /></div>}</div>;
-}
 
 export function ChatComposer({ bot, threadId, citeTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[] }) {
   const draft = chatDraft(bot, threadId);
@@ -469,11 +463,8 @@ export function ChatComposer({ bot, threadId, citeTo, working, embedded, offline
 
 /** A receipt clears the draft, but only work state decides whether Stop disappears. */
 function ComposerRunAction({ threadId, working, hasDraft, inVoiceChat, onVoiceChat }: { threadId: string; working: boolean; hasDraft: boolean; inVoiceChat: boolean; onVoiceChat: () => void }) {
-  const state = useRuntimeWork(threadId);
-  const shell = useApp(s => s.threads[threadId]);
-  const status = shell?.activityRunStatus ?? shell?.status;
-  const running = working || !!shell?.activeRunId || !!activeWork(state) || state.background || !!shell?.pendingRuntimeRequest || ["preparing", "starting", "running", "waiting"].includes(status ?? "");
-  if (running) return <StopAllButton threadId={threadId} />;
+  const running = useThreadRunning(threadId, working);
+  if (running) return <StopAllButton threadId={threadId} working={working} />;
   if (hasDraft || inVoiceChat) return null;
   return <IconButton onClick={onVoiceChat} className="size-9 bg-pill text-pill-fg hover:bg-pill hover:text-pill-fg hover:opacity-90" title="Start voice chat"><AudioLines size={17} /></IconButton>;
 }

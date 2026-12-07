@@ -55,7 +55,7 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
       .catch(() => setError("Could not send. Try again."))
       .finally(() => { sending.current = false; setContinuing(false); });
   };
-  return <section className="bot-exchange absolute inset-0 z-30 flex flex-col bg-chat" aria-label={`Bot exchange between ${bot.name} and ${other.name}`}>
+  return <section data-popover className="bot-exchange absolute inset-0 z-30 flex flex-col bg-chat" aria-label={`Bot exchange between ${bot.name} and ${other.name}`}>
     <header className="flex min-h-[60px] shrink-0 items-center justify-center px-12">
       <div className="flex min-w-0 items-center gap-2 rounded-full bg-elevated px-3 py-2 text-[13.5px]"><Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} size={22} /><span className="truncate">{bot.name}</span><ArrowLeftRight size={14} className="shrink-0 text-muted" /><Avatar shape={other.shape} color={other.color} picture={other.avatarImage} size={22} /><span className="truncate">{other.name}</span></div>
       <IconButton className="absolute right-3" onClick={() => openExchange(null)} aria-label="Close exchange"><X size={17} /></IconButton>
