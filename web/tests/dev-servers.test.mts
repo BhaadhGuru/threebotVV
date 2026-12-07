@@ -98,6 +98,7 @@ test("stopped servers never count as running, never get a pill, a row, or an Ope
 });
 
 test("a copied address confirmation clears itself", async () => {
+  Object.defineProperty(globalThis.window, "isSecureContext", { configurable: true, value: true });
   Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { copied = text; } } });
   await render(h(DevServersSheet, { state: { status: "available", servers: [server] }, onClose() {} }));
   const copy = document.querySelector<HTMLButtonElement>('[aria-label="Copy localhost http://127.0.0.1:3000"]');
@@ -107,4 +108,18 @@ test("a copied address confirmation clears itself", async () => {
   assert.equal(status?.textContent, "Address copied.");
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2100)); });
   assert.equal(document.querySelector('[role="status"]')?.textContent, "", "the note does not linger");
+});
+
+test("copy works on a plain-HTTP LAN address, where the async clipboard is unavailable", async () => {
+  Object.defineProperty(globalThis.window, "isSecureContext", { configurable: true, value: false });
+  Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: undefined });
+  let commanded = "";
+  const original = document.execCommand;
+  document.execCommand = ((command: string) => { commanded = `${command}:${(document.activeElement as HTMLTextAreaElement | null)?.value ?? ""}`; return true; }) as typeof document.execCommand;
+  try {
+    await render(h(DevServersSheet, { state: { status: "available", servers: [server] }, onClose() {} }));
+    await click(document.querySelector('[aria-label="Copy localhost http://127.0.0.1:3000"]'));
+    assert.equal(commanded, "copy:http://127.0.0.1:3000");
+    assert.equal(document.querySelector('[role="status"]')?.textContent, "Address copied.");
+  } finally { document.execCommand = original; }
 });

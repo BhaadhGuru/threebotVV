@@ -75,7 +75,7 @@ test("Linux discovers an actual listening socket owned by the workspace process"
   } finally { await new Promise<void>((resolve) => socket.close(() => resolve())); }
 });
 
-import { createDevServerScanner, forViewer, linuxListeners, viewerReach } from "./dev-servers.mts";
+import { createDevServerScanner, forViewer, linuxListeners, systemInterfaces, viewerReach } from "./dev-servers.mts";
 
 test("only processes inside a workspace have their sockets read, and nothing is scanned without a local Bot", async () => {
   const asked: string[] = [];
@@ -115,20 +115,54 @@ test("concurrent and repeated requests share one scan until it is stale", async 
   assert.equal(scans, 2);
 });
 
-const req = (remoteAddress: string, headers: Record<string, string> = {}) => ({ headers, socket: { remoteAddress } });
+const req = (remoteAddress: string, headers: Record<string, string> = {}) => ({ headers: { host: "127.0.0.1:8787", ...headers }, socket: { remoteAddress } });
 test("a viewer only gets addresses on networks they already reach", () => {
-  const kinds = (r: ReturnType<typeof req>) => [...viewerReach(r)].sort();
+  const kinds = (r: ReturnType<typeof req>, context?: { tailnet: boolean }) => [...viewerReach(r, context)].sort();
   assert.deepEqual(kinds(req("127.0.0.1")), ["lan", "localhost", "tailscale"]);
-  assert.deepEqual(kinds(req("::ffff:192.168.1.40")), ["lan", "localhost"]);
-  assert.deepEqual(kinds(req("100.101.102.103")), ["localhost", "tailscale"]);
-  assert.deepEqual(kinds(req("127.0.0.1", { "tailscale-user-login": "me@example.com" })), ["localhost", "tailscale"]);
-  // A public tunnel or other proxy: the port only, never this machine's LAN or tailnet address.
-  assert.deepEqual(kinds(req("127.0.0.1", { "cf-ray": "x", "tailscale-user-login": "forged" })), ["localhost"]);
+  assert.deepEqual(kinds(req("::1", { host: "alpha.threebot.localhost:8787" })), ["lan", "localhost", "tailscale"]);
+  assert.deepEqual(kinds(req("::ffff:192.168.1.40", { host: "192.168.1.20:8787" })), ["lan", "localhost"]);
+  assert.deepEqual(kinds(req("100.101.102.103", { host: "100.64.0.5:8787" })), ["localhost", "tailscale"]);
+  // Only the gateway's own tailnet listener, which only `tailscale serve` reaches, counts as Tailscale.
+  assert.deepEqual(kinds(req("127.0.0.1", { "tailscale-user-login": "me@example.com", host: "box.tail.ts.net" }), { tailnet: true }), ["localhost", "tailscale"]);
+  // A header never widens it: a proxy or tunnel of any kind gets the port only.
+  assert.deepEqual(kinds(req("127.0.0.1", { "tailscale-user-login": "forged" })), ["localhost"]);
+  assert.deepEqual(kinds(req("127.0.0.1", { "cf-ray": "x" })), ["localhost"]);
   assert.deepEqual(kinds(req("127.0.0.1", { "x-forwarded-for": "203.0.113.9" })), ["localhost"]);
-  assert.deepEqual(kinds(req("203.0.113.9")), ["localhost"]);
-  assert.deepEqual(kinds(req("192.168.1.40", { "tailscale-user-login": "forged" })), ["lan", "localhost"]);
-  const discovery = { status: "available" as const, servers: [{ id: "a", bot: "a", project: "A", machine: "This machine", port: 5173, status: "running" as const, logs: null,
-    urls: resolveServerUrls(5173, "0.0.0.0", interfaces) }] };
-  assert.deepEqual(forViewer(discovery, viewerReach(req("203.0.113.9", { "cf-ray": "x" }))).servers[0].urls, [{ kind: "localhost", url: "http://127.0.0.1:5173" }]);
-  assert.deepEqual(forViewer(discovery, viewerReach(req("100.64.0.9"))).servers[0].urls.map((url) => url.kind), ["localhost", "tailscale"]);
+  assert.deepEqual(kinds(req("192.168.1.40", { "tailscale-user-login": "forged" })), ["localhost"]);
+  // A loopback connection for another name is a local proxy (a tunnel or Funnel), not someone at the machine.
+  assert.deepEqual(kinds(req("127.0.0.1", { host: "bots.example.com" })), ["localhost"]);
+  assert.deepEqual(kinds(req("203.0.113.9", { host: "203.0.113.1" })), ["localhost"]);
+});
+
+test("a filtered answer carries no address the viewer may not see, ids included", async () => {
+  const scan = async () => [{ pid: 9, cwd: "/work/app", port: 5173, bind: "192.168.1.20" }, { pid: 9, cwd: "/work/app", port: 5173, bind: "::" }];
+  const discovery = await discoverDevServers([{ slug: "a", name: "A", workspaceRoot: "/work/app" }], { scan, interfaces, self: -1 });
+  assert.equal(discovery.servers.length, 1, "one process on one port is one server");
+  assert.deepEqual(discovery.servers[0].urls.map((url) => url.url), ["http://192.168.1.20:5173", "http://[::1]:5173", "http://[2001:db8::1]:5173"]);
+  const tunnel = JSON.stringify(forViewer(discovery, viewerReach(req("127.0.0.1", { "cf-ray": "x" }))));
+  for (const address of ["192.168.1.20", "2001:db8::1", "100.64.0.5"]) assert.equal(tunnel.includes(address), false, `${address} stays hidden`);
+});
+
+test("an expanded IPv6 bind matches the interface's compressed address", () => {
+  assert.deepEqual(resolveServerUrls(3000, "2001:db8:0:0:0:0:0:1", interfaces), [{ kind: "lan", url: "http://[2001:db8::1]:3000" }]);
+});
+
+test("Tailscale on macOS (utunN) is found by its tailnet address; other tunnels and bridges are not LAN", () => {
+  const table = {
+    en0: [{ address: "192.168.1.20", internal: false }], utun3: [{ address: "100.88.1.2", internal: false }], utun4: [{ address: "10.8.0.2", internal: false }],
+    docker0: [{ address: "172.17.0.1", internal: false }], "br-1a2b": [{ address: "172.18.0.1", internal: false }], tailscale0: [{ address: "100.88.1.3", internal: false }],
+  } as any;
+  assert.deepEqual(systemInterfaces(table), [{ address: "192.168.1.20", kind: "lan" }, { address: "100.88.1.2", kind: "tailscale" }, { address: "100.88.1.3", kind: "tailscale" }]);
+});
+
+test("a scan that outlasts the TTL is still shared until it finishes", async () => {
+  let scans = 0; let clock = 0; let finish!: () => void;
+  const scanner = createDevServerScanner(async () => [], { ttlMs: 5000, now: () => clock, discover: () => { scans++; return new Promise((resolve) => { finish = () => resolve({ status: "available", servers: [] }); }); } });
+  const first = scanner();
+  await new Promise((resolve) => setImmediate(resolve));
+  clock = 60_000; const second = scanner();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(scans, 1);
+  finish(); await Promise.all([first, second]);
+  clock = 64_999; await scanner(); assert.equal(scans, 1);
 });

@@ -1629,7 +1629,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith("/api/") || p.startsWith("/t3/")) {
       if (!(await authed(req))) return send(res, 401, { error: "login required" });
     }
-    if (p === "/api/dev-servers" && req.method === "GET") return send(res, 200, forViewer(await devServers(), viewerReach(req)), { "cache-control": "no-store" });
+    if (p === "/api/dev-servers" && req.method === "GET") return send(res, 200, forViewer(await devServers(), viewerReach(req, { tailnet: onTailnet(req, exposure) })), { "cache-control": "no-store" });
     if (p === "/api/events" && req.method === "GET") {
       events.handle(req, res);
       return;
