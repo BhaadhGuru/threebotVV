@@ -432,7 +432,8 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
     case "approval":
       return <ApprovalCard entry={entry} threadId={threadId} />;
     case "question":
-      return <QuestionCard entry={entry} threadId={threadId} />;
+      // Archived conversations pass no reply handler: they are read-only.
+      return <QuestionCard entry={entry} threadId={threadId} readOnly={!onReply} />;
     case "secret":
       return <SecretCard entry={entry} threadId={threadId} />;
     case "mcp-sign-in":

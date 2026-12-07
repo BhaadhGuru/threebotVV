@@ -15,8 +15,7 @@ import type { Bot } from "../lib/types";
 import { approvalDecision, approvalOptions, customQuestionAnswer, questionAnswers, requestQuestions, requestStatus, secretInputs, secretLink, secretStatus, type ApprovalDecision, type SecretInput, type QuestionAnswers } from "../lib/runtimeRequests";
 import { finishQuestionDraft, questionDraft } from "../lib/questionDrafts";
 import { canFollowUpExpired, expiredQuestionMessage } from "../lib/questionFollowUp";
-import { messageCommand } from "../lib/runtimeApi";
-import { t3 } from "../lib/t3";
+import { messageCommand, useWorkCommand } from "../lib/runtimeApi";
 import "./RequestCards.css";
 import "./AutomatedCard.css";
 import "./PageCard.css";
@@ -196,44 +195,24 @@ function ApprovalRequestCard({ entry, threadId }: ApprovalProps) {
 
 // ---------- question ----------
 type QuestionProps = { entry: Extract<Entry, { kind: "question" }>; threadId: string };
-export function QuestionCard(props: QuestionProps) {
+export function QuestionCard({ readOnly, ...props }: QuestionProps & { readOnly?: boolean }) {
   const { item, request } = props.entry;
   const key = `${props.threadId}:${item.id}:${item.requestId}`;
-  // Only a genuinely expired card keeps its options: each one becomes a new, quoted message.
-  return canFollowUpExpired(item, request)
+  // Only a genuinely expired card in a writable conversation keeps its options: each one becomes a new, quoted message.
+  return !readOnly && canFollowUpExpired(item, request)
     ? <ExpiredQuestionCard key={key} {...props} />
     : <QuestionRequestCard key={key} {...props} />;
 }
 
-// Sending a follow-up never touches the composer draft, so it keeps its own in-flight state.
-type FollowUpState = "idle" | "sending" | "sent" | "error";
-function useFollowUp() {
-  const [state, setState] = useState<FollowUpState>("idle");
-  const locked = useRef(false);
-  const command = useRef<Record<string, unknown> | null>(null);
-  const deliver = (next: Record<string, unknown>) => {
-    command.current = next;
-    locked.current = true;
-    setState("sending");
-    t3.dispatch(next, { timeoutMs: 30_000 }).then(
-      () => setState("sent"),
-      () => { locked.current = false; setState("error"); },
-    );
-  };
-  return {
-    state,
-    send: (next: Record<string, unknown>) => { if (!locked.current) deliver(next); },
-    retry: () => { if (!locked.current && command.current) deliver(command.current); },
-    disabled: state === "sending" || state === "sent",
-  };
-}
-
 function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
   const { item } = entry;
-  const questions = useMemo(() => requestQuestions(item.questions), [item.questions]);
+  const all = useMemo(() => requestQuestions(item.questions), [item.questions]);
+  // Free-text questions have nothing to pick here; they are still quoted in the follow-up.
+  const questions = useMemo(() => all.filter((question) => question.options.length > 0), [all]);
   const [step, setStep] = useState(0);
   const [answers, setAnswers] = useState<QuestionAnswers>({});
-  const followUp = useFollowUp();
+  // Sending a follow-up never touches the composer draft; useWorkCommand keeps its own in-flight state.
+  const followUp = useWorkCommand(item.id);
   const noteId = useId();
   const active = useApp((s) => {
     const shell = s.threads[threadId];
@@ -249,8 +228,8 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
   const row = q.options.length <= 3 && q.options.every((option) => option.label.length <= 24);
   const notes = q.options.map((option) => option.description).filter(Boolean).join(" · ");
   const send = (next: QuestionAnswers) => {
-    const text = expiredQuestionMessage(questions, next);
-    if (text) followUp.send(messageCommand(threadId, text, active));
+    const text = expiredQuestionMessage(all, next);
+    if (text) void followUp.send(messageCommand(threadId, text, active));
   };
   const choose = (value: string) => {
     if (followUp.disabled) return;

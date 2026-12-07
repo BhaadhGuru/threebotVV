@@ -102,13 +102,13 @@ function fixture({ status = "expired", questions = [question], answers = undefin
   return { item, request };
 }
 
-async function render(card = fixture(), { composer = true } = {}) {
+async function render(card = fixture(), { composer = true, readOnly = false } = {}) {
   const { item, request } = card;
   await act(async () => {
     useApp.setState({ threadData: { [bot.mainThreadId]: { items: { [item.id]: item }, requests: { [request.id]: request }, loaded: true, runs: {}, subagents: {} } } });
     const cards = buildEntries(Object.values({ [item.id]: item }), { bot, requests: { [request.id]: request }, botsByThread: new Map(), tasks: [] })
       .filter((entry) => entry.kind === "question")
-      .map((entry) => h(QuestionCard, { key: entry.id, entry, threadId: bot.mainThreadId }));
+      .map((entry) => h(QuestionCard, { key: entry.id, entry, threadId: bot.mainThreadId, readOnly }));
     root.render([...cards, composer ? h(Composer, { key: "composer", bot, threadId: bot.mainThreadId, working: false }) : null]);
   });
 }
@@ -216,6 +216,32 @@ test("cancelled, unavailable and answered cards never offer a follow-up", async 
     assert.ok([...host.querySelectorAll<HTMLButtonElement>("button")].every((button) => button.disabled), `${status} has no active option`);
     assert.equal(dispatches().length, 0);
   }
+});
+
+test("a mixed card skips questions without options but still quotes them", async () => {
+  await render(fixture({ questions: [question, { id: "free", question: "Anything else?", options: [] }] }), { composer: false });
+  assert.doesNotMatch(host.textContent, /Step 1 of/);
+  await click(option("First"));
+  assert.equal(dispatches().length, 1);
+  assert.equal(dispatches()[0].text, "<reply-context>\nWhich example?\nAnything else?\n</reply-context>\n\nWhich example? First");
+});
+
+test("the same answer on a second expired card is a new message, not a replay of the first", async () => {
+  await render(fixture(), { composer: false });
+  await click(option("First"));
+  const second = fixture();
+  second.item = { ...second.item, id: "card-2" };
+  await render(second, { composer: false });
+  await click(option("First"));
+  assert.equal(dispatches().length, 2);
+  assert.equal(dispatches()[0].text, dispatches()[1].text);
+  assert.notEqual(dispatches()[0].messageId, dispatches()[1].messageId);
+});
+
+test("an archived, read-only conversation never offers a follow-up", async () => {
+  await render(fixture(), { composer: false, readOnly: true });
+  assert.equal(host.querySelector(".question-expired-note"), null);
+  assert.ok([...host.querySelectorAll<HTMLButtonElement>("button")].every((button) => button.disabled));
 });
 
 test("an expired request without options cannot start a follow-up", async () => {
