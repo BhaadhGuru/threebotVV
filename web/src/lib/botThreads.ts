@@ -39,7 +39,7 @@ export function botThreadRows(bot: Bot, threads: Record<string, ThreadShell>, it
     .flatMap((t) => {
       const state = workState(t, agents.get(t.id));
       if (!state) return [];
-      return [{ key: t.id, threadId: threadTarget(t.id).threadId, environmentId: t.environmentId ?? null, title: t.title || "Thread", status: STATUS[state.group === "done" ? state.status : state.group], at: state.at }];
+      return [{ key: t.id, threadId: threadTarget(t.id).threadId, environmentId: t.environmentId ?? null, title: t.title || "Thread", status: STATUS[state.group === "done" || state.status === "Failed" ? state.status : state.group], at: state.at }];
     });
 }
 

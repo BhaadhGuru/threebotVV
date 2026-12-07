@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowLeft, ChevronRight } from "lucide-react";
-import { botReferenceKey, selectThread } from "../store";
+import { botReferenceKey, selectThread, useApp } from "../store";
 import { timeAgo } from "../lib/projects";
 import { threadTarget } from "../lib/t3";
 import { WORK_DAY, type WorkRow } from "../lib/workOverview";
@@ -14,6 +14,9 @@ const groups = [
   { id: "working", label: "Working" },
   { id: "done", label: "Done" },
 ] as const;
+type Filter = "all" | (typeof groups)[number]["id"];
+const filters: { id: Filter; label: string }[] = [{ id: "all", label: "All" }, ...groups];
+const step = (key: string) => key === "j" || key === "ArrowDown" ? 1 : key === "k" || key === "ArrowUp" ? -1 : 0;
 
 function elapsed(at: string, now: number) {
   const minutes = Math.max(0, Math.floor((now - Date.parse(at)) / 60_000));
@@ -30,9 +33,9 @@ function WorkItem({ row, now }: { row: WorkRow; now: number }) {
   if (target.environmentId) route.set("environment", target.environmentId);
   const threadLink = `/api/thread-link?environmentId=${encodeURIComponent(target.environmentId ?? "")}&threadId=${encodeURIComponent(target.threadId)}`;
   const href = row.inApp ? `?${route}` : threadLink;
-  const detail = row.group === "working" && at ? elapsed(at, now) : row.group === "done" ? timeAgo(row.at, now) : null;
+  const detail = row.group === "working" && at ? elapsed(at, now) : row.group === "done" || row.status === "Failed" ? timeAgo(row.at, now) : null;
   return <li className="min-w-0 border-b border-line last:border-b-0">
-    <a href={href} target={row.inApp ? undefined : "_blank"} rel={row.inApp ? undefined : "noreferrer"} className="flex min-h-14 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent" onClick={(event) => {
+    <a href={href} target={row.inApp ? undefined : "_blank"} rel={row.inApp ? undefined : "noreferrer"} data-work-row className="flex min-h-14 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent" onClick={(event) => {
       if (row.inApp && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
         event.preventDefault();
         selectThread(bot, id);
@@ -49,7 +52,7 @@ function WorkItem({ row, now }: { row: WorkRow; now: number }) {
       </span>
       <ChevronRight size={15} aria-hidden="true" className="shrink-0 text-muted" />
     </a>
-    {row.group === "needs" && (row.request.kind === "inline"
+    {row.group === "needs" && row.request && (row.request.kind === "inline"
       ? <PendingThreadCards bot={bot} threadId={id} requestId={row.request.id} />
       : <a className="mx-3 mb-2 inline-flex min-h-10 items-center text-[13px] text-accent underline" target="_blank" rel="noreferrer"
           href={`${threadLink}&handoff=t3`}>Respond in T3 Code</a>)}
@@ -59,24 +62,49 @@ function WorkItem({ row, now }: { row: WorkRow; now: number }) {
 export function WorkPage({ onBack }: { onBack?: () => void }) {
   const rows = useWorkRows();
   const [now, setNow] = useState(Date.now);
+  const [filter, setFilter] = useState<Filter>("all");
+  const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 15_000);
     return () => window.clearInterval(timer);
   }, []);
+  // j/k or the arrow keys move between rows; Enter opens the focused one. Typing in a card is left alone.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const delta = step(event.key);
+      if (!delta || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || useApp.getState().dialog) return;
+      if (event.target instanceof Element && event.target.closest("input,textarea,select,[contenteditable=true]")) return;
+      const links = [...list.current?.querySelectorAll<HTMLElement>("[data-work-row]") ?? []];
+      if (!links.length) return;
+      event.preventDefault();
+      const index = links.indexOf(document.activeElement as HTMLElement);
+      links[index < 0 ? delta > 0 ? 0 : links.length - 1 : Math.min(links.length - 1, Math.max(0, index + delta))].focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const visible = rows.filter((row) => row.group !== "done" || Date.parse(row.at) >= now - WORK_DAY);
+  const count = (id: Filter) => id === "all" ? visible.length : visible.filter((row) => row.group === id).length;
+  const shown = groups.filter(({ id }) => filter === "all" || filter === id);
   return <div className="flex min-w-0 flex-1 flex-col">
     <header className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2 sm:px-6">
       {onBack && <button className="grid size-10 place-items-center rounded-full hover:bg-hover" aria-label="Back" onClick={onBack}><ArrowLeft size={20} aria-hidden="true" /></button>}
       <h1 className="text-[20px] font-medium">Work</h1>
     </header>
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 pt-4 pb-8 sm:px-6 sm:pt-6">
+    <div ref={list} aria-keyshortcuts="j k ArrowDown ArrowUp" className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 pt-4 pb-8 sm:px-6 sm:pt-6">
       <div className="mx-auto flex max-w-[720px] flex-col gap-5">
-        {!visible.length && <p className="text-[13.5px] text-muted">No work to show.</p>}
-        {groups.map(({ id, label }) => {
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Show">
+          {filters.map(({ id, label }) => <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}
+            className={clsx("rounded-full px-3 py-1 text-[13px]", filter === id ? "bg-pill text-pill-fg" : "bg-hover text-muted")}>
+            {label} <span className="tabular-nums opacity-70">{count(id)}</span>
+          </button>)}
+        </div>
+        {!shown.some(({ id }) => count(id)) && <p className="px-1 text-[13.5px] text-muted">{filter === "needs" ? "Nothing needs you." : "No work to show."}</p>}
+        {shown.map(({ id, label }) => {
           const items = visible.filter((row) => row.group === id);
           if (!items.length) return null;
           return <section key={id} aria-labelledby={`work-${id}`}>
-            <h2 id={`work-${id}`} className="mb-2 px-1 text-[13.5px] font-medium">{label}</h2>
+            <h2 id={`work-${id}`} className={clsx("mb-2 px-1 text-[13.5px] font-medium", filter !== "all" && "sr-only")}>{label}</h2>
             <ul className="rounded-2xl border border-line bg-card p-1">
               {items.map((row) => <WorkItem key={row.id} row={row} now={now} />)}
             </ul>

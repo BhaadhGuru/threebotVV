@@ -9,7 +9,7 @@ import { useAutoUpdateNotice } from "./components/RemoteAccess";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Modal, Pill, Spinner } from "./components/ui";
-import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openDialog, select, setDetailsOpen, setMainBot, setSidebarCompact, updateBot, useApp, useProjectsOn, type MainBotIntent } from "./store";
+import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openDialog, openWork, select, setDetailsOpen, setMainBot, setSidebarCompact, updateBot, useApp, useProjectsOn, type MainBotIntent } from "./store";
 import { appBadgeCount, syncAppBadge } from "./lib/notification";
 import { threadDot } from "./lib/notificationDots";
 import { api } from "./lib/api";
@@ -65,6 +65,7 @@ function useShortcuts() {
       if (e.key === "k") { e.preventDefault(); openDialog("search"); }
       else if (e.key === ",") { e.preventDefault(); openDialog("settings"); }
       else if (e.key === "n" && !e.shiftKey) { e.preventDefault(); openDialog("new-bot"); }
+      else if (e.key === "i" && !e.shiftKey && !e.altKey) { e.preventDefault(); openWork(); }
       else if (e.key === "b") { e.preventDefault(); if (e.altKey) setDetailsOpen(!useApp.getState().detailsOpen); else setSidebarCompact(!useApp.getState().sidebarCompact); }
       else if (/^[1-9]$/.test(e.key)) {
         const bots = Object.values(useApp.getState().bots).filter((b) => !b.hidden);

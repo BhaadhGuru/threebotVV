@@ -64,12 +64,14 @@ export function workOwner(id: string, ancestry: WorkAncestry, roots: Map<string,
 
 export type WorkState =
   | { group: "needs"; status: "Needs you"; request: { kind: "inline"; id: string } | { kind: "linked" }; at: string }
+  /** A run that failed or hit an error since the user last opened the thread, within the last day. */
+  | { group: "needs"; status: "Failed"; request: null; at: string }
   | { group: "working"; status: "Working"; at: string | null }
   | { group: "done"; status: "Completed" | "Failed" | "Cancelled"; at: string };
 
 export type WorkRow = { id: string; title: string; bot: Bot; inApp: boolean } & WorkState;
 
-export function workState(thread: ThreadShell | undefined, agent?: Subagent): WorkState | undefined {
+export function workState(thread: ThreadShell | undefined, agent?: Subagent, now = Date.now()): WorkState | undefined {
   const request = thread?.pendingRuntimeRequest;
   if (request && !thread.archivedAt) return { group: "needs", status: "Needs you", request: { kind: "inline", id: request.id }, at: thread.updatedAt };
 
@@ -94,11 +96,27 @@ export function workState(thread: ThreadShell | undefined, agent?: Subagent): Wo
       : thread.latestRunCompletedAt
     : agent?.completedAt ?? agent?.updatedAt;
   const outcome = terminal[status] ?? (status === "idle" && ownRun ? "Completed" : undefined);
-  if (outcome && at && Number.isFinite(Date.parse(at))) return { group: "done", status: outcome, at };
+  if (!outcome || !at || !Number.isFinite(Date.parse(at))) return;
+  // Same rule as the coral dot: a failure waits on the user until they open the thread.
+  const failed = outcome === "Failed" || !!thread?.lastErrorClass;
+  const unseen = !thread?.lastVisitedAt || Date.parse(at) > Date.parse(thread.lastVisitedAt);
+  if (ownRun && failed && unseen && !thread.archivedAt && Date.parse(at) >= now - WORK_DAY) return { group: "needs", status: "Failed", request: null, at };
+  return { group: "done", status: ownRun && failed ? "Failed" : outcome, at };
+}
+
+const rank = (row: WorkState) => row.group === "needs" ? row.request ? 0 : 1 : row.group === "working" ? 2 : 3;
+
+/** Requests first, then failures, then working and done; newest first within each. */
+export function compareWork(a: WorkState & { id: string }, b: WorkState & { id: string }) {
+  return rank(a) - rank(b) || (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id);
+}
+
+export function needsYouCount(rows: readonly WorkState[]) {
+  return rows.reduce((count, row) => count + (row.group === "needs" ? 1 : 0), 0);
 }
 
 export function recentWork(thread: ThreadShell, now: number) {
-  const state = workState(thread);
+  const state = workState(thread, undefined, now);
   return state && (state.group !== "done" || Date.parse(state.at) >= now - WORK_DAY) ? state : undefined;
 }
 
