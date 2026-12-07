@@ -102,6 +102,8 @@ import { proxyT3, upgradeT3 } from "./t3-proxy.mts";
 import { createVaultRoutes } from "./routes/vault.mts";
 import { createAuthRoutes } from "./routes/auth.mts";
 import { createBotRoutes } from "./routes/bots.mts";
+import { createFileSnapshots } from "./file-snapshots.mts";
+import { createFileSnapshotRoutes } from "./routes/files.mts";
 import { createClusterPeerRoutes, createMachineRoutes } from "./routes/machines.mts";
 import { createTailscaleServiceRoutes } from "./routes/tailscale-service.mts";
 import { createMcpRoutes } from "./routes/mcp.mts";
@@ -1450,6 +1452,12 @@ const botTools = createBotTools({
   extra: async () => combineExtras((await projectsOn()) ? projectTools : null, routineProgressTools),
 });
 const vaultRoutes = createVaultRoutes({ vault, send, readBody, requireJson });
+const fileSnapshots = createFileSnapshots({
+  root: path.join(appDir, "file-snapshots"),
+  workspaces: async () => (await listBots()).map((bot) => bot.workspaceRoot),
+  log: (message, error) => console.error(message, error ?? ""),
+});
+const fileSnapshotRoutes = createFileSnapshotRoutes({ snapshots: fileSnapshots, send, readBody, requireJson });
 const projectRoutes = createProjectRoutes({ projects, send, readBody, requireJson, enabled: projectsOn, log: (line) => console.log(line), checkOrigin: (req) => sameOriginRequest(req, originPolicy) });
 const roomRoutes = createRoomRoutes({
   rooms,
@@ -1547,6 +1555,9 @@ const botRoutes = () => (cachedBotRoutes ??= createBotRoutes({
     const bots = await mainBots.remove(slug);
     if (existing?.projectId) {
       void clearBotMcpViaT3({ pool: environmentPool, environmentId: existing.activeEnvironmentId ?? existing.environmentId, projectId: existing.projectId }).catch(() => {});
+    }
+    if (existing?.workspaceRoot) {
+      void fileSnapshots.deleteByWorkspace(existing.workspaceRoot).catch(() => {});
     }
     return bots;
   }),
@@ -2015,6 +2026,7 @@ const server = http.createServer(async (req, res) => {
       if (!created.mainThreadId) preview.report.warnings.push("The Bot was created, but its conversation has not started. Check the T3 connection.");
       return send(res, 200, { bot: created, report: preview.report }, { "cache-control": "no-store" });
     }
+    if (await fileSnapshotRoutes.handle(req, res, url)) return;
     if (await botRoutes().handle(req, res, url)) return;
     if (p.startsWith("/api/")) return send(res, 404, { error: "not found" });
 

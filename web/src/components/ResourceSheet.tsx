@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useState } from "react";
 import { Download, ZoomIn, ZoomOut } from "lucide-react";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
+import { workspaceFileSnapshot } from "../lib/fileSnapshots";
 import { workspaceFileKind, type LibraryResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
 import { themedWorkspacePage } from "../lib/workspacePage";
@@ -12,7 +13,7 @@ import { ResourceComposer, WorkspaceFileContext, type ResourceViewerProps } from
 import PdfDocument from "./PdfDocument";
 import OfficeDocument from "./OfficeDocument";
 
-type ResourceState = { kind: "loading" } | { kind: "error"; url?: string } | { kind: "ready"; url: string; content: string | null; bytes?: ArrayBuffer };
+type ResourceState = { kind: "loading" } | { kind: "error"; url?: string } | { kind: "unavailable" } | { kind: "ready"; url: string; content: string | null; bytes?: ArrayBuffer };
 
 /** Diagnose the failing boundary without logging signed URLs or file contents. */
 function reportResourceFailure(stage: string, resource: LibraryResource | null, fileKind: string, error: unknown) {
@@ -22,7 +23,7 @@ function reportResourceFailure(stage: string, resource: LibraryResource | null, 
 
 const PDF_ZOOM_PERCENT = { min: 50, max: 200, step: 25 };
 
-export default function ResourceSheet({ resource, title, fileKind, onClose, renderText, scopeThreadId, onAsk }: ResourceViewerProps) {
+export default function ResourceSheet({ resource, title, fileKind, onClose, renderText, scopeThreadId, itemId, onAsk }: ResourceViewerProps) {
   const sidebarWidth = useApp(s => s.sidebarCompact ? 72 : s.sidebarWidth);
   const workspaceContext = useContext(WorkspaceFileContext);
   const ownerThreadId = scopeThreadId ?? workspaceContext?.threadId ?? null;
@@ -45,9 +46,23 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
     setRowCount(null);
     setZoomPercent(100);
     (async () => {
-      if (resource._tag === "workspace-file") workspaceClient(resource.threadId);
-      const url = await workspaceAssetUrl(resource, ownerThreadId);
-      if (!url.startsWith("/t3/")) throw new Error("Invalid asset response");
+      let url: string | null = null;
+      // Opened from a chat message: show the bytes that message linked, not today's file.
+      if (itemId && workspaceContext?.workspaceRoot && resource._tag === "workspace-file" && !resource.threadId.startsWith("environment:")) {
+        stage = "snapshot";
+        const result = await workspaceFileSnapshot(workspaceContext.workspaceRoot, resource.threadId, itemId, resource.path);
+        if (result.kind === "ready") url = result.snapshot.url;
+        else if (result.kind === "missing" || result.kind === "unavailable") {
+          if (live) setState({ kind: "unavailable" });
+          return;
+        }
+      }
+      if (!url) {
+        stage = "sign";
+        if (resource._tag === "workspace-file") workspaceClient(resource.threadId);
+        url = await workspaceAssetUrl(resource, ownerThreadId);
+        if (!url.startsWith("/t3/")) throw new Error("Invalid asset response");
+      }
       // Media elements report HTTP/decode failures themselves and support
       // streaming/range requests. Do not prefetch or buffer the complete file.
       if (["image", "video", "audio"].includes(resolvedFileKind)) {
@@ -73,7 +88,7 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
     });
     return () => { live = false; controller.abort(); };
   // Resource identity is stable even when callers construct a fresh object on render.
-  }, [resourceKey, resolvedFileKind, attempt, ownerThreadId]);
+  }, [resourceKey, resolvedFileKind, attempt, ownerThreadId, itemId, workspaceContext?.workspaceRoot]);
   const failed = (error: unknown) => { reportResourceFailure("render", resource, resolvedFileKind, error); setState((current) => ({ kind: "error", url: current.kind === "ready" ? current.url : undefined })); };
   const original = state.kind === "ready" ? state.url : state.kind === "error" ? state.url : undefined;
   const rowsLabel = rowCount && (rowCount.truncated ? "1,000+ rows" : `${rowCount.count.toLocaleString("en-US")} ${rowCount.count === 1 ? "row" : "rows"}`);
@@ -93,6 +108,7 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
       {/* Room under the floating composer, so the end of a file (and a sheet's row note) can scroll clear of it. */}
       <div className="scroll-thin min-h-0 flex-1 overflow-auto">
       {state.kind === "loading" && <p role="status" className="p-6 text-center text-[14px] text-muted">Loading file…</p>}
+      {state.kind === "unavailable" && <div role="alert" className="p-6 text-center text-[14px] text-muted"><p>This file's saved snapshot is no longer available.</p></div>}
       {state.kind === "error" && <div role="alert" className="p-6 text-center text-[14px] text-muted"><p>{navigator.onLine === false ? "You're offline. Reload to open this file once you're back online." : "Couldn't open this file. It may be unavailable or access may have expired."}</p><button className="mt-3 rounded-full bg-active px-4 py-2 text-fg" onClick={() => setAttempt((value) => value + 1)}>Retry</button></div>}
       {state.kind === "ready" && <>
         {resolvedFileKind === "audio" && <audio src={state.url} preload="metadata" controls aria-label={title} className="mx-auto my-6 max-w-full" onError={(event) => failed(new Error(`Media error ${event.currentTarget.error?.code ?? "unknown"}`))} />}

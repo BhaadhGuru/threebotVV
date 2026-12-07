@@ -149,7 +149,8 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const hasDevServers = runningServers(useDevServers(bot)).length > 0;
   const vault = useApp((s) => s.vault);
   const vaultSites = useMemo(() => Object.fromEntries((vault ?? []).flatMap((i) => (i.type === "login" ? [[i.id, i.domain || i.title]] : []))), [vault]);
-  const [openFile, setOpenFile] = useState<string | null>(null);
+  const [openFile, setOpenFile] = useState<{ path: string; itemId?: string } | null>(null);
+  const openWorkspaceFile = useCallback((path: string, options?: { itemId?: string }) => setOpenFile({ path, itemId: options?.itemId }), []);
   const [voiceChat, setVoiceChat] = useState(false);
   const voiceCalls = useApp((s) => (threadId ? s.threadMeta?.[threadId]?.voiceCalls : undefined));
   useEffect(() => {
@@ -228,7 +229,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     observer.observe(earlierButton.current);
     return () => observer.disconnect();
   }, [hasEarlier, showJump, olderLoading, stuckThread, threadId, visibleEntries]);
-  const workspace = useMemo(() => ({ workspaceRoot: bot.workspaceRoot, threadId, openFile: setOpenFile }), [bot.workspaceRoot, threadId]);
+  const workspace = useMemo(() => ({ workspaceRoot: bot.workspaceRoot, threadId, openFile: openWorkspaceFile }), [bot.workspaceRoot, threadId, openWorkspaceFile]);
   // Ask in the conversation on screen (a side chat or child thread, not always the main one); a failed send must not vanish with the closed viewer.
   const askAboutFile = useCallback(async (fileName: string, text: string, path: string | null = null) => {
     if (!threadId) throw new Error("Conversation unavailable");
@@ -350,7 +351,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           {openDay?.kind === "date" && <DateSep at={openDay.at} />}
           {visibleEntries.map((e, i) => (
             <div key={e.id} className="chat-entry" data-chat-entry={e.id} tabIndex={-1}>
-              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={setOpenFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} />
+              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} />
             </div>
           ))}
           {threadId && <ConversationWork threadId={threadId} readOnly={archived} />}
@@ -385,7 +386,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
         const problem = await requestMicrophone();
         if (problem) toast(problem); else setVoiceChat(true);
       }} />}
-      {openFile && <FileViewer bot={bot} threadId={threadId} path={openFile} onOpenFile={setOpenFile} onClose={() => setOpenFile(null)} onAsk={archived ? undefined : askAboutFile} />}
+      {openFile && <FileViewer bot={bot} threadId={threadId} path={openFile.path} itemId={openFile.itemId} onOpenFile={openWorkspaceFile} onClose={() => setOpenFile(null)} onAsk={archived ? undefined : askAboutFile} />}
       </div>
       {exchangeBot && !embedded && <BotExchange bot={bot} other={exchangeBot} loading={<section className="bot-exchange absolute inset-0 z-30 bg-chat" aria-busy="true" aria-label={`Bot exchange between ${bot.name} and ${exchangeBot.name}`} />} onFail={() => { toast(NEEDS_CONNECTION); openExchange(null); }} />}
       {!embedded && threadId && sideChat?.parentThreadId === threadId && <SideChatSheet bot={bot} parentThreadId={threadId} threadId={sideChat.threadId}><Chat key={sideChat.threadId} bot={bot} threadId={sideChat.threadId} embedded /></SideChatSheet>}
@@ -544,24 +545,27 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
 export function BotBubble({ text, at, threadId, itemId, runId, onReply, onCite, streaming = false }: { text: string; at?: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; streaming?: boolean }) {
   // Agents often write several short paragraphs; they read best as stacked bubbles.
   const workspace = useContext(WorkspaceFileContext);
+  const bubbleWorkspace = useMemo(() => (workspace && itemId ? { ...workspace, itemId } : workspace), [workspace, itemId]);
   // A bubble that is only a file link is drawn by the file stack below, with its card, player or thumbnail.
   const parts = splitBubbles(text).filter((part) => !workspace || !soloMarkdownLink(part, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)));
   const stackPaths = useMemo(() => workspace ? new Set(messageFileLinks(text, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)).map((link) => link.path)) : null, [text, workspace]);
   return (
     <ChatMessageActions text={text} at={at} threadId={threadId} itemId={itemId} runId={runId} onReply={onReply} onCite={onCite} side="bot">
-      <MessageImages>
-        <FileStackContext.Provider value={stackPaths}>
-        <div data-message-body="markdown" className="stack-left flex flex-col items-start gap-1">
-          {parts.map((p, i) => (
-            <div key={i} className="md bubble fade-up rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words">
-              {/* While streaming, finished blocks keep their parse and only the last one re-parses. */}
-              {(streaming && parts.length === 1 ? markdownBlocks(p) : [p]).map((block, b) => <MessageContent key={b} text={block} />)}
-            </div>
-          ))}
-          <MessageFileStack text={text} />
-        </div>
-        </FileStackContext.Provider>
-      </MessageImages>
+      <WorkspaceFileContext value={bubbleWorkspace}>
+        <MessageImages>
+          <FileStackContext.Provider value={stackPaths}>
+          <div data-message-body="markdown" className="stack-left flex flex-col items-start gap-1">
+            {parts.map((p, i) => (
+              <div key={i} className="md bubble fade-up rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words">
+                {/* While streaming, finished blocks keep their parse and only the last one re-parses. */}
+                {(streaming && parts.length === 1 ? markdownBlocks(p) : [p]).map((block, b) => <MessageContent key={b} text={block} />)}
+              </div>
+            ))}
+            <MessageFileStack text={text} />
+          </div>
+          </FileStackContext.Provider>
+        </MessageImages>
+      </WorkspaceFileContext>
     </ChatMessageActions>
   );
 }
@@ -587,7 +591,7 @@ function MessageParagraph({ node, children }: ComponentPropsWithoutRef<"p"> & Ex
   // Only links the stack found are left to it; a reference-style link, say, keeps its card here.
   if (stackPaths?.has(solo.path)) return null;
   const name = solo.text.trim() || solo.path.split("/").at(-1) || solo.path;
-  return <DocumentCard name={name} detail={fileTypeLabel(solo.path)} kind={fileGlyphKind(solo.path)} workspacePath={solo.path} onOpen={() => workspace.openFile(solo.path)} />;
+  return <DocumentCard name={name} detail={fileTypeLabel(solo.path)} kind={fileGlyphKind(solo.path)} workspacePath={solo.path} onOpen={() => workspace.openFile(solo.path, { itemId: workspace.itemId })} />;
 }
 
 /** Links to the user's Executor (sign-in links Bots post) render as Connect cards. */
@@ -621,7 +625,7 @@ function MessageLink({ href, children }: { href?: string; children?: React.React
   const boardItem = href && projectsOn ? parseItemLink(href) : null;
   if (boardItem) return <BoardItemChip id={boardItem}>{children}</BoardItemChip>;
   const path = href && workspace ? workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath) : null;
-  if (path && workspace) return <button className="text-left underline" onClick={() => workspace.openFile(path)}>{children}</button>;
+  if (path && workspace) return <button className="text-left underline" onClick={() => workspace.openFile(path, { itemId: workspace.itemId })}>{children}</button>;
   // Unresolved local paths must never become browser URLs pointing at host files.
   if (!href || (!/^(https?:|mailto:|tel:)/i.test(href) && !href.startsWith("//") && !href.startsWith("#"))) return <>{children}</>;
   if (href && isExecutorUrl(href, executorUrl)) {
@@ -647,10 +651,10 @@ function statusLine(status: string) {
 }
 
 // ---------- file viewer ----------
-function FileViewer({ bot, threadId, path, onClose, onOpenFile, onAsk }: { bot: Bot; threadId: string | null; path: string; onClose: () => void; onOpenFile: (path: string) => void; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void> }) {
+function FileViewer({ bot, threadId, path, itemId, onClose, onOpenFile, onAsk }: { bot: Bot; threadId: string | null; path: string; itemId?: string; onClose: () => void; onOpenFile: (path: string, options?: { itemId?: string }) => void; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void> }) {
   const validated = workspaceFilePath(path);
   const ask = validated && onAsk ? (text: string) => onAsk(validated.split("/").at(-1) ?? validated, text, validated) : undefined;
   return <WorkspaceFileContext value={{ workspaceRoot: bot.workspaceRoot, threadId, fromPath: validated ?? undefined, openFile: onOpenFile }}>
-    <WorkspaceResourceViewer key={path} resource={threadId && validated ? { _tag: "workspace-file", threadId, path: validated } : null} title={validated ?? "File unavailable"} onClose={onClose} onAsk={ask} renderText={(content) => /\.md$/i.test(path) ? <MessageContent text={content} /> : <pre className="whitespace-pre-wrap">{content}</pre>} />
+    <WorkspaceResourceViewer key={`${itemId ?? "live"}:${path}`} itemId={itemId} resource={threadId && validated ? { _tag: "workspace-file", threadId, path: validated } : null} title={validated ?? "File unavailable"} onClose={onClose} onAsk={ask} renderText={(content) => /\.md$/i.test(path) ? <MessageContent text={content} /> : <pre className="whitespace-pre-wrap">{content}</pre>} />
   </WorkspaceFileContext>;
 }

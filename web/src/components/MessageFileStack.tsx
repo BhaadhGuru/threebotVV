@@ -1,6 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pause, Play } from "lucide-react";
-import { FileCard as DocumentCard, FileGlyph, useFileSize, useWorkspaceAssetUrl } from "./FileCard";
+import { FileCard as DocumentCard, FileGlyph, useWorkspaceAsset } from "./FileCard";
 import { useOpenImage, type ViewerImage } from "./ImageViewer";
 import { WorkspaceFileContext } from "./WorkspaceResource";
 import { workspaceLinkPath } from "../lib/workspaceLinks";
@@ -26,8 +26,9 @@ function waveBars(name: string): number[] {
 export function AudioFileCard({ link }: { link: MessageFileLink }) {
   const [attempt, setAttempt] = useState(0);
   // Retry signs a fresh URL: the one that failed may simply have expired.
-  const url = useWorkspaceAssetUrl(link.path, attempt);
-  const size = useFileSize(link.path, url);
+  const asset = useWorkspaceAsset(link.path, attempt);
+  const url = asset.url;
+  const size = asset.size;
   const audio = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [rate, setRate] = useState(1);
@@ -136,26 +137,32 @@ function MediaTile({ file, overlay, onExpand }: { file: MessageFileLink; overlay
   const workspace = useContext(WorkspaceFileContext);
   const name = linkName(file);
   const image = mediaFileKind(file.path) === "image";
-  const url = useWorkspaceAssetUrl(file.path);
+  const asset = useWorkspaceAsset(file.path);
+  const url = asset.url;
+  const unavailable = asset.kind === "unavailable";
   const [duration, setDuration] = useState<number | null>(null);
+  const snapshot = workspace?.threadId && workspace.itemId && !workspace.threadId.startsWith("environment:")
+    ? { workspaceRoot: workspace.workspaceRoot, threadId: workspace.threadId, itemId: workspace.itemId }
+    : undefined;
   const viewerImage: ViewerImage | null = image && workspace?.threadId
-    ? { key: `workspace:${file.path}`, alt: name, name, resource: { _tag: "workspace-file", threadId: workspace.threadId, path: file.path } }
+    ? { key: `workspace:${workspace.itemId ?? "live"}:${file.path}`, alt: name, name, snapshot, resource: { _tag: "workspace-file", threadId: workspace.threadId, path: file.path } }
     : null;
   const { ref, open, viewer } = useOpenImage(viewerImage);
   return (
     <>
-      <button type="button" ref={ref} onClick={() => (onExpand ? onExpand() : image ? open() : workspace?.openFile(file.path))} aria-label={onExpand ? `Show ${overlay} more files` : `Open ${name}`} title={onExpand ? undefined : name}
+      <button type="button" ref={ref} onClick={() => (onExpand ? onExpand() : image ? open() : workspace?.openFile(file.path, { itemId: workspace.itemId }))} aria-label={onExpand ? `Show ${overlay} more files` : `Open ${name}`} title={onExpand ? undefined : name}
         className={`relative h-[102px] overflow-hidden rounded-[12px] bg-card ${image ? "w-[204px]" : "w-[136px]"}`}>
         {image
           ? url && <img src={url} alt={name} draggable={false} className="h-full w-full object-cover" />
-          : <>
-            <video src={url ?? undefined} preload="metadata" muted playsInline className="h-full w-full object-cover"
+          : url ? <>
+            <video src={url} preload="metadata" muted playsInline className="h-full w-full object-cover"
               onLoadedMetadata={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : null)} />
             <span className="absolute inset-0 grid place-items-center">
               <span className="grid size-12 place-items-center rounded-full bg-black/55 text-white"><Play size={20} fill="currentColor" className="ml-0.5" /></span>
             </span>
             {duration !== null && <span className="absolute right-2 bottom-2 rounded-full bg-black/60 px-1.5 py-0.5 text-[12px] text-white tabular-nums">{mediaDuration(duration)}</span>}
-          </>}
+          </> : null}
+        {unavailable && <span className="absolute inset-0 grid place-items-center bg-black/45 px-2 text-center text-[12px] text-white">Unavailable</span>}
         {overlay !== null && <span className="absolute inset-0 grid place-items-center bg-black/45 text-[32px] font-semibold text-white">+{overlay}</span>}
       </button>
       {viewer}
@@ -178,7 +185,7 @@ function MediaRow({ files }: { files: MessageFileLink[] }) {
 
 function StackCard({ link }: { link: MessageFileLink }) {
   const workspace = useContext(WorkspaceFileContext);
-  return <DocumentCard name={linkName(link)} detail={fileTypeLabel(link.path)} kind={fileGlyphKind(link.path)} workspacePath={link.path} onOpen={() => workspace?.openFile(link.path)} />;
+  return <DocumentCard name={linkName(link)} detail={fileTypeLabel(link.path)} kind={fileGlyphKind(link.path)} workspacePath={link.path} onOpen={() => workspace?.openFile(link.path, { itemId: workspace.itemId })} />;
 }
 
 /** The file cards of one bot message: every workspace-file link it contains, in order, under the text. */

@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { FILE_CARD_COLORS, cachedFileSize, fileSizeFromHead, formatSize, type FileGlyphKind } from "../lib/fileCards";
+import { workspaceFileSnapshot, type WorkspaceSnapshot } from "../lib/fileSnapshots";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { workspaceClient } from "../lib/workspaceTransport";
 import { WorkspaceFileContext } from "./WorkspaceResource";
@@ -46,6 +47,39 @@ export function FileGlyph({ kind }: { kind: FileGlyphKind }) {
   );
 }
 
+export type SnapshotState =
+  | { kind: "loading" }
+  | { kind: "ready"; snapshot: WorkspaceSnapshot }
+  | { kind: "missing" }
+  | { kind: "unavailable" }
+  | { kind: "unsupported" };
+
+/**
+ * The immutable snapshot of a workspace file linked in a specific chat message (`itemId`).
+ * Without an `itemId` (e.g. Library or file browser), returns `unsupported` so the caller uses the live file.
+ */
+export function useWorkspaceSnapshot(path: string | undefined): SnapshotState {
+  const workspace = useContext(WorkspaceFileContext);
+  const threadId = workspace?.threadId ?? null;
+  const workspaceRoot = workspace?.workspaceRoot ?? null;
+  const itemId = workspace?.itemId ?? null;
+  const local = Boolean(threadId && !threadId.startsWith("environment:"));
+  const [state, setState] = useState<SnapshotState>({ kind: "loading" });
+  useEffect(() => {
+    setState({ kind: "loading" });
+    if (!path || !threadId || !workspaceRoot || !itemId || !local) {
+      setState({ kind: "unsupported" });
+      return;
+    }
+    let live = true;
+    workspaceFileSnapshot(workspaceRoot, threadId, itemId, path).then((result) => {
+      if (live) setState(result.kind === "ready" ? result : { kind: result.kind });
+    }).catch(() => { if (live) setState({ kind: "unsupported" }); });
+    return () => { live = false; };
+  }, [local, path, threadId, workspaceRoot, itemId]);
+  return state;
+}
+
 /** The signed URL of a workspace file, for HEAD probes and playback. */
 /** A signed URL for a workspace file. A new `attempt` signs again: signed URLs expire in minutes. */
 export function useWorkspaceAssetUrl(path: string | undefined, attempt = 0): string | null {
@@ -61,6 +95,25 @@ export function useWorkspaceAssetUrl(path: string | undefined, attempt = 0): str
     return () => { live = false; };
   }, [threadId, path, attempt]);
   return signed?.threadId === threadId && signed.path === path ? signed.url : null;
+}
+
+/**
+ * Resolves a workspace file to its message-scoped snapshot when inside a chat message,
+ * or falls back to a live signed URL for Library, linked machines, and older gateways.
+ */
+export function useWorkspaceAsset(path: string | undefined, attempt = 0): {
+  kind: "loading" | "ready" | "unavailable";
+  url: string | null;
+  size: number | null;
+} {
+  const snapshot = useWorkspaceSnapshot(path);
+  const livePath = snapshot.kind === "unsupported" ? path : undefined;
+  const liveUrl = useWorkspaceAssetUrl(livePath, attempt);
+  const liveSize = useFileSize(livePath, liveUrl);
+  if (snapshot.kind === "ready") return { kind: "ready", url: snapshot.snapshot.url, size: snapshot.snapshot.size };
+  if (snapshot.kind === "missing" || snapshot.kind === "unavailable") return { kind: "unavailable", url: null, size: null };
+  if (snapshot.kind === "loading") return { kind: "loading", url: null, size: null };
+  return { kind: liveUrl ? "ready" : "loading", url: liveUrl, size: liveSize };
 }
 
 /** The Content-Length of a workspace file, probed once via HEAD on its signed URL. */
@@ -104,8 +157,9 @@ export function FileCard({ name, detail, kind, onOpen, buttonRef, workspacePath,
 }) {
   const root = useRef<HTMLDivElement>(null);
   const visible = useSeen(root);
-  const url = useWorkspaceAssetUrl(visible ? workspacePath : undefined);
-  const size = useFileSize(workspacePath, url);
+  const asset = useWorkspaceAsset(visible ? workspacePath : undefined);
+  const unavailable = asset.kind === "unavailable";
+  const subtitle = unavailable ? "Unavailable" : asset.size !== null ? formatSize(asset.size) ?? detail : detail;
   return (
     <div ref={root} className="group relative flex h-[72px] w-[355px] min-w-0 max-w-full items-center gap-[10px] rounded-[18px] border-[0.5px] border-file-card-border bg-file-card-bg pr-6 pl-[15.5px]">
       <button type="button" ref={buttonRef} onClick={onOpen} aria-label={`Open ${name}`} title={name}
@@ -113,7 +167,7 @@ export function FileCard({ name, detail, kind, onOpen, buttonRef, workspacePath,
         <FileGlyph kind={kind} />
         <span className="min-w-0">
           <span className="block truncate text-[15px] leading-5">{name}</span>
-          <span className="mt-[2px] block truncate text-[13px] leading-4 text-muted">{size !== null ? formatSize(size) ?? detail : detail}</span>
+          <span className="mt-[2px] block truncate text-[13px] leading-4 text-muted">{subtitle}</span>
         </span>
       </button>
       {children && (

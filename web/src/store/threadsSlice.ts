@@ -1,6 +1,7 @@
 import { api } from "../lib/api";
 import { queueOutboxMessage, flushOutbox } from "../lib/outbox";
 import { revokeAssetHandles } from "../lib/assetCopies";
+import { deleteThreadSnapshots } from "../lib/fileSnapshots";
 import { isDrawingJob } from "../lib/avatarDrawing";
 import { isWorkflowStep, listedThreads } from "../lib/workflowSteps";
 import { botBadge, notificationContent, notificationTarget, threadRoute, waitingThread } from "../lib/notification";
@@ -943,6 +944,7 @@ export async function bringBackSideChat(threadId: string, parentThreadId: string
 export async function deleteSideChat(threadId: string) {
   await t3.dispatch({ type: "thread.delete", threadId });
   forgetThreadCopy([threadId]);
+  void deleteThreadSnapshots(threadId);
   if (get().sideChat?.threadId === threadId) set({ sideChat: null });
 }
 
