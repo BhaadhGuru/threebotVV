@@ -72,6 +72,8 @@ export {
   forgetThreadCopy,
   loadOlderMessages,
   watchThread,
+  prefetchBotThread,
+  flushThreadItems,
   retryThread,
   conversationStatus,
   botThreadStatus,

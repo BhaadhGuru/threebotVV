@@ -36,7 +36,8 @@ import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
 import { parseThreadLink } from "../lib/botMessages";
 import { useLocalCalendar } from "../lib/messageTime";
-import { buildEntries, isActiveRun, modelSwitches, workingPhrases, type Entry } from "../lib/transcript";
+import { buildEntries, isActiveRun, modelSwitches, stableEntries, workingPhrases, type Entry } from "../lib/transcript";
+import { markdownBlocks } from "../lib/streamingMarkdown";
 import { ownConversationRoutines, readRoutineReports, reportKey, type RoutineReport } from "../lib/routineReports";
 import { threadMode } from "../lib/routines";
 import { getTriggerDisplayModelName } from "../lib/modelTraits";
@@ -172,19 +173,22 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     const byId = new Map(senderIds.map((id, index) => [id, titles[index] ?? undefined]));
     return (id: string) => byId.get(id) ?? undefined;
   }, [senderIds, senderTitles]);
-  const timeZone = useLocalCalendar();
-  const entries = useMemo(() => buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle }), [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, timeZone]);
+  const calendar = useLocalCalendar();
+  // Entries that did not change keep their objects, so memoized rows skip while the last message streams.
+  // A new time zone, locale or day changes rows' labels without changing an entry, so it starts afresh.
+  const previousEntries = useRef<{ calendar: string; entries: Entry[] }>({ calendar, entries: [] });
+  const entries = useMemo(() => {
+    const built = buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle });
+    const previous = previousEntries.current;
+    const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
+    previousEntries.current = { calendar, entries: next };
+    return next;
+  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar]);
   const activeRun = runs.filter(run => isActiveRun(run) && run.status !== "queued").sort((a, b) => b.ordinal - a.ordinal)[0];
   // A stale paint is history: it cannot say a run is going on right now.
   const working = Boolean(activeRun) && !shell?.pendingRuntimeRequest && data?.stale !== true;
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    if (!working) return;
-    const t = window.setInterval(() => setTick((x) => x + 1), 3500);
-    return () => window.clearInterval(t);
-  }, [working]);
-  const phrases = working ? workingPhrases(items, activeRun?.id ?? null) : [];
-  const phrase = activeRun?.status === "preparing" ? "Getting ready…" : phrases.length ? phrases[tick % phrases.length] : "";
+  // A string, so the working line re-renders only when what it can say changes.
+  const phrases = !working ? "" : activeRun?.status === "preparing" ? "Getting ready…" : workingPhrases(items, activeRun?.id ?? null).join("\n");
   const status = isChild && threadId ? conversationStatus(threadId) : botStatus(bot);
   // A page that is not live says so where the Bot's status goes. "Offline" is only claimed when the
   // browser says so or a live socket went away; otherwise the rows are simply a saved copy.
@@ -224,7 +228,13 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   }, [bot.slug, threadId]);
 
   const greeting = data?.loaded && !entries.some((e) => e.kind === "user" || e.kind === "bot");
-  const reply = (text: string, itemId?: string, partial?: boolean) => chatDraft(bot, threadId).setReply(threadId && itemId ? { text, threadId, itemId, ...(partial ? { replyPart: true } : {}) } : text);
+  // Row callbacks keep one identity for the chat's life: a new function would re-render every row.
+  const replyTo = useRef({ bot, threadId });
+  replyTo.current = { bot, threadId };
+  const reply = useCallback((text: string, itemId?: string, partial?: boolean) => {
+    const { bot, threadId } = replyTo.current;
+    chatDraft(bot, threadId).setReply(threadId && itemId ? { text, threadId, itemId, ...(partial ? { replyPart: true } : {}) } : text);
+  }, []);
   const [jumpTarget, setJumpTarget] = useState<string | null>(null);
   const [jumpStatus, setJumpStatus] = useState("");
   const jumpThread = useRef(threadId);
@@ -236,7 +246,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     const timer = window.setTimeout(() => setJumpStatus(""), 1000);
     return () => window.clearTimeout(timer);
   }, [jumpStatus]);
-  const jumpToQuote = async (quote: ReplyQuote) => {
+  const jumpToQuoteNow = async (quote: ReplyQuote) => {
     if (typeof quote === "string" || quote.threadId !== threadId || !threadId) { setJumpStatus("Original message unavailable"); return; }
     setJumpStatus("Loading original message…");
     while (!useApp.getState().threadData[threadId]?.items[quote.itemId]) {
@@ -246,6 +256,9 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     }
     setJumpTarget(quote.itemId);
   };
+  const jumpRef = useRef(jumpToQuoteNow);
+  jumpRef.current = jumpToQuoteNow;
+  const jumpToQuote = useCallback((quote: ReplyQuote) => jumpRef.current(quote), []);
   useEffect(() => {
     if (!jumpTarget) return;
     const entry = entries.find((candidate) => candidate.id === jumpTarget);
@@ -261,7 +274,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     setJumpStatus("Original message reached"); setJumpTarget(null);
   }, [jumpTarget, entries, visibleEntries]);
   const citeTo = useRef<((quote: string) => void) | null>(null);
-  const cite = (quote: string) => citeTo.current?.(quote);
+  const cite = useCallback((quote: string) => citeTo.current?.(quote), []);
   const voiceObservation = useMemo(() => {
     const lastUser = entries.findLastIndex((e) => e.kind === "user");
     const replies = entries.slice(lastUser + 1).flatMap((e) => (e.kind === "bot" && e.text ? [e] : []));
@@ -314,19 +327,14 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           {openDay?.kind === "date" && <DateSep at={openDay.at} />}
           {visibleEntries.map((e, i) => (
             <div key={e.id} className="chat-entry" data-chat-entry={e.id} tabIndex={-1}>
-              <EntryView entry={e} prev={visibleEntries[i - 1]} bot={bot} threadId={threadId!} onOpenFile={setOpenFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} />
+              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={setOpenFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} />
             </div>
           ))}
           {threadId && <ConversationWork threadId={threadId} readOnly={archived} />}
           {threadId && <WatchdogNotice bot={bot} threadId={threadId} currentThreadId={threadId} active={!offline && data?.stale !== true && (working || !!shell?.pendingRuntimeRequest)} />}
           {threadId && !archived && <ChildApprovals bot={bot} threadId={threadId} />}
           {threadId && <ForceStop threadId={threadId} items={items} readOnly={archived} />}
-          {working && (
-            <div className="fade-up flex items-center gap-2 py-2 pl-1 text-[13px]">
-              <ActivityAvatar threadId={threadId} status="working" shape={identity.shape} color={identity.color} picture={identity.avatarImage} size={20} />
-              <span className="shimmer-text">{phrase}</span>
-            </div>
-          )}
+          {working && <WorkingLine threadId={threadId} shape={identity.shape} color={identity.color} picture={identity.avatarImage} phrases={phrases} />}
           {threadId === bot.mainThreadId && !embedded && <BotThreadsCard bot={bot} />}
         </div>
         </WorkspaceFileContext>
@@ -419,8 +427,24 @@ function duration(seconds: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk }: { entry: Entry; prev?: Entry; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void> }) {
-  const tight = prev && prev.kind === entry.kind && (entry.kind === "bot" || entry.kind === "user");
+/** "Thinking…" under the transcript. Its phrase rotates on a timer here, not in the whole chat. */
+const WorkingLine = memo(function WorkingLine({ threadId, shape, color, picture, phrases }: { threadId: string | null; shape: Bot["shape"]; color: Bot["color"]; picture: Bot["avatarImage"]; phrases: string }) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setTick((x) => x + 1), 3500);
+    return () => window.clearInterval(t);
+  }, []);
+  const list = phrases ? phrases.split("\n") : [];
+  return (
+    <div className="fade-up flex items-center gap-2 py-2 pl-1 text-[13px]">
+      <ActivityAvatar threadId={threadId} status="working" shape={shape} color={color} picture={picture} size={20} />
+      <span className="shimmer-text">{list.length ? list[tick % list.length] : ""}</span>
+    </div>
+  );
+});
+
+const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void> }) {
+  const tight = prevKind === entry.kind && (entry.kind === "bot" || entry.kind === "user");
   switch (entry.kind) {
     case "date":
       return <DateSep at={entry.at} />;
@@ -463,7 +487,7 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, on
         <MessageImages>
           <div className={tight ? "mt-1" : "mt-3"}>
             {entry.attachments.length > 0 && <AttachmentList attachments={entry.attachments} align="start" onAsk={onAsk} />}
-            {entry.text && <BotBubble text={entry.text} at={entry.at} threadId={threadId} itemId={entry.id} runId={entry.runId} onReply={onReply} onCite={onCite} />}
+            {entry.text && <BotBubble text={entry.text} at={entry.at} threadId={threadId} itemId={entry.id} runId={entry.runId} onReply={onReply} onCite={onCite} streaming={entry.streaming} />}
             <MessageTime at={entry.at} className="mt-0.5 block px-1" />
           </div>
         </MessageImages>
@@ -490,9 +514,9 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, on
     case "error":
       return <ErrorLine message={entry.message} />;
   }
-}
+});
 
-export function BotBubble({ text, at, threadId, itemId, runId, onReply, onCite }: { text: string; at?: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void }) {
+export function BotBubble({ text, at, threadId, itemId, runId, onReply, onCite, streaming = false }: { text: string; at?: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; streaming?: boolean }) {
   // Agents often write several short paragraphs; they read best as stacked bubbles.
   const workspace = useContext(WorkspaceFileContext);
   // A bubble that is only a file link is drawn by the file stack below, with its card, player or thumbnail.
@@ -505,7 +529,8 @@ export function BotBubble({ text, at, threadId, itemId, runId, onReply, onCite }
         <div data-message-body="markdown" className="stack-left flex flex-col items-start gap-1">
           {parts.map((p, i) => (
             <div key={i} className="md bubble fade-up rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words">
-              <MessageContent text={p} />
+              {/* While streaming, finished blocks keep their parse and only the last one re-parses. */}
+              {(streaming && parts.length === 1 ? markdownBlocks(p) : [p]).map((block, b) => <MessageContent key={b} text={block} />)}
             </div>
           ))}
           <MessageFileStack text={text} />

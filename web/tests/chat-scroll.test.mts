@@ -49,7 +49,9 @@ const bundle = await buildOnce({
       export { t3 } from ${JSON.stringify(src + 'lib/t3.ts')};
       export { createElement, act } from 'react';
       export { createRoot } from 'react-dom/client';` : undefined,
-    transform: (code, id) => id.replaceAll('\\', '/').endsWith('/components/RichMarkdown.tsx') ? code.replace('export function RichMarkdown({ children, bots = [], components, urlTransform }: RichMarkdownProps) {', 'export function RichMarkdown({ children, bots = [], components, urlTransform }: RichMarkdownProps) { globalThis.markdownParses = (globalThis.markdownParses ?? 0) + 1;') : undefined,
+    // Counters: Markdown parses and the characters they read, and row renders (every message row draws its time).
+    transform: (code, id) => id.replaceAll('\\', '/').endsWith('/components/RichMarkdown.tsx') ? code.replace('export function RichMarkdown({ children, bots = [], components, urlTransform }: RichMarkdownProps) {', 'export function RichMarkdown({ children, bots = [], components, urlTransform }: RichMarkdownProps) { globalThis.markdownParses = (globalThis.markdownParses ?? 0) + 1; globalThis.markdownChars = (globalThis.markdownChars ?? 0) + children.length;')
+      : id.replaceAll('\\', '/').endsWith('/components/Cards.tsx') ? code.replace('export function MessageTime({ at, align = "start", className }: { at: string; align?: "start" | "end"; className?: string }) {', '$& globalThis.rowRenders = (globalThis.rowRenders ?? 0) + 1;') : undefined,
   }], ssr: { noExternal: true }, build: { ssr: 'virtual:chat-scroll', write: false },
 });
 const entry = entryChunk(bundle);
@@ -390,4 +392,67 @@ test('jump loads older pages by identity and announces an unavailable origin', a
     await act(async () => { buttons[1].click(); await new Promise((resolve) => setTimeout(resolve, 20)); });
     assert.match(host.textContent, /Original message unavailable/);
   } finally { window.HTMLElement.prototype.scrollIntoView = previous; }
+});
+
+test('streaming the last message re-renders only its row and re-parses only its live block', async () => {
+  const older = Array.from({ length: 6 }, (_, index) => ({ ...message(`older-${index}`, index + 1), text: `Message ${index}\n\n- one\n- two\n\n\`\`\`ts\nconst n = ${index};\n\`\`\`` }));
+  const finished = Array.from({ length: 12 }, (_, index) => `Paragraph ${index} with **bold** and a [link](https://example.com/${index}).`).join('\n\n') + '\n\n```js\nconst done = true;\n```';
+  const live = (tail: string) => ({ id: 'live', ordinal: 10, type: 'assistant_message', text: `${finished}\n\n${tail}`, status: 'inProgress', streaming: true, updatedAt: '2026-01-01T00:00:00Z' });
+  const items = Object.fromEntries(older.map((item) => [item.id, item]));
+  await act(async () => useApp.setState({ threadData: { ...data, [alpha.mainThreadId]: { loaded: true, items: { ...items, live: live('Writ') }, runs: {}, requests: {} } } }));
+  globalThis.markdownParses = 0;
+  await render();
+  assert.equal(host.querySelectorAll('[data-chat-entry="live"] .md p').length, 13, 'finished paragraphs and the live one');
+  for (const tail of ['Writing', 'Writing more', 'Writing more text']) {
+    const [parses, chars, rows] = [globalThis.markdownParses, globalThis.markdownChars, globalThis.rowRenders ?? 0];
+    await act(async () => useApp.setState((s) => ({ threadData: { ...s.threadData, [alpha.mainThreadId]: { ...s.threadData[alpha.mainThreadId], items: { ...s.threadData[alpha.mainThreadId].items, live: live(tail) } } } })));
+    assert.equal(globalThis.markdownParses - parses, 1, 'one token parses one block');
+    assert.equal(globalThis.markdownChars - chars, tail.length, 'only the live block is read again, not the finished ones');
+    assert.equal((globalThis.rowRenders ?? 0) - rows, 1, `only the streaming row re-renders, not the ${older.length} before it`);
+  }
+  assert.equal(host.querySelector('[data-chat-entry="live"] .md').lastElementChild.textContent, 'Writing more text');
+  // Once finished, the message is one Markdown document again, with the same result.
+  const streamed = host.querySelector('[data-chat-entry="live"] .md').innerHTML.replace(/>\s+</g, '><');
+  await act(async () => useApp.setState((s) => ({ threadData: { ...s.threadData, [alpha.mainThreadId]: { ...s.threadData[alpha.mainThreadId], items: { ...s.threadData[alpha.mainThreadId].items, live: { ...live('Writing more text'), status: 'completed', streaming: false } } } } })));
+  assert.equal(host.querySelector('[data-chat-entry="live"] .md').innerHTML.replace(/>\s+</g, '><'), streamed);
+});
+
+test('the working phrase rotates without re-rendering the transcript', async () => {
+  const run = { id: 'run-1', ordinal: 1, status: 'running', createdAt: '2026-01-01T00:00:00Z' };
+  await act(async () => useApp.setState({ threadData: { ...data, [alpha.mainThreadId]: { ...data[alpha.mainThreadId], runs: { [run.id]: run } } } }));
+  const intervals = [];
+  const setInterval = window.setInterval;
+  window.setInterval = ((callback: () => void, ms: number) => { intervals.push({ callback, ms }); return 0; }) as unknown as typeof window.setInterval;
+  try {
+    await render();
+    const ticker = intervals.find((interval) => interval.ms === 3500);
+    assert.ok(ticker, 'the working line runs its own timer');
+    globalThis.rowRenders = 0;
+    const first = host.querySelector('.shimmer-text').textContent;
+    await act(async () => ticker.callback());
+    assert.notEqual(host.querySelector('.shimmer-text').textContent, first, 'the phrase moved on');
+    assert.equal(globalThis.rowRenders, 0, 'no message row re-rendered');
+  } finally {
+    window.setInterval = setInterval;
+  }
+});
+
+test('day dividers relabel after midnight though no message changed', async () => {
+  const RealDate = Date;
+  const today = { ...message('today', 1), updatedAt: new RealDate().toISOString() };
+  await act(async () => useApp.setState({ threadData: { ...data, [alpha.mainThreadId]: { loaded: true, items: { today }, runs: {}, requests: {} } } }));
+  await render();
+  const divider = () => host.querySelector(`time[datetime="${today.updatedAt}"]`)?.textContent;
+  assert.equal(divider(), 'Today');
+  const shift = 24 * 60 * 60 * 1000;
+  globalThis.Date = class extends RealDate {
+    constructor(...args: ConstructorParameters<typeof Date>) { if (args.length) super(...args); else super(RealDate.now() + shift); }
+    static now() { return RealDate.now() + shift; }
+  } as DateConstructor;
+  try {
+    await act(async () => window.dispatchEvent(new window.Event('focus')));
+    assert.equal(divider(), 'Yesterday');
+  } finally {
+    globalThis.Date = RealDate;
+  }
 });
