@@ -63,7 +63,7 @@ function parsed(value: unknown): any {
 export function previewText(value: unknown): string {
   return String(value ?? "")
     .replace(/^Ultrathink:\s*/i, "")
-    .replace(/^<reply-context>[\s\S]*?<\/reply-context>\s*/, "")
+    .replace(/^<reply-context(?:\s[^>]*)?>[\s\S]*?<\/reply-context>\s*/, "")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
     .replace(/\s*<t3-thread:[^>]*>/g, "")
     .replace(/^From [^:\n]{1,80}:\s*/, "")
