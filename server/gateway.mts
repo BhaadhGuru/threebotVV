@@ -655,8 +655,6 @@ const DEFAULT_SETTINGS = {
   sections: [],
   defaultModel: null,
   avatarDrawingModel: null,
-  // Unread dots and notices for conversations Bots start by themselves; off keeps routine noise quiet.
-  notifyBackgroundThreads: false,
   beta: BETA_DEFAULTS,
   codingWork: null,
   desktop: null,
@@ -1875,7 +1873,6 @@ const server = http.createServer(async (req, res) => {
         if ("desktop" in patch) next.desktop = desktopPatch(patch.desktop);
         if ("chatPermissions" in patch && typeof patch.chatPermissions !== "boolean") return send(res, 400, { error: "chatPermissions must be true or false" });
         if ("starReminderDismissed" in patch && typeof patch.starReminderDismissed !== "boolean") return send(res, 400, { error: "starReminderDismissed must be true or false" });
-        if ("notifyBackgroundThreads" in patch && typeof patch.notifyBackgroundThreads !== "boolean") return send(res, 400, { error: "notifyBackgroundThreads must be true or false" });
         await writeJson(settingsPath, next);
         if (next.chatPermissions !== current.chatPermissions) await syncChatPermissions(next.chatPermissions);
         if (!next.beta.projects) projectRoutes.closeStreams();

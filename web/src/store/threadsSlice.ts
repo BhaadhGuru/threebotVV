@@ -17,7 +17,7 @@ import { forgetRecords, readView, ROOM_VIEW_BYTES, writeView } from "../lib/thre
 import { agentStatus, isProjectEnrichment } from "../lib/threadFamily";
 import type { Bot, Machine, ProjectShell, Run, RuntimeRequest, ScheduledTask, Subagent, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
 import { get, set, storeShared, useApp, type Attachment, type ThreadData } from "./context";
-import { botReferenceKey, isSnoozed, previewForThread, refreshPreviews, schedulePreviews } from "./botsSlice";
+import { botMainThreadKey, botReferenceKey, isSnoozed, previewForThread, refreshPreviews, schedulePreviews } from "./botsSlice";
 import { linkedOnly } from "./authSlice";
 import { select, toast } from "./uiSlice";
 
@@ -636,7 +636,7 @@ export async function markVisibleThreadRead(): Promise<boolean> {
   const bot = selected
     ? state.bots[selected] ?? state.historicalBots[selected] ?? Object.values({ ...state.bots, ...state.historicalBots }).find((candidate) => `archived:${candidate.mainThreadId}` === selected)
     : undefined;
-  const threadId = state.selectedThreadId ?? bot?.mainThreadId ?? null;
+  const threadId = state.selectedThreadId ?? (bot ? botMainThreadKey(bot) : null);
   if (!bot || !threadId || !threadNeedsRead(state.threads[threadId]) || !chatIsOnScreen(bot, threadId)) return false;
   try {
     await markThreadRead(threadId);

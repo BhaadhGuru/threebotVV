@@ -63,7 +63,7 @@ beforeEach(() => {
   useApp.setState({
     bots: { alpha: bot() }, historicalBots: {}, threads: { main: thread }, archivedThreads: {}, previews: {}, tasks: [],
     selected: null, selectedThreadId: null, exchangeBotSlug: null, dialog: null, detailsOpen: false, page: null,
-    settings: { sections: [], notifyBackgroundThreads: false }, sidebarCompact: false,
+    settings: { sections: [] }, sidebarCompact: false,
   });
   t3.dispatch = async (command) => {
     commands.push(command);

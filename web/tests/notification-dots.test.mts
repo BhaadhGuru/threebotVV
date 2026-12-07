@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { botNotificationDot, chatOnScreen, highestDot, isThreadWorking, notificationStateSuffix, notificationStateWords, threadDot, threadNeedsRead, threadOrigin, type NotificationDot, type NotificationDotState } from "../src/lib/notificationDots.ts";
+import { chatOnScreen, highestDot, isThreadWorking, notificationStateSuffix, notificationStateWords, threadDot, threadNeedsRead, type NotificationDot, type NotificationDotState } from "../src/lib/notificationDots.ts";
 import { appBadgeCount, syncAppBadge, type AppBadgeNavigator } from "../src/lib/notification.ts";
 import { DOT_BACKGROUNDS, DOT_TOKENS, type DotTokens } from "../src/lib/themes.ts";
 
@@ -68,23 +68,6 @@ test("working status coexists with the semantic dot", () => {
   assert.equal(notificationStateSuffix(null, false), "");
 });
 
-test("who started a thread decides whether its unread dot is muted", () => {
-  const tasks = [{ id: "task", projectId: "project", threadId: "routine", threadMode: "continue" }] as any;
-  assert.equal(threadOrigin(thread({ id: "thread-1" }), { botMainThreadId: "thread-1", tasks }), "user", "a Bot's own chat notifies even when a routine is bound to it");
-  assert.equal(threadOrigin(thread({ id: "child", lineage: { parentThreadId: "thread-1", rootThreadId: "thread-1" } })), "bot");
-  assert.equal(threadOrigin(thread({ id: "routine" }), { tasks }), "bot");
-  assert.equal(threadOrigin(thread({ id: "routine" }), { routineOrigin: true }), "bot");
-  assert.equal(threadOrigin(thread({ id: "side", lineage: { parentThreadId: "thread-1", rootThreadId: "thread-1", sideChat: true } })), "user");
-
-  const owner = bot();
-  const child = thread({ id: "child", lineage: { parentThreadId: "thread-1", rootThreadId: "thread-1" } });
-  assert.equal(botNotificationDot(owner, child), null, "a Bot-started background thread is quiet by default");
-  assert.equal(botNotificationDot(owner, child, { notifyBackgroundThreads: true })?.state, "unread");
-  assert.equal(botNotificationDot(owner, thread({ id: "child", lineage: { parentThreadId: "thread-1", rootThreadId: "thread-1" }, pendingRuntimeRequest: request }))?.state, "needs_you", "needs-you survives muting");
-  assert.equal(botNotificationDot(owner, thread({ id: "child", lineage: { parentThreadId: "thread-1", rootThreadId: "thread-1" }, status: "failed" }))?.state, "failed", "a failure stays visible");
-  assert.equal(botNotificationDot(owner, thread())?.state, "unread", "the Bot's own chat carries its ink");
-});
-
 test("read receipts are strict about visibility and what covers the chat", () => {
   const surface = { selected: "alpha", selectedThreadId: null, exchangeBotSlug: null, dialog: null, detailsOpen: false, page: null };
   assert.equal(chatOnScreen(surface, bot(), "thread-1", { visible: true, narrow: false }), true);
@@ -94,6 +77,8 @@ test("read receipts are strict about visibility and what covers the chat", () =>
   assert.equal(chatOnScreen({ ...surface, detailsOpen: true }, bot(), "thread-1", { visible: true, narrow: false }), true, "the desktop Details panel leaves the chat on screen");
   assert.equal(chatOnScreen({ ...surface, selectedThreadId: "child" }, bot(), "thread-1", { visible: true, narrow: false }), false, "another thread is the visible one");
   assert.equal(chatOnScreen({ ...surface, page: "work" }, bot(), "thread-1", { visible: true, narrow: false }), false);
+  assert.equal(chatOnScreen(surface, bot(), "environment:env-nas:thread-1", { visible: true, narrow: false }), true, "a Bot on another machine is keyed by environment");
+  assert.equal(chatOnScreen({ ...surface, selectedThreadId: "environment:env-nas:child" }, bot(), "environment:env-nas:child", { visible: true, narrow: false }), true);
 });
 
 test("the app icon badge counts only amber needs-you dots", () => {

@@ -10,13 +10,15 @@ export function select(slug: string | null) {
   if (slug) localStorage.setItem("bot.selected", slug);
   const state = get();
   const bot = slug ? state.bots[slug] : null;
-  if (bot?.mainThreadId && chatOnScreen(state, bot, bot.mainThreadId, {
-    visible: typeof document === "undefined" || document.visibilityState === "visible",
-    narrow: typeof matchMedia === "function" && matchMedia(MOBILE_LAYOUT_QUERY).matches,
-  })) {
+  if (bot?.mainThreadId) {
     const env = bot.activeEnvironmentId ?? bot.environmentId;
     const key = env && env !== "local" ? threadKey({ environmentId: env, threadId: bot.mainThreadId }) : bot.mainThreadId;
-    threadClient(key).dispatch({ type: "thread.visit", threadId: threadTarget(key).threadId, visitedAt: new Date().toISOString() }).catch(() => {});
+    // Selecting a Bot in a hidden tab or behind a modal is not reading its chat.
+    const onScreen = chatOnScreen(state, bot, key, {
+      visible: typeof document === "undefined" || document.visibilityState === "visible",
+      narrow: typeof matchMedia === "function" && matchMedia(MOBILE_LAYOUT_QUERY).matches,
+    });
+    if (onScreen) threadClient(key).dispatch({ type: "thread.visit", threadId: threadTarget(key).threadId, visitedAt: new Date().toISOString() }).catch(() => {});
   }
 }
 

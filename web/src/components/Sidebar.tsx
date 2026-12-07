@@ -10,13 +10,13 @@ import { Menu, Modal, Pill, RoundButton, type MenuItem } from "./ui";
 import { useUsagePeak } from "./UsagePanel";
 import { UpdatePopover, useUpdateNotice } from "./RemoteAccess";
 import { StarReminder } from "./StarReminder";
-import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botStatus, mainThread, markThreadRead, markThreadUnread, openDialog, openProjects, saveSettings, select, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openBotMap, openWork } from "../store";
+import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, markThreadUnread, openDialog, openProjects, saveSettings, select, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openBotMap, openWork } from "../store";
 import { followBoard, isOpenTask, useBoard } from "../lib/projects";
 import { copyText } from "../lib/t3";
 import { api, signOutTarget } from "../lib/api";
 import { RoomsCompact, RoomsSection } from "./Rooms";
 import { botRole, comparePinnedBots, isPinnedBot } from "../lib/botRoles";
-import { botNotificationDot, chatOnScreen, isThreadWorking, notificationStateSuffix, notificationStateWords, type ChatSurface, type NotificationDot } from "../lib/notificationDots";
+import { chatOnScreen, isThreadWorking, threadDot, notificationStateSuffix, notificationStateWords, type ChatSurface, type NotificationDot } from "../lib/notificationDots";
 import { availableSections } from "../lib/sections";
 import type { Bot, ThreadShell } from "../lib/types";
 
@@ -65,7 +65,6 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
   const dialog = useApp((s) => s.dialog);
   const detailsOpen = useApp((s) => s.detailsOpen);
   const exchangeBotSlug = useApp((s) => s.exchangeBotSlug);
-  const tasks = useApp((s) => s.tasks);
   const [documentVisible, setDocumentVisible] = useState(() => typeof document === "undefined" || document.visibilityState === "visible");
   useEffect(() => {
     const update = () => setDocumentVisible(document.visibilityState === "visible");
@@ -80,14 +79,10 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
     };
   }, []);
   const surface: ChatSurface = { selected, selectedThreadId, exchangeBotSlug, dialog, detailsOpen, page };
-  const backgroundNotices = settings?.notifyBackgroundThreads === true;
-  const dotFor = (bot: Bot) => bot.mainThreadId
-    ? botNotificationDot(bot, threads[bot.mainThreadId], {
-        viewed: chatOnScreen(surface, bot, bot.mainThreadId, { visible: documentVisible, narrow: wide }),
-        tasks,
-        notifyBackgroundThreads: backgroundNotices,
-      })
-    : null;
+  const dotFor = (bot: Bot) => {
+    const key = botMainThreadKey(bot);
+    return key ? threadDot(mainThread(bot), { viewed: chatOnScreen(surface, bot, key, { visible: documentVisible, narrow: wide }) }) : null;
+  };
   const projectsOn = useProjectsOn();
   const [, tick] = useState(0);
   useEffect(() => { const timer = setInterval(() => tick((v) => v + 1), 30_000); return () => clearInterval(timer); }, []);
@@ -279,7 +274,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
         const status = botStatus(bot);
         const role = botRole(bot);
         const dot = dotFor(bot);
-        const working = isThreadWorking(bot.mainThreadId ? threads[bot.mainThreadId] : undefined);
+        const working = isThreadWorking(mainThread(bot));
         const state = notificationStateWords(dot, working);
         return <RosterButton key={bot.slug} title={`${bot.name}${role ? " · " + role : ""}${state ? " · " + state : ""}`} aria-label={`${bot.name}${role ? ", " + role.toLowerCase() : ""}${notificationStateSuffix(dot, working)}`} aria-description={role ?? undefined} aria-current={selected === bot.slug ? "page" : undefined} onClick={() => select(bot.slug)} onMenu={(event) => openMenu(event, bot)} className={clsx("relative grid size-[54px] place-items-center rounded-[14px]", selected === bot.slug ? "bg-active" : "hover:bg-hover")} data-dot={dot?.state} data-working={working || undefined}><ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} material={bot.material} picture={bot.avatarImage} size={36} role={role} />{dot && <SemanticDot dot={dot} className="absolute right-1 bottom-1" />}</RosterButton>;
       })}</div>)}
@@ -319,7 +314,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
               const st = botStatus(b);
               const role = botRole(b);
               const dot = dotFor(b);
-              const working = isThreadWorking(b.mainThreadId ? threads[b.mainThreadId] : undefined);
+              const working = isThreadWorking(mainThread(b));
               return (
                 <div key={b.slug} {...dragProps(b)} className={clsx("relative", dragged?.slug === b.slug && "opacity-40")} data-status={st}>
                 <RosterButton
@@ -446,11 +441,10 @@ function BotRow({ bot, selected, onMenu, large, visible }: { large: boolean; vis
   const st = botStatus(bot);
   useApp((s) => s.previews[bot.mainThreadId ?? ""]);
   const p = preview(bot, st);
-  const thread = useApp((s) => bot.mainThreadId ? s.threads[bot.mainThreadId] : undefined);
-  const tasks = useApp((s) => s.tasks);
-  const backgroundNotices = useApp((s) => s.settings?.notifyBackgroundThreads === true);
-  const viewed = useApp((s) => bot.mainThreadId ? chatOnScreen(s, bot, bot.mainThreadId, { visible, narrow: large }) : false);
-  const dot = botNotificationDot(bot, thread, { viewed, tasks, notifyBackgroundThreads: backgroundNotices });
+  const thread = useApp((s) => mainThread(bot, s));
+  const key = botMainThreadKey(bot);
+  const viewed = useApp((s) => key ? chatOnScreen(s, bot, key, { visible, narrow: large }) : false);
+  const dot = threadDot(thread, { viewed });
   const working = isThreadWorking(thread);
   return (
     <div className="roster-row relative" data-status={st} data-dot={dot?.state} data-working={working || undefined}>

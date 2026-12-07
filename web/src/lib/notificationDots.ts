@@ -1,4 +1,4 @@
-import type { Bot, ScheduledTask, ThreadShell } from "./types";
+import type { Bot, ThreadShell } from "./types";
 
 /**
  * One notification dot per Bot or thread, chosen from the three semantic states. The colour is a
@@ -33,27 +33,6 @@ export const DOT_TITLE: Readonly<Record<NotificationDotState, string>> = {
 
 const WORKING_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
-export type ThreadOrigin = "user" | "bot";
-
-export type ThreadOriginOptions = {
-  /** A Bot's own chat is user-facing even when a routine is bound to it. */
-  botMainThreadId?: string | null;
-  tasks?: readonly ScheduledTask[];
-  /** A routine's new-thread run has no lineage in the shell; the preview names it. */
-  routineOrigin?: boolean;
-};
-
-/** Who started a thread decides whether its routine noise notifies. */
-export function threadOrigin(thread: ThreadShell | undefined, { botMainThreadId, tasks = [], routineOrigin = false }: ThreadOriginOptions = {}): ThreadOrigin {
-  if (!thread) return "user";
-  if (thread.id === botMainThreadId) return "user";
-  if (routineOrigin) return "bot";
-  // A side chat is opened by the user from an open conversation, even though it has a parent.
-  if (thread.lineage?.sideChat) return "user";
-  if (thread.lineage?.parentThreadId || thread.lineage?.relationshipToParent || thread.lineage?.workflowStep || thread.delegatedFrom) return "bot";
-  return tasks.some((task) => task.threadId === thread.id) ? "bot" : "user";
-}
-
 /** Whether the spinner belongs on the row beside its dot. */
 export function isThreadWorking(thread: ThreadShell | undefined): boolean {
   return !!thread && WORKING_STATUSES.has(thread.activityRunStatus ?? thread.status);
@@ -82,33 +61,17 @@ export function threadNeedsRead(thread: ThreadShell | undefined): boolean {
 export type DotContext = {
   /** The chat is visibly on screen, so ink and coral's seen state are settled without a dot. */
   viewed?: boolean;
-  /** Unread dots stay off for background threads unless the user opts in. Amber and coral still show. */
-  muted?: boolean;
 };
 
 /** The highest-priority dot a thread contributes, or null when it has nothing to say. */
-export function threadDot(thread: ThreadShell | undefined, { viewed = false, muted = false }: DotContext = {}): NotificationDot | null {
+export function threadDot(thread: ThreadShell | undefined, { viewed = false }: DotContext = {}): NotificationDot | null {
   if (!thread || thread.archivedAt) return null;
   if (thread.pendingRuntimeRequest) return { state: "needs_you", seen: false };
   const working = isThreadWorking(thread);
   const failed = failureAt(thread);
   if (!working && failed) return { state: "failed", seen: viewed || !after(failed, thread.lastVisitedAt) };
-  if (!muted && !viewed && after(unreadAt(thread), thread.lastVisitedAt)) return { state: "unread", seen: false };
+  if (!viewed && after(unreadAt(thread), thread.lastVisitedAt)) return { state: "unread", seen: false };
   return null;
-}
-
-export type BotDotContext = DotContext & {
-  tasks?: readonly ScheduledTask[];
-  routineOrigin?: boolean;
-  /** Off by default: bot- and routine-spawned chats contribute no unread dot. */
-  notifyBackgroundThreads?: boolean;
-};
-
-/** A Bot's chat: the same rules, with background origin muting applied to ink only. */
-export function botNotificationDot(bot: Bot, thread: ThreadShell | undefined, context: BotDotContext = {}): NotificationDot | null {
-  const origin = threadOrigin(thread, { botMainThreadId: bot.mainThreadId, tasks: context.tasks, routineOrigin: context.routineOrigin });
-  const muted = context.muted ?? (origin === "bot" && context.notifyBackgroundThreads !== true);
-  return threadDot(thread, { viewed: context.viewed, muted });
 }
 
 /** The highest dot across a list, for a heading or a tab. */
@@ -141,6 +104,9 @@ export type ChatSurface = {
   page?: string | null;
 };
 
+/** The thread id inside a store key; lib/t3's threadTarget, kept here so this module stays dependency-free. */
+const plainThreadId = (key: string) => { const match = /^environment:[^:]+:(.+)$/.exec(key); return match ? decodeURIComponent(match[1]) : key; };
+
 export type ChatVisibility = { visible: boolean; narrow: boolean };
 
 /**
@@ -151,5 +117,7 @@ export function chatOnScreen(surface: ChatSurface, bot: Pick<Bot, "slug" | "main
   if (!visible || surface.dialog !== null || surface.page || surface.exchangeBotSlug) return false;
   if (surface.selected !== bot.slug && surface.selected !== `archived:${bot.mainThreadId}`) return false;
   if (narrow && surface.detailsOpen) return false;
-  return (surface.selectedThreadId ?? bot.mainThreadId) === threadId;
+  // A Bot on another machine keys its chat as environment + thread id; the main chat matches either form.
+  if (surface.selectedThreadId) return surface.selectedThreadId === threadId;
+  return !!bot.mainThreadId && plainThreadId(threadId) === bot.mainThreadId;
 }
