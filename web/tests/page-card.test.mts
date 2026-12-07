@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, beforeEach, test } from 'node:test';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,6 +13,9 @@ globalThis.MessageChannel = class extends MessageChannel { constructor() { super
 const window = domWindow(new Window({ url: 'https://page-card.test/', settings: { navigation: { disableChildFrameNavigation: true } } }));
 for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'localStorage', 'requestAnimationFrame', 'cancelAnimationFrame']) Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const cardStyle = document.createElement('style');
+cardStyle.textContent = await readFile(new URL('../src/components/PageCard.css', import.meta.url), 'utf8');
+document.head.append(cardStyle);
 const directory = await mkdtemp(join(tmpdir(), 'bot-page-card-'));
 const source = fileURLToPath(new URL('../src/', import.meta.url));
 const bundle = await buildOnce({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"development"' }, ssr: { noExternal: true },
@@ -42,11 +45,15 @@ test('Page shows inline as an interactive sandboxed frame with a corner expand b
   await render();
   const open = openButton(); assert.ok(open); assert.equal(open.tagName, 'BUTTON'); assert.equal(open.disabled, false);
   assert.ok(open.classList.contains('page-card-expand'));
-  const preview = host.querySelector('iframe'); assert.equal(preview.closest('[inert]'), null);
+  const preview = host.querySelector('iframe'); assert.ok(!preview.closest('[inert]'));
   assert.equal(preview.getAttribute('aria-hidden'), null); assert.equal(preview.getAttribute('title'), 'Sample counter card');
   assert.equal(preview.getAttribute('sandbox'), 'allow-scripts');
-  assert.equal(host.querySelector('.page-card-footer'), null);
-  assert.equal(document.querySelector('dialog'), null);
+  assert.ok(!host.querySelector('.page-card-footer'));
+  const status = host.querySelector('.page-card-update'); assert.ok(status);
+  assert.equal(status.getAttribute('role'), 'status'); assert.equal(status.textContent, '');
+  assert.ok(!status.closest('.page-card-preview'), 'the update chip follows the preview instead of covering the frame');
+  assert.notEqual(window.getComputedStyle(status).position, 'absolute', 'the update chip stays in the card flow');
+  assert.ok(!document.querySelector('dialog'));
   assert.deepEqual(calls[0].payload.resource, { _tag: 'attachment', attachmentId: 'counter-file', disposition: 'inline' });
 });
 
@@ -57,20 +64,20 @@ test('open presents the actual interactive sandboxed Page; Close and Escape rest
   assert.equal(dialog.getAttribute('aria-label'), 'Sample counter card');
   const frame = dialog.querySelector('iframe'); assert.equal(frame.getAttribute('sandbox'), 'allow-scripts allow-popups');
   assert.match(frame.srcdoc, /onclick="this.textContent=Number\(this.textContent\)\+1"/);
-  assert.equal(frame.closest('[inert]'), null); assert.equal(frame.getAttribute('aria-hidden'), null);
+  assert.ok(!frame.closest('[inert]')); assert.equal(frame.getAttribute('aria-hidden'), null);
   const close = dialog.querySelector('button[aria-label="Close page"]'); assert.equal(document.activeElement, close);
   const original = dialog.querySelector<HTMLAnchorElement>('a[aria-label="Open in new tab"]'); assert.equal(original.getAttribute('href'), '/t3/assets/counter'); assert.equal(original.rel, 'noreferrer');
-  assert.equal(dialog.querySelector('[aria-label="Share"]'), null);
-  await click(close); assert.equal(document.querySelector('dialog'), null); assert.equal(document.activeElement, open); assert.equal(document.body.style.overflow, 'auto');
+  assert.ok(!dialog.querySelector('[aria-label="Share"]'));
+  await click(close); assert.ok(!document.querySelector('dialog')); assert.equal(document.activeElement, open); assert.equal(document.body.style.overflow, 'auto');
   await click(open); await settle(() => document.querySelector('dialog').dispatchEvent(new window.Event('cancel', { cancelable: true })));
-  assert.equal(document.querySelector('dialog'), null); assert.equal(document.activeElement, open);
+  assert.ok(!document.querySelector('dialog')); assert.equal(document.activeElement, open);
   assert.equal(calls.length, 1); assert.equal(fetches.length, 1);
 });
 
 test('failed asset loads show a retry, and retry gets a fresh signed URL without exposing a broken page', async () => {
   response = () => new Response('Missing', { status: 404 }); await render();
   assert.match(host.querySelector('[role="alert"]').textContent, /Couldn't load/);
-  assert.equal(host.querySelector('iframe'), null); assert.equal(openButton()?.disabled ?? true, true);
+  assert.ok(!host.querySelector('iframe')); assert.equal(openButton()?.disabled ?? true, true);
   response = () => new Response(html); await click([...host.querySelectorAll('button')].find(button => button.textContent === 'Retry'));
   assert.equal(calls.length, 2); assert.ok(openButton()); assert.equal(openButton().disabled, false);
 });
@@ -115,4 +122,56 @@ test('only finite height updates from the preview window affect its bounded canv
   await click(openButton());
   await post(document.querySelector<HTMLIFrameElement>('dialog iframe').contentWindow, 1200);
   assert.equal(preview.style.height, '600px');
+});
+
+
+test('a failed revision keeps the prior page and a successful retry announces the update', async () => {
+  await render();
+  const status = host.querySelector('.page-card-update');
+  assert.ok(status); assert.equal(status.getAttribute('role'), 'status');
+  assert.equal(status.textContent, '', 'the live region is mounted before any update');
+  response = () => new Response('Missing', { status: 404 });
+  await render({ ...entry, attachmentId: 'revision-2' });
+  assert.match(host.querySelector('iframe').srcdoc, /Counter/);
+  assert.match(host.querySelector('[role="alert"]').textContent, /Couldn't update/);
+  response = () => new Response('<h1>Revision two</h1>');
+  await click([...host.querySelectorAll('button')].find(button => button.textContent === 'Retry'));
+  assert.match(host.querySelector('iframe').srcdoc, /Revision two/);
+  assert.equal(host.querySelector('.page-card-update'), status, 'the same live region announces the update');
+  assert.equal(status.textContent, 'Updated');
+});
+
+test('an open viewer keeps its page until Reload and retains a failed draft', async () => {
+  let fail = true; const sent = [];
+  const ask = async text => { sent.push(text); if (fail) throw Error('offline'); };
+  const show = async value => settle(() => root.render(h(PageCard, { entry: value, threadId: 'thread', onAsk: ask })));
+  await show({ ...entry, artifactPath: '/report.html' }); await click(openButton());
+  const dialog = document.querySelector('dialog');
+  const frame = dialog.querySelector('iframe');
+  const updateBar = dialog.querySelector('.page-viewer-update');
+  assert.ok(updateBar, 'the viewer update live region is mounted before any update');
+  assert.equal(updateBar.getAttribute('role'), 'status'); assert.equal(updateBar.textContent, '');
+  assert.equal(dialog.querySelector('.resource-composer-status').textContent, '', 'the composer reserves no empty status line');
+  response = () => new Response('<h1>New revision</h1>');
+  await show({ ...entry, artifactPath: '/report.html', attachmentId: 'new-revision' });
+  assert.match(frame.srcdoc, /Counter/);
+  assert.equal(dialog.querySelector('.page-viewer-update'), updateBar, 'the same live region carries the update');
+  assert.match(updateBar.textContent, /Update available/);
+  await click([...dialog.querySelectorAll('button')].find(button => button.textContent === 'Reload'));
+  assert.match(frame.srcdoc, /New revision/);
+  assert.equal(updateBar.textContent, '', 'clearing the update leaves no empty bar');
+  const textarea = dialog.querySelector('textarea');
+  await settle(() => { Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(textarea, 'Please revise'); textarea.dispatchEvent(new window.Event('input', { bubbles: true })); });
+  await click(dialog.querySelector('button[aria-label="Send"]'));
+  const alert = dialog.querySelector('.resource-composer [role="alert"]');
+  assert.ok(alert, 'a failed send is an alert, not a polite status');
+  assert.match(alert.textContent, /Couldn't send/);
+  assert.ok(alert.classList.contains('text-danger'));
+  assert.equal(dialog.querySelector('.resource-composer [role="status"]').textContent, '');
+  assert.equal(textarea.value, 'Please revise');
+  fail = false; await click(dialog.querySelector('button[aria-label="Send"]'));
+  assert.equal(textarea.value, ''); assert.equal(sent.length, 2); assert.ok(dialog.open);
+  assert.equal(updateBar.textContent, '', 'no update bar is left behind by the composer');
+  assert.equal(dialog.querySelector('.resource-composer [role="status"]').textContent, 'Sent');
+  assert.ok(!dialog.querySelector('.resource-composer [role="alert"]'), 'the alert clears on the next send');
 });
