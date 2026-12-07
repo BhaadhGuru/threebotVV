@@ -116,7 +116,6 @@ async function confirmLaunch() {
 
 function openRoute(bots: Bot[], historical: Bot[], { share = true } = {}) {
   const route = new URLSearchParams(location.search);
-  if (share) openShareRoute();
   const routeRoom = /^[A-Za-z0-9_-]{1,64}$/.test(route.get("room")?.trim() ?? "") ? route.get("room")!.trim() : null;
   const routeBot = bots.find((b) => b.slug === route.get("bot")) ?? historical.find((b) => `archived:${b.mainThreadId}` === route.get("bot"));
   if (!routeBot && route.get("environment") && route.get("thread")) set({ selected: bots.find((bot) => bot.slug === get().selected)?.slug ?? bots.find((bot) => bot.primary)?.slug ?? bots[0]?.slug ?? null, selectedThreadId: threadKey({ environmentId: route.get("environment")!, threadId: route.get("thread")! }) });
@@ -128,6 +127,8 @@ function openRoute(bots: Bot[], historical: Bot[], { share = true } = {}) {
     routeRoomOpened = true;
     selectRoom(routeRoom);
   }
+  // Last, so opening Work or the Bot Map above can't close the sheet it would have opened.
+  if (share) openShareRoute();
 }
 
 /**
@@ -139,7 +140,8 @@ function holdShareRoute() {
   const id = shareIdFromSearch(location.search);
   if (!id) return;
   heldShare = id;
-  try { sessionStorage.setItem(PENDING_SHARE, id); } catch { /* the in-memory copy still covers this page */ }
+  // Without storage the URL is the only copy that survives a sign-in reload, so it stays.
+  try { sessionStorage.setItem(PENDING_SHARE, id); } catch { return; }
   const query = withoutShareParam(location.search);
   history.replaceState(history.state, "", `${location.pathname}${query ? `?${query}` : ""}${location.hash}`);
 }
@@ -156,7 +158,7 @@ function openShareRoute() {
 function openFromCopy(cachedBoot: CachedBoot) {
   storeShared.copied = true;
   set({ botsRoot: cachedBoot.botsRoot, executorUrl: cachedBoot.executorUrl, settings: cachedBoot.settings, bots: Object.fromEntries(cachedBoot.bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(cachedBoot.historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
-  // The share waits for confirmLaunch: an expired session must keep it in the URL through sign-in.
+  // The share waits for confirmLaunch: an expired session must keep it through sign-in.
   openRoute(cachedBoot.bots, cachedBoot.historical, { share: false });
   void hydrateRooms();
   void loadRooms().catch(() => {});
