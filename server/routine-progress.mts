@@ -38,6 +38,15 @@ export function routineProgressFile(botDir: string, routineId: unknown): string 
   return file;
 }
 
+/** A link at `.bot`, `.bot/routines` or the note itself could point outside the Bot's folder: refuse it. */
+async function assertInsideBot(botDir: string, file: string): Promise<void> {
+  const directory = path.dirname(file);
+  const [real, expected] = await Promise.all([fs.realpath(directory), fs.realpath(botDir).then((root) => path.join(root, ".bot", "routines"))]);
+  if (real !== expected) throw new Error("The routine progress folder links outside the Bot's folder.");
+  const stat = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; });
+  if (stat && !stat.isFile()) throw new Error("The routine progress note isn't a regular file.");
+}
+
 // High-confidence shapes only, so a note that says "token" or "password" in prose still saves.
 // A false positive is refused with a hint, never silently cut.
 const SECRETS: { pattern: RegExp; label: string }[] = [
@@ -76,6 +85,8 @@ async function readText(file: string): Promise<{ text: string; updatedAt: string
 export async function readRoutineProgress({ botDir, routineId }: { botDir: string; routineId: unknown }): Promise<RoutineProgress> {
   const file = routineProgressFile(botDir, routineId);
   const id = routineId as string;
+  try { await assertInsideBot(botDir, file); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { routineId: id, progress: null, updatedAt: null, bytes: 0, maxBytes: ROUTINE_PROGRESS_MAX_BYTES }; throw error; }
   const saved = await readText(file);
   if (!saved) return { routineId: id, progress: null, updatedAt: null, bytes: 0, maxBytes: ROUTINE_PROGRESS_MAX_BYTES };
   const bytes = Buffer.byteLength(saved.text, "utf8");
@@ -95,6 +106,8 @@ export async function saveRoutineProgress({ botDir, routineId, content }: { botD
   if (typeof content !== "string") throw new Error("content is required: the whole note, or an empty string to clear it.");
   const text = content.trim();
   if (!text) {
+    try { await assertInsideBot(botDir, file); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { routineId: id, progress: null, updatedAt: null, bytes: 0, maxBytes: ROUTINE_PROGRESS_MAX_BYTES }; throw error; }
     await fs.rm(file, { force: true });
     return { routineId: id, progress: null, updatedAt: null, bytes: 0, maxBytes: ROUTINE_PROGRESS_MAX_BYTES };
   }
@@ -105,7 +118,13 @@ export async function saveRoutineProgress({ botDir, routineId, content }: { botD
   if (bytes > ROUTINE_PROGRESS_MAX_BYTES) {
     throw new Error(`The note is ${bytes} bytes; the limit is ${ROUTINE_PROGRESS_MAX_BYTES} (about 2,000 tokens). Keep where things stand and what is left, as a position ("handled up to #60") rather than a list of everything done; shorten it and save again.`);
   }
+  // Refuse a linked folder before creating anything through it.
+  for (const part of [path.join(botDir, ".bot"), path.dirname(file)]) {
+    const stat = await fs.lstat(part).catch(() => null);
+    if (stat?.isSymbolicLink()) throw new Error("The routine progress folder links outside the Bot's folder.");
+  }
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  await assertInsideBot(botDir, file);
   // A unique temporary name keeps two saves from writing the same bytes to one file.
   const temporary = `${file}.${randomBytes(8).toString("hex")}.tmp`;
   try {

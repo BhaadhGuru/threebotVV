@@ -9,7 +9,6 @@ import type { Bot } from "./main-bot.mts";
 import type { T3Client } from "./t3rpc.mts";
 import { botIdentity } from "./bot-icons.mts";
 import { effectiveAlerts, routineOwner, routinePlace, routineTag, type RoutineRecord } from "./routine-alerts.mts";
-import { isSilentRoutinePass } from "../shared/routine-pass.mts";
 
 const MAX_SUBSCRIPTIONS = 20;
 const MAX_ENDPOINT = 2_048;
@@ -339,7 +338,7 @@ type ShellThread = {
 };
 
 /** The newest visible item of a thread, as the app's own preview reports it. */
-export type PushPreview = { role: string; text: string; at: string | null; routine?: { taskId: string; runId: string } };
+export type PushPreview = { role: string; text: string; at: string | null; routine?: { taskId: string; runId: string }; pass?: true };
 
 /** What the gateway's task subscription says about a routine, as far as alerts read it. */
 type RoutineTask = { id: string; title: string; projectId?: string | null; threadId?: string | null; threadMode?: string | null; lastRunAt?: string | null; lastRunStatus?: string | null };
@@ -552,7 +551,7 @@ export function createPushNotifier({
     if (routine) {
       if (!routine.alerts[kind]) return;
       // A quiet pass has no body worth a notice: the routine's history keeps the run.
-      if (kind === "finished" && isSilentRoutinePass(value?.text ?? "")) {
+      if (kind === "finished" && value?.pass === true) {
         log(`push: silent pass ${routine.bot.slug} ${routine.task.id}`);
         return;
       }

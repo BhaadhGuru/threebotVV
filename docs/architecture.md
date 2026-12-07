@@ -138,7 +138,7 @@ and the routine's name, a textual state (`Completed`, `Passed quietly`, `Failed`
 the exact thread. A routine in the Bot's chat is the chat: it leaves no second line.
 
 A run outside the chat whose reply is a silent pass (`(pass)` alone, or at the end of its last line
-after a sentence; `server/routine-pass.mts`) leaves a `Passed quietly` line with nothing to report;
+after a sentence; `shared/routine-pass.mts`) leaves a `Passed quietly` line with nothing to report;
 a pass in the chat leaves no second line, as usual. Its history row reads `passed`, and no push or
 in-app notice is raised. A status line that merely contains the word, such as `- lint (pass)`, is a
 report and keeps the normal path.

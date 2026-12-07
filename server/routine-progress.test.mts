@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -125,4 +125,17 @@ test("a note is plain Markdown on disk, so the user can read and edit it", async
   const directory = await botDir(t);
   await saveRoutineProgress({ botDir: directory, routineId: "task-1", content: "## Where it stands\n- Handled #40\n- Next #41" });
   assert.equal(await readFile(routineProgressFile(directory, "task-1"), "utf8"), "## Where it stands\n- Handled #40\n- Next #41");
+});
+
+test("a linked .bot or routines folder can't lead a note outside the Bot's folder", { skip: process.platform === "win32" }, async (t) => {
+  const directory = await botDir(t);
+  const outside = await botDir(t);
+  await symlink(outside, path.join(directory, ".bot"));
+  await assert.rejects(saveRoutineProgress({ botDir: directory, routineId: "task-1", content: "Handled up to #40." }), /outside the Bot's folder/u);
+  assert.equal((await readRoutineProgress({ botDir: directory, routineId: "task-1" })).progress, null);
+  assert.deepEqual(await readdir(outside), []);
+  const other = await botDir(t);
+  await mkdir(path.join(other, ".bot"));
+  await symlink(outside, path.join(other, ".bot", "routines"));
+  await assert.rejects(saveRoutineProgress({ botDir: other, routineId: "task-1", content: "x" }), /outside the Bot's folder/u);
 });

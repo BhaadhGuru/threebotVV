@@ -4,7 +4,6 @@ import { DRAWING_OPTIONS, drawingModel, drawingPrompt, drawingResult, drawingTit
 import { rememberColor } from "../lib/recentColors";
 import { availableSections } from "../lib/sections";
 import { loadRoutineAlerts, loadRoutineRuns, saveRoutineAlerts, type RoutineRecord, type RoutineRunRef } from "../lib/routineAlerts";
-import { isSilentRoutinePass } from "../../../shared/routine-pass.mts";
 import { keepTasksOf, mergeTasks } from "../lib/remoteTasks";
 import { environmentT3, t3, threadClient, threadKey, threadTarget, uuid, type StreamHandle } from "../lib/t3";
 import type { Bot, Machine, ModelSelection, ProjectShell, Run, ScheduledTask, Settings, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
@@ -210,18 +209,14 @@ export function isSettled(thread: ThreadShell | undefined) { return thread?.sett
 
 /**
  * A routine run that ended with a quiet (pass) must not paint the Bot unread. The notifier records
- * the run it saw; the preview and the shell message cover a reload that never saw a transition. A
- * manual (pass) with no routine dispatch behind it is not one.
+ * the run it saw; the preview, which carries the routine's run, covers a reload that never saw a
+ * transition. A manual (pass) with no routine dispatch behind it is not one, and a failed run never is.
  */
 function quietRoutinePass(thread: ThreadShell, s: State): boolean {
+  if (thread.status === "failed" || thread.lastErrorClass) return false;
   if (s.quietRuns[thread.id] && s.quietRuns[thread.id] === thread.latestRunId) return true;
   const preview = s.previews[thread.id];
-  if (preview?.role === "assistant" && preview.routine?.runId && preview.routine.runId === thread.latestRunId && isSilentRoutinePass(preview.text)) return true;
-  const message = thread.latestVisibleMessage;
-  if (message?.role !== "assistant" || !isSilentRoutinePass(message.text)) return false;
-  const started = Date.parse(thread.latestRunStartedAt ?? thread.latestRunRequestedAt ?? "");
-  return s.tasks.some((task) => task.threadId === thread.id && !!task.lastRunAt
-    && (!Number.isFinite(started) || started >= Date.parse(task.lastRunAt) - 5_000));
+  return preview?.role === "assistant" && preview.pass === true && !!preview.routine?.runId && preview.routine.runId === thread.latestRunId;
 }
 
 export function botStatus(bot: Bot, s = get()): BotStatus {

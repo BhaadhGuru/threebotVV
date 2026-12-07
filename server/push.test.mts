@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { generateVAPIDKeys, WebPushError } from "web-push";
 import { createPushNotifier, createPushStore, pushTopic, usableSubject, type PushPreview } from "./push.mts";
+import { isSilentRoutinePass } from "../shared/routine-pass.mts";
 
 const keys = generateVAPIDKeys();
 /** Pushes render their Bot's embedded icon first, so wait for them rather than for one tick. */
@@ -592,6 +593,8 @@ test("a routine that ends in (pass) sends no notice, while a status line still r
       role: "assistant",
       text: replies[threadId] ?? "",
       at: "2026-11-10T09:59:30.000Z",
+      // As thread-meta marks it from the full reply.
+      ...(isSilentRoutinePass(replies[threadId] ?? "") ? { pass: true as const } : {}),
       routine: threadId === "main" ? { taskId: "task-chat", runId: "run-chat" } : { taskId: "task-own", runId: "run-own" },
     }),
   });

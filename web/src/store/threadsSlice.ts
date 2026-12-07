@@ -6,7 +6,6 @@ import { isWorkflowStep, listedThreads } from "../lib/workflowSteps";
 import { botBadge, notificationContent, notificationTarget, waitingThread } from "../lib/notification";
 import { enablePushNotifications, pushTurnedOff } from "../lib/push";
 import { effectiveAlerts, routineOwner, routinePlace, routineTag } from "../lib/routineAlerts";
-import { isSilentRoutinePass } from "../../../shared/routine-pass.mts";
 import { canStartSideChat, isSideChat, sideChatTitle } from "../lib/sideChats";
 import {
   environmentHttp, environmentPrefix, environmentT3, t3, t3http, threadClient, threadKey,
@@ -299,7 +298,7 @@ export async function completionNotification(completed: ThreadShell) {
   if (current && current.latestRunId !== completed.latestRunId) return;
   if (routine) {
     // Record the quiet run before any alert switch: a muted routine still must not mark the Bot unread.
-    const quiet = !failed && fresh && isSilentRoutinePass(preview?.text ?? "");
+    const quiet = !failed && fresh && preview?.pass === true;
     if (quiet && completed.latestRunId) set((s) => ({ quietRuns: { ...s.quietRuns, [completed.id]: completed.latestRunId! } }));
     if (routine.bot.notifications === false) return;
     const alerts = effectiveAlerts(get().routineAlerts[routine.task.id], routinePlace(routine.task, routine.bot));

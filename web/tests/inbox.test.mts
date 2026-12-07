@@ -293,7 +293,7 @@ test('a routine ending in (pass) raises no in-app notification',async()=>{
  const task={id:'task-pass',title:'Nightly',enabled:true,projectId:'project',threadId:'main',threadMode:'fresh_session',schedule:{type:'interval',everyMs:60000},runCount:1,lastRunAt:'2026-01-02T00:00:00Z',lastRunStatus:'succeeded'};
  const completed={...thread,status:'completed',activityRunStatus:'completed',pendingRuntimeRequest:null,latestRunCompletedAt:'2026-01-02T00:00:30Z',updatedAt:'2026-01-02T00:00:30Z'};
  useApp.setState({tasks:[task],routineAlerts:{'task-pass':{alerts:{finished:true}}},previews:{}});
- api.threadPreviews=async()=>({main:{role:'assistant',text:"Product newsletter, doesn't qualify. (pass)",at:'2026-01-02T00:00:30Z',routine:{taskId:'task-pass',runId:'run'}}});
+ api.threadPreviews=async()=>({main:{role:'assistant',text:"Product newsletter, doesn't qualify. (pass)",at:'2026-01-02T00:00:30Z',pass:true,routine:{taskId:'task-pass',runId:'run'}}});
  try{
   await completionNotification(completed);
   assert.deepEqual(notifications,[],'a quiet pass must not raise a notice');
@@ -320,15 +320,20 @@ test('a routine status line ending in the word still raises a notice',async()=>{
 test('a quiet (pass) routine run does not mark the Bot unread',()=>{
  const task={id:'task-pass',title:'Nightly',enabled:true,projectId:'project',threadId:'main',threadMode:'fresh_session',schedule:{type:'interval',everyMs:60000},runCount:1,lastRunAt:'2026-01-02T00:00:00Z',lastRunStatus:'succeeded'};
  const quiet={...thread,status:'completed',activityRunStatus:'completed',latestRunId:'run-pass',latestRunStartedAt:'2026-01-02T00:00:10Z',latestRunCompletedAt:'2026-01-02T00:00:30Z',latestVisibleMessage:{id:'pass',role:'assistant',text:'Nothing new in the inbox. (pass)',updatedAt:'2026-01-02T00:00:30Z'},updatedAt:'2026-01-02T00:00:30Z'};
- useApp.setState({tasks:[task],threads:{main:quiet},selected:null,previews:{},quietRuns:{}});
+ const passPreview={role:'assistant',kind:'text',text:'Nothing new in the inbox. (pass)',at:'2026-01-02T00:00:30Z',pass:true,routine:{taskId:'task-pass',runId:'run-pass'}};
+ // After a reload, the gateway's preview says the routine's run was a quiet pass.
+ useApp.setState({tasks:[task],threads:{main:quiet},selected:null,previews:{main:passPreview},quietRuns:{}});
  assert.equal(botStatus(bot),'idle');
- // A status line is still a report and still marks the run unread.
- useApp.setState({threads:{main:{...quiet,latestVisibleMessage:{id:'report',role:'assistant',text:'- lint (pass)',updatedAt:'2026-01-02T00:00:30Z'}}}});
+ // A report (no pass mark) still marks the run unread.
+ useApp.setState({previews:{main:{...passPreview,text:'- lint (pass)',pass:undefined}}});
  assert.equal(botStatus(bot),'unread');
- // A shell without the message (bounded snapshots) uses the run the notifier recorded.
- useApp.setState({threads:{main:{...quiet,latestVisibleMessage:null}},quietRuns:{main:'run-pass'}});
+ // Without a preview, the run the notifier recorded keeps it quiet.
+ useApp.setState({previews:{},quietRuns:{main:'run-pass'}});
  assert.equal(botStatus(bot),'idle');
- // A manual (pass) with no routine dispatch behind it is not a routine pass.
- useApp.setState({tasks:[],threads:{main:quiet},quietRuns:{}});
+ // A failed run is never a quiet pass.
+ useApp.setState({threads:{main:{...quiet,status:'failed'}}});
+ assert.notEqual(botStatus(bot),'idle');
+ // A manual (pass) with no routine run behind it is not a routine pass.
+ useApp.setState({threads:{main:quiet},previews:{main:{...passPreview,routine:undefined}},quietRuns:{}});
  assert.equal(botStatus(bot),'unread');
 });
