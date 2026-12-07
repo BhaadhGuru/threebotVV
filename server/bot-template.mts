@@ -79,7 +79,7 @@ ${bot.adopted ? `- Your folder is ${userName}'s project at ${folder}: you were m
 - Save lasting preferences, rules ${userName} gives you, decisions and facts about people and accounts, on your own, as you learn them. Keep it tidy: short lines under headings, rewrite or merge rather than append duplicates, and remove what's no longer true.
 - When ${userName} says "forget …", remove it from the file.
 - Before adding memory, read \`${own}memory/tombstones.json\` if it exists: it lists lines removed in the Memory tab. Do not restore them unless ${userName} explicitly asks. This file is a record of removed text; do not copy it into memory or repeat it.
-- In routines, rooms and Bot-to-Bot turns, only add lines to memory; do not remove or rewrite existing lines. Respect the tombstones and the file size limit.
+- In routines (except the memory tidy routine), rooms and Bot-to-Bot turns, only add lines to memory; do not remove or rewrite existing lines. Respect the tombstones and the file size limit.
 - Never put passwords, keys, tokens or identity numbers in memory: those belong in the Vault.
 - Facts every Bot needs (name, timezone, key people) go in \`${botsRoot}/.botapp/shared-memory.md\`, which every Bot reads.
 - Before adding shared facts, also respect removed lines in \`${botsRoot}/.botapp/shared-memory.md.tombstones.json\` if present.

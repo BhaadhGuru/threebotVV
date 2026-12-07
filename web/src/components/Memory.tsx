@@ -181,7 +181,7 @@ function TopicNote({ slug, name }: { slug: string; name: string }) {
     catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't load note"); }
     finally { setLoading(false); }
   };
-  return <details className="py-2 text-[13px]" onToggle={(event) => { if (event.currentTarget.open && text === null && !loading && !error) void load(); }}>
+  return <details className="py-2 text-[13px]" onToggle={(event) => { if (!event.currentTarget.open) setText(null); else if (text === null && !loading && !error) void load(); }}>
     <summary className="flex min-h-11 cursor-pointer items-center break-words focus-visible:outline-2 focus-visible:outline-offset-2">{name}</summary>
     {loading && <p role="status" className="mt-2 text-muted">Loading…</p>}
     {error && <p role="alert" className="mt-2 text-danger">Couldn't load note: {error} <button className="inline-flex min-h-11 items-center px-2 underline focus-visible:outline-2" onClick={() => void load()}>Retry</button></p>}

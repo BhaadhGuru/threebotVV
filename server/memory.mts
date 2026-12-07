@@ -223,8 +223,15 @@ export function saveMemoryFile({ botDir, sharedFile, scope, text, expectedRevisi
       if ([...oldCounts].some(([line, count]) => (newCounts.get(line) ?? 0) < count)) return { ok: false, code: "invalid", message: "Automated memory writes may only add lines." };
       if (after.some((line) => !oldCounts.has(line) && tombstones.includes(line))) return { ok: false, code: "invalid", message: "Automated memory writes cannot restore forgotten lines." };
     } else if (source === "user") {
-      // A removed line that looks like a secret is dropped, not kept on disk as a tombstone.
-      const removed = before.filter((line) => !newCounts.has(line) && !memoryTextError(line));
+      // A removed line that looks like a secret, or sits inside a private key block, is dropped, not kept on disk as a tombstone.
+      let inKey = false;
+      const secretLines = new Set(before.filter((line) => {
+        if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/u.test(line)) inKey = true;
+        const secret = inKey || memoryTextError(line) !== null;
+        if (/-----END [A-Z0-9 ]*PRIVATE KEY-----/u.test(line)) inKey = false;
+        return secret;
+      }));
+      const removed = before.filter((line) => !newCounts.has(line) && !secretLines.has(line));
       const updated = [...new Set([...tombstones.filter((line) => !newCounts.has(line)), ...removed])].slice(-MAX_TOMBSTONES);
       if (JSON.stringify(updated) !== JSON.stringify(tombstones)) await writeTextAtomic(tombstoneFile, `${JSON.stringify(updated, null, 2)}\n`, 0o600);
     } else return { ok: false, code: "invalid", message: "Invalid memory write source." };
@@ -235,11 +242,23 @@ export function saveMemoryFile({ botDir, sharedFile, scope, text, expectedRevisi
 
 const noteName = /^[\p{L}\p{N}_ -]+\.md$/u;
 
-/** Topic notes are regular Markdown files in the notes directory, never links. */
-export async function listMemoryNotes(botDir: string): Promise<string[]> {
+/** The Bot's notes directory, or null when it's missing or it or `memory` is a link out of the Bot's folder. */
+async function notesDir(botDir: string): Promise<string | null> {
   const dir = path.join(botDir, "memory", "notes");
   try {
-    if (!(await fs.lstat(dir)).isDirectory()) return [];
+    if (!(await fs.lstat(dir)).isDirectory()) return null;
+    return (await fs.realpath(dir)) === path.join(await fs.realpath(botDir), "memory", "notes") ? dir : null;
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+    throw error;
+  }
+}
+
+/** Topic notes are regular Markdown files in the notes directory, never links. */
+export async function listMemoryNotes(botDir: string): Promise<string[]> {
+  const dir = await notesDir(botDir);
+  if (!dir) return [];
+  try {
     return (await fs.readdir(dir, { withFileTypes: true })).filter((entry) => entry.isFile() && noteName.test(entry.name)).map((entry) => entry.name).sort();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
@@ -249,9 +268,9 @@ export async function listMemoryNotes(botDir: string): Promise<string[]> {
 
 export async function readMemoryNote(botDir: string, name: string): Promise<string | null> {
   if (!noteName.test(name)) return null;
-  const dir = path.join(botDir, "memory", "notes");
+  const dir = await notesDir(botDir);
+  if (!dir) return null;
   try {
-    if (!(await fs.lstat(dir)).isDirectory()) return null;
     if (!(await fs.lstat(path.join(dir, name))).isFile()) return null;
     const file = await fs.open(path.join(dir, name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {

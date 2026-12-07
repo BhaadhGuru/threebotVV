@@ -77,6 +77,10 @@ test("user removals become tombstones and automated saves are add-only", async (
     const withToken = await readFile(file, "utf8");
     assert.equal((await save("# Memory\n- coffee\n", withToken, "user")).ok, true);
     assert.doesNotMatch(await readFile(path.join(botDir, "memory", "tombstones.json"), "utf8"), /ghp_/u);
+    await writeFile(file, "# Memory\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n- coffee\n");
+    const withKey = await readFile(file, "utf8");
+    assert.equal((await save("# Memory\n- coffee\n", withKey, "user")).ok, true);
+    assert.doesNotMatch(await readFile(path.join(botDir, "memory", "tombstones.json"), "utf8"), /MIIE|PRIVATE/u);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -93,6 +97,17 @@ test("topic notes list and read only regular Markdown files under notes", async 
     assert.equal(await readMemoryNote(botDir, "Work notes.md"), "# Work\n");
     assert.equal(await readMemoryNote(botDir, "../MEMORY.md"), null);
     assert.equal(await readMemoryNote(botDir, "link.md"), null);
+    if (process.platform !== "win32") {
+      // A `memory` folder that links out of the Bot's folder hides its notes.
+      const other = path.join(root, "other");
+      await mkdir(path.join(other, "memory", "notes"), { recursive: true });
+      await writeFile(path.join(other, "memory", "notes", "secret.md"), "outside");
+      const linked = path.join(root, "linked-bot");
+      await mkdir(linked);
+      await symlink(path.join(other, "memory"), path.join(linked, "memory"));
+      assert.deepEqual(await listMemoryNotes(linked), []);
+      assert.equal(await readMemoryNote(linked, "secret.md"), null);
+    }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
