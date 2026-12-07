@@ -70,6 +70,13 @@ test("user removals become tombstones and automated saves are add-only", async (
     const withWater = await readFile(file, "utf8");
     assert.equal((await save(`${withWater}- tea\n`, withWater, "user")).ok, true);
     assert.deepEqual(JSON.parse(await readFile(path.join(botDir, "memory", "tombstones.json"), "utf8")), []);
+    // A damaged tombstones file doesn't block saves, and a removed secret isn't kept as a tombstone.
+    await writeFile(path.join(botDir, "memory", "tombstones.json"), "{not json");
+    const token = `ghp_${"a".repeat(36)}`;
+    await writeFile(file, `# Memory\n- key ${token}\n- coffee\n`);
+    const withToken = await readFile(file, "utf8");
+    assert.equal((await save("# Memory\n- coffee\n", withToken, "user")).ok, true);
+    assert.doesNotMatch(await readFile(path.join(botDir, "memory", "tombstones.json"), "utf8"), /ghp_/u);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

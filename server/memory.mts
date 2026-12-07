@@ -186,6 +186,18 @@ async function oneWriter<T>(file: string, work: () => Promise<T>): Promise<T> {
   }
 }
 
+const MAX_TOMBSTONES = 200;
+
+/** Lines the user removed in the Memory tab. A missing or damaged file counts as none, so it never blocks a save. */
+async function readTombstones(file: string): Promise<string[]> {
+  try {
+    const parsed: unknown = JSON.parse((await readIfExists(file)) || "[]");
+    return Array.isArray(parsed) ? parsed.filter((line): line is string => typeof line === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Save the Memory tab's text. The save only goes through if the file still has the revision the
  * tab loaded; otherwise the Bot (or another tab) changed it, and the caller gets the current text.
@@ -202,9 +214,7 @@ export function saveMemoryFile({ botDir, sharedFile, scope, text, expectedRevisi
     if (revision !== expectedRevision) return { ok: false, code: "conflict", message: "Memory changed since you opened it.", revision, text: current };
     const next = normalizeText(text);
     const tombstoneFile = scope === "bot" ? path.join(botDir, "memory", "tombstones.json") : `${sharedFile}.tombstones.json`;
-    const raw = await readIfExists(tombstoneFile);
-    const tombstones: unknown = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(tombstones) || tombstones.some((line) => typeof line !== "string")) throw new Error("Invalid memory tombstones file.");
+    const tombstones = await readTombstones(tombstoneFile);
     const lines = (value: string) => normalizeText(value).split("\n").filter((line) => line.trim());
     const before = lines(current), after = lines(next);
     const counts = (items: string[]) => items.reduce((map, line) => map.set(line, (map.get(line) ?? 0) + 1), new Map<string, number>());
@@ -213,8 +223,9 @@ export function saveMemoryFile({ botDir, sharedFile, scope, text, expectedRevisi
       if ([...oldCounts].some(([line, count]) => (newCounts.get(line) ?? 0) < count)) return { ok: false, code: "invalid", message: "Automated memory writes may only add lines." };
       if (after.some((line) => !oldCounts.has(line) && tombstones.includes(line))) return { ok: false, code: "invalid", message: "Automated memory writes cannot restore forgotten lines." };
     } else if (source === "user") {
-      const removed = before.filter((line) => !newCounts.has(line));
-      const updated = [...new Set([...tombstones.filter((line) => !newCounts.has(line)), ...removed])];
+      // A removed line that looks like a secret is dropped, not kept on disk as a tombstone.
+      const removed = before.filter((line) => !newCounts.has(line) && !memoryTextError(line));
+      const updated = [...new Set([...tombstones.filter((line) => !newCounts.has(line)), ...removed])].slice(-MAX_TOMBSTONES);
       if (JSON.stringify(updated) !== JSON.stringify(tombstones)) await writeTextAtomic(tombstoneFile, `${JSON.stringify(updated, null, 2)}\n`, 0o600);
     } else return { ok: false, code: "invalid", message: "Invalid memory write source." };
     await writeTextAtomic(file, next.endsWith("\n") || next === "" ? next : `${next}\n`);
