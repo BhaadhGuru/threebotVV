@@ -234,7 +234,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== SCOPE.origin || !url.pathname.startsWith(SCOPE.pathname)) return;
   const route = url.pathname.slice(SCOPE.pathname.length);
-  if (route === SHARE_ROUTE && (request.method === "POST" || request.method === "GET")) {
+  if (route === SHARE_ROUTE && request.mode === "navigate" && (request.method === "POST" || request.method === "GET")) {
     event.respondWith(receiveSharedContent(request));
     return;
   }

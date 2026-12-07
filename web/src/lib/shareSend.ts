@@ -1,4 +1,4 @@
-import { sendMessage, threadTarget, uploadAttachment, type Attachment } from "../store";
+import { botMainThreadKey, sendMessage, threadTarget, uploadAttachment, type Attachment } from "../store";
 import { shareMessage, type SharePayload } from "./shareTarget";
 import type { Bot } from "./types";
 
@@ -20,7 +20,8 @@ export async function sendShare({ bot, payload, note, messageId, progress }: {
   messageId: string;
   progress: ShareProgress;
 }): Promise<void> {
-  const threadId = bot.mainThreadId;
+  // A Bot hosted on another machine is addressed through that machine.
+  const threadId = botMainThreadKey(bot);
   if (!threadId) throw new Error("This Bot has no conversation yet");
   const environmentId = threadTarget(threadId).environmentId;
   if (progress.next > progress.files.length) progress.next = progress.files.length;
