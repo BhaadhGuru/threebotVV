@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { Archive, ArrowLeftRight, Bot as BotIcon, BriefcaseBusiness, FolderKanban, CircleCheck, ArrowUp, ArrowDown, RotateCcw, Check, ChevronDown, ChevronRight, ChevronUp, CloudDownload, Copy, Ellipsis, EyeOff, Eye, Folder, FolderInput, FolderPlus, Gauge, Grid2x2Plus, LayoutGrid, ListChecks, LogOut, MailOpen, PanelLeftClose, PanelLeftOpen, Paperclip, Pencil, Pin, PinOff, Plus, Search, Send, Settings as SettingsIcon, Smartphone, Star, Trash2, Users, WandSparkles, Map as MapIcon } from "lucide-react";
 import { useWorkRows } from "./useWorkOverview";
+import { needsYouCount } from "../lib/workOverview";
 import { ProfileSwitcher } from "./ProfileSwitcher";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { Avatar } from "./Avatar";
@@ -309,6 +310,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
       {wide && attention && <button className="mobile-attention pop-in" aria-label={`Jump to the chat needing attention ${attention}`} onClick={jumpToAttention}>Needs attention{attention === "above" ? <ChevronUp size={18} aria-hidden="true" /> : <ChevronDown size={18} aria-hidden="true" />}</button>}
 
       <div ref={list} onScroll={wide ? measureAttention : undefined} className="bot-list scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+        <NeedsYouRow large={wide} />
         <div className={clsx("mb-1 grid gap-1", projectsOn && "grid-cols-2")}>
           {projectsOn && <ProjectsRow large={wide} current={page === "projects"} short />}
           <MapRow large={wide} current={page === "map"} />
@@ -419,13 +421,24 @@ function ProjectsRow({ large, current, short = false }: { large: boolean; curren
   );
 }
 
+/** Shown only while something waits on the user; the compact sidebar puts the count on Work instead. */
+function NeedsYouRow({ large }: { large: boolean }) {
+  const count = needsYouCount(useWorkRows());
+  if (!count) return null;
+  return <button type="button" onClick={openWork} aria-label={`Needs you, ${count}`} aria-keyshortcuts="Meta+I Control+I"
+    className={clsx("mb-1 flex min-w-0 items-center gap-2 rounded-[10px] bg-attention/15 px-3 text-left font-medium text-attention hover:bg-attention/20", large ? "mx-2 min-h-11 w-[calc(100%-16px)] text-[15px]" : "min-h-9 w-full text-[13.5px]")}>
+    <span className="size-2 shrink-0 rounded-full bg-attention" aria-hidden="true" />
+    <span className="min-w-0 flex-1 truncate">Needs you · <span className="tabular-nums">{count}</span></span>
+  </button>;
+}
+
 function WorkRow({ large, compact, current }: { large?: boolean; compact?: boolean; current: boolean }) {
-  const count = useWorkRows().filter((row) => row.group === "needs").length;
+  const count = needsYouCount(useWorkRows());
   return <button type="button" onClick={openWork} aria-label="Work" aria-description={count ? `${count} waiting for you` : undefined} title={compact ? "Work" : undefined} aria-current={current ? "page" : undefined}
     className={clsx("relative flex min-w-0 items-center rounded-[10px] text-left transition-colors", compact ? "mt-2 size-[54px] justify-center" : "col-span-full w-full gap-3 px-2", !compact && (large ? "py-[9px]" : "py-[7px]"), current ? "bg-active" : "hover:bg-hover")}>
     <span className={clsx("grid shrink-0 place-items-center rounded-[12px] text-muted", !compact && "border border-line", large ? "size-11" : "size-9")}><BriefcaseBusiness size={large ? 20 : 17} aria-hidden="true" /></span>
     {!compact && <span className="min-w-0 flex-1 text-[13.5px]">Work</span>}
-    {count > 0 && <span className={clsx("min-w-5 rounded-full bg-attention px-1 py-0.5 text-center text-[11px] font-semibold leading-4 text-app", compact && "absolute top-0 right-0")} aria-hidden="true">{count}</span>}
+    {compact && count > 0 && <span className="absolute top-0 right-0 min-w-5 rounded-full bg-attention px-1 py-0.5 text-center text-[11px] font-semibold leading-4 text-app" aria-hidden="true">{count}</span>}
   </button>;
 }
 

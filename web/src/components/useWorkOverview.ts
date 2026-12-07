@@ -3,7 +3,7 @@ import { api } from "../lib/api";
 import { isProjectEnrichment } from "../lib/threadFamily";
 import { environmentT3, threadKey, threadTarget } from "../lib/t3";
 import type { Machine, Subagent, ThreadShell } from "../lib/types";
-import { recentWork, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
+import { compareWork, recentWork, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
 import { isWorkflowStep } from "../lib/workflowSteps";
 import { loadThreadFamily, useApp, watchThread } from "../store";
 import { scopedShell } from "../store/threadsSlice";
@@ -229,5 +229,5 @@ export function useWorkOverview(open: boolean): WorkRow[] {
       rows.push({ ...common, group: "needs", status: "Needs you", request: { kind: "linked" }, at: agent.updatedAt });
     } else rows.push({ ...common, ...state });
   }
-  return rows.sort((a, b) => (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id));
+  return rows.sort(compareWork);
 }
