@@ -10,12 +10,13 @@ import { Menu, Modal, Pill, RoundButton, type MenuItem } from "./ui";
 import { useUsagePeak } from "./UsagePanel";
 import { UpdatePopover, useUpdateNotice } from "./RemoteAccess";
 import { StarReminder } from "./StarReminder";
-import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botStatus, mainThread, markThreadRead, markThreadUnread, openDialog, openProjects, saveSettings, select, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openBotMap, openWork } from "../store";
+import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openDialog, openProjects, saveSettings, select, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openBotMap, openWork } from "../store";
 import { followBoard, isOpenTask, useBoard } from "../lib/projects";
 import { copyText } from "../lib/t3";
 import { api, signOutTarget } from "../lib/api";
 import { RoomsCompact, RoomsSection } from "./Rooms";
 import { botRole, comparePinnedBots, isPinnedBot } from "../lib/botRoles";
+import { chatOnScreen, isThreadWorking, threadDot, threadNeedsRead, notificationStateSuffix, notificationStateWords, type ChatSurface, type NotificationDot } from "../lib/notificationDots";
 import { availableSections } from "../lib/sections";
 import type { Bot, ThreadShell } from "../lib/types";
 
@@ -41,6 +42,8 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
   const projects = useApp((s) => s.projects);
   const threads = useApp((s) => s.threads);
   const previews = useApp((s) => s.previews);
+  // A routine's quiet pass clears the ink dot once the notifier records it.
+  useApp((s) => s.quietRuns);
   const selected = useApp((s) => s.page === "work" ? null : s.selected);
   const settings = useApp((s) => s.settings);
   const compact = useApp((s) => s.sidebarCompact);
@@ -60,6 +63,28 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
   const [deletingSection, setDeletingSection] = useState<string | null>(null);
   const [sectionBusy, setSectionBusy] = useState(false);
   const page = useApp((s) => s.page);
+  const selectedThreadId = useApp((s) => s.selectedThreadId);
+  const dialog = useApp((s) => s.dialog);
+  const detailsOpen = useApp((s) => s.detailsOpen);
+  const exchangeBotSlug = useApp((s) => s.exchangeBotSlug);
+  const [documentVisible, setDocumentVisible] = useState(() => typeof document === "undefined" || document.visibilityState === "visible");
+  useEffect(() => {
+    const update = () => setDocumentVisible(document.visibilityState === "visible");
+    update();
+    document.addEventListener("visibilitychange", update);
+    window.addEventListener("focus", update);
+    window.addEventListener("blur", update);
+    return () => {
+      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("focus", update);
+      window.removeEventListener("blur", update);
+    };
+  }, []);
+  const surface: ChatSurface = { selected, selectedThreadId, exchangeBotSlug, dialog, detailsOpen, page };
+  const dotFor = (bot: Bot) => {
+    const key = botMainThreadKey(bot), thread = mainThread(bot);
+    return key ? threadDot(thread, { viewed: chatOnScreen(surface, bot, key, { visible: documentVisible, narrow: wide }), quiet: !!thread && quietRoutinePass(thread) }) : null;
+  };
   const projectsOn = useProjectsOn();
   const [, tick] = useState(0);
   useEffect(() => { const timer = setInterval(() => tick((v) => v + 1), 30_000); return () => clearInterval(timer); }, []);
@@ -167,8 +192,11 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
     const mainBotItem: MenuItem = bot.primary
       ? { label: wide ? "Replace Primary Bot…" : "Replace with different Bot", icon: <ArrowLeftRight size={14} />, onSelect: () => openDialog({ kind: "main-bot", intent: { kind: "replace" } }) }
       : { label: "Replace with different Bot", icon: <Star size={14} />, onSelect: () => openDialog({ kind: "main-bot", intent: { kind: "replace" }, initialSlug: bot.slug }) };
-    const unread = botStatus(bot) === "unread";
-    const unreadItem: MenuItem = { label: unread ? wide ? "Mark Read" : "Mark as Read" : "Mark as Unread", icon: unread && wide ? <CircleCheck size={14} /> : <MailOpen size={14} />, onSelect: () => bot.mainThreadId && report(unread ? markThreadRead(bot.mainThreadId) : markThreadUnread(bot.mainThreadId)) };
+    // The same read state as the dot, so a working Bot with an unread reply offers Mark as Read.
+    const shell = mainThread(bot);
+    const unread = !!shell && !quietRoutinePass(shell) && threadNeedsRead(shell);
+    const mainKey = botMainThreadKey(bot);
+    const unreadItem: MenuItem = { label: unread ? wide ? "Mark Read" : "Mark as Read" : "Mark as Unread", icon: unread && wide ? <CircleCheck size={14} /> : <MailOpen size={14} />, onSelect: () => mainKey && report(unread ? markThreadRead(mainKey) : markThreadUnread(mainKey)) };
     const renameItem: MenuItem = { label: "Rename Bot", icon: <Pencil size={14} />, onSelect: () => openDialog({ kind: "rename-bot", slug: bot.slug }) };
     const copyIdItem: MenuItem = {
       label: "Copy conversation ID",
@@ -250,7 +278,10 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
       {[pinned, ...groups.map((g) => g.bots)].filter((group) => group.length).map((group, index) => <div key={index} className="flex flex-col items-center gap-2 border-b border-line py-3 last:border-0">{group.map((bot) => {
         const status = botStatus(bot);
         const role = botRole(bot);
-        return <RosterButton key={bot.slug} title={`${bot.name}${role ? " · " + role : ""}${status === "waiting" ? " · Waiting for you" : ""}`} aria-label={bot.name} aria-description={role ?? undefined} aria-current={selected === bot.slug ? "page" : undefined} onClick={() => select(bot.slug)} onMenu={(event) => openMenu(event, bot)} className={clsx("relative grid size-[54px] place-items-center rounded-[14px]", selected === bot.slug ? "bg-active" : "hover:bg-hover")}><ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} material={bot.material} picture={bot.avatarImage} size={36} role={role} />{(status === "waiting" || status === "unread") && <Dot status={status} className="absolute right-1 bottom-1" />}</RosterButton>;
+        const dot = dotFor(bot);
+        const working = isThreadWorking(mainThread(bot));
+        const state = notificationStateWords(dot, working);
+        return <RosterButton key={bot.slug} title={`${bot.name}${role ? " · " + role : ""}${state ? " · " + state : ""}`} aria-label={`${bot.name}${role ? ", " + role.toLowerCase() : ""}${notificationStateSuffix(dot, working)}`} aria-description={role ?? undefined} aria-current={selected === bot.slug ? "page" : undefined} onClick={() => select(bot.slug)} onMenu={(event) => openMenu(event, bot)} className={clsx("relative grid size-[54px] place-items-center rounded-[14px]", selected === bot.slug ? "bg-active" : "hover:bg-hover")} data-dot={dot?.state} data-working={working || undefined}><ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} material={bot.material} picture={bot.avatarImage} size={36} role={role} />{dot && <SemanticDot dot={dot} className="absolute right-1 bottom-1" />}</RosterButton>;
       })}</div>)}
       <RoomsCompact />
     </div>
@@ -287,19 +318,23 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
             {pinned.map((b) => {
               const st = botStatus(b);
               const role = botRole(b);
+              const dot = dotFor(b);
+              const working = isThreadWorking(mainThread(b));
               return (
                 <div key={b.slug} {...dragProps(b)} className={clsx("relative", dragged?.slug === b.slug && "opacity-40")} data-status={st}>
                 <RosterButton
                   onClick={() => select(b.slug)}
                   onMenu={(e) => openMenu(e, b)}
-                  aria-label={`${b.name}${role ? ", " + role.toLowerCase() : ""}`}
+                  aria-label={`${b.name}${role ? ", " + role.toLowerCase() : ""}${notificationStateSuffix(dot, working)}`}
+                  data-dot={dot?.state}
+                  data-working={working || undefined}
                   className={clsx("pinned-bot flex w-[76px] flex-col items-center gap-1.5 rounded-2xl pt-2.5 pb-2 transition-colors", selected === b.slug ? "bg-active" : "hover:bg-hover")}
                 >
                   <span className="relative">
                     <ActivityAvatar threadId={b.mainThreadId} status={st} quietWaiting={wide} shape={b.shape} color={b.color} material={b.material} picture={b.avatarImage} size={wide ? 52 : 60} role={role} />
-                    {(st === "waiting" || (!wide && st === "unread")) && <Dot status={st} className="absolute -top-0.5 -right-0.5" />}
+                    {dot && <SemanticDot dot={dot} className="absolute -top-0.5 -right-0.5" />}
                   </span>
-                  <span className="pinned-name w-full truncate px-1 text-center text-[12px] text-fg/90">{b.name}{wide && st === "unread" && <Dot status={st} className="ml-1.5 inline-block align-middle" />}{role && <span className="pinned-role-label block text-[10px] text-muted">{role}</span>}</span>
+                  <span className="pinned-name w-full truncate px-1 text-center text-[12px] text-fg/90">{b.name}{role && <span className="pinned-role-label block text-[10px] text-muted">{role}</span>}</span>
                 </RosterButton>
                 <button aria-label={`Options for ${b.name}`} title={`Options for ${b.name}`} onClick={(event) => openMenu(event, b)} className="absolute -top-1 right-0 grid size-7 place-items-center rounded-full bg-sidebar text-muted hover:bg-hover"><Ellipsis size={16} /></button>
                 </div>
@@ -324,7 +359,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
               </RosterButton>
             )}
             {!collapsed[g.name] && !g.bots.length && <p className="section-empty px-2.5 py-2 text-[13px] text-muted">{dragged ? "Drag Bots here" : "No chats"}</p>}
-            {!collapsed[g.name] && g.bots.map((b) => <div key={b.slug} {...dragProps(b)} className={clsx(dragged?.slug === b.slug && "opacity-40")}><BotRow large={wide} bot={b} selected={selected === b.slug} onMenu={openMenu} /></div>)}
+            {!collapsed[g.name] && g.bots.map((b) => <div key={b.slug} {...dragProps(b)} className={clsx(dragged?.slug === b.slug && "opacity-40")}><BotRow large={wide} visible={documentVisible} bot={b} selected={selected === b.slug} onMenu={openMenu} /></div>)}
           </div>
         ))}
 
@@ -345,7 +380,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
               Hidden Bots {hidden.length}
               <ChevronRight size={12} className={clsx("transition", showHidden && "rotate-90")} />
             </button>
-            {showHidden && hidden.map((b) => <BotRow key={b.slug} large={wide} bot={b} selected={selected === b.slug} onMenu={openMenu} />)}
+            {showHidden && hidden.map((b) => <BotRow key={b.slug} large={wide} visible={documentVisible} bot={b} selected={selected === b.slug} onMenu={openMenu} />)}
           </div>
         )}
       </div>
@@ -402,30 +437,39 @@ function MapRow({ large, current }: { large: boolean; current: boolean }) {
   );
 }
 
-function Dot({ status, className }: { status: BotStatus; className?: string }) {
-  return <span className={clsx("size-2 rounded-full ring-2 ring-[var(--bg-sidebar)]", status === "waiting" ? "bg-attention" : "bg-accent", className)} />;
+function SemanticDot({ dot, className }: { dot: NotificationDot; className?: string }) {
+  return <span className={clsx("semantic-dot row-status", className)} data-dot={dot.state} data-seen={dot.seen ? "true" : undefined} aria-hidden="true" />;
 }
 
-function BotRow({ bot, selected, onMenu, large }: { large: boolean; bot: Bot; selected: boolean; onMenu: (e: MenuPoint, b: Bot) => void }) {
+function BotRow({ bot, selected, onMenu, large, visible }: { large: boolean; visible: boolean; bot: Bot; selected: boolean; onMenu: (e: MenuPoint, b: Bot) => void }) {
   useApp((s) => s.threads[bot.mainThreadId ?? ""]);
   const st = botStatus(bot);
-  const marked = st === "working" || st === "waiting" || st === "unread";
   useApp((s) => s.previews[bot.mainThreadId ?? ""]);
   const p = preview(bot, st);
+  const thread = useApp((s) => mainThread(bot, s));
+  const key = botMainThreadKey(bot);
+  const viewed = useApp((s) => key ? chatOnScreen(s, bot, key, { visible, narrow: large }) : false);
+  const quiet = useApp((s) => !!thread && quietRoutinePass(thread, s));
+  const dot = threadDot(thread, { viewed, quiet });
+  const working = isThreadWorking(thread);
   return (
-    <div className="roster-row relative" data-status={st}>
+    <div className="roster-row relative" data-status={st} data-dot={dot?.state} data-working={working || undefined}>
     <RosterButton
-      aria-label={`Chat with ${bot.name}${st === "unread" ? ", unread" : st === "waiting" ? ", waiting for you" : ""}`}
+      aria-label={`Chat with ${bot.name}${notificationStateSuffix(dot, working)}`}
       onClick={() => select(bot.slug)}
       onMenu={(e) => onMenu(e, bot)}
       className={clsx("bot-row flex w-full items-center gap-3 rounded-[10px] px-2 py-[9px] text-left transition-colors", selected ? "bg-active" : "hover:bg-hover")}
     >
       <ActivityAvatar threadId={bot.mainThreadId} status={st} quietWaiting={large} shape={bot.shape} color={bot.color} material={bot.material} picture={bot.avatarImage} size={large ? 44 : 36} />
-      <span className={clsx("min-w-0 flex-1", !marked && "pr-7")}>
+      <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2"><span className="bot-row-name block min-w-0 flex-1 truncate text-[13.5px] leading-5 text-fg">{bot.name}</span><span className="bot-row-time hidden shrink-0 text-[12px] text-faint">{messageDate(p.at ?? undefined)}</span></span>
         <span className={clsx("bot-row-preview flex min-w-0 items-center gap-1.5 text-[12.5px] leading-[18px]", p.tone === "attention" ? "text-attention" : "text-muted")}>{p.icon && <PreviewIcon>{p.icon}</PreviewIcon>}<span className="min-w-0 truncate">{p.text}</span></span>
       </span>
-      {st === "working" ? <span className="working-dots row-status" aria-hidden="true"><i /><i /><i /></span> : marked && <span className={clsx("row-status size-2 shrink-0 rounded-full", st === "waiting" ? "bg-attention" : "bg-accent")} />}
+      {/* The spinner and the semantic dot have separate slots: both can apply at once. */}
+      <span className="row-indicators">
+        {working && <span className="working-dots row-status" data-working="true" aria-hidden="true"><i /><i /><i /></span>}
+        <span className="row-dot-slot">{dot && <SemanticDot dot={dot} />}</span>
+      </span>
     </RosterButton>
     <button aria-label={`Options for ${bot.name}`} title={`Options for ${bot.name}`} onClick={(event) => onMenu(event, bot)} className="row-options absolute top-1/2 right-1 grid size-7 -translate-y-1/2 place-items-center rounded-full text-muted hover:bg-hover"><Ellipsis size={16} /></button>
     </div>

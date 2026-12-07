@@ -9,7 +9,9 @@ import { useAutoUpdateNotice } from "./components/RemoteAccess";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Modal, Pill, Spinner } from "./components/ui";
-import { boot, botMainThreadKey, botStatus, machineOf, openDialog, select, setDetailsOpen, setMainBot, setSidebarCompact, updateBot, useApp, useProjectsOn, type MainBotIntent } from "./store";
+import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openDialog, select, setDetailsOpen, setMainBot, setSidebarCompact, updateBot, useApp, useProjectsOn, type MainBotIntent } from "./store";
+import { appBadgeCount, syncAppBadge } from "./lib/notification";
+import { threadDot } from "./lib/notificationDots";
 import { api } from "./lib/api";
 import { comparePinnedBots, isPinnedBot } from "./lib/botRoles";
 import { MOBILE_LAYOUT_QUERY } from "./lib/layout";
@@ -127,6 +129,8 @@ function useTitleBadge() {
   useEffect(() => {
     const n = Object.values(bots).filter((b) => !b.hidden && ["unread", "waiting"].includes(botStatus(b))).length;
     document.title = n ? `(${n}) Threebot` : "Threebot";
+    // The PWA icon badge is for what needs a person (amber) only: unread replies and routine noise stay out.
+    syncAppBadge(appBadgeCount(Object.values(bots).filter((bot) => !bot.hidden).map((bot) => threadDot(mainThread(bot)))));
   }, [bots, threads, previews, quietRuns]);
 }
 
