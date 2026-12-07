@@ -2,6 +2,7 @@
 import { MAX_WS_PAYLOAD } from "./ws-limits.mts";
 import { createDevServerScanner, forViewer, viewerReach } from "./dev-servers.mts";
 import { detectStuckThread, type WatchdogSignal } from "./watchdog.mts";
+import { ARCHIVE_MAX_UPLOAD_BYTES, exportBotArchive, validateBotArchive, archiveRename } from "./bot-archive.mts";
 import { createCloudTranscription, LIVE_CONNECT_MS, MAX_AUDIO_BYTES, MAX_LIVE_FRAME_BYTES, relayLiveDictation } from "./cloud-transcription.mts";
 import http, { type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from "node:net";
@@ -1090,7 +1091,15 @@ function startMemoryWatcher() {
   const fallback = setInterval(() => void reconcile(), process.platform === "win32" ? 3_000 : 60_000);
   fallback.unref();
 }
-async function createBot(input: NewBot) {
+const importingSlugs = new Set<string>();
+let botCreateQueue: Promise<unknown> = Promise.resolve();
+function withBotCreateLock<T>(fn: () => Promise<T>): Promise<T> {
+  const result = botCreateQueue.then(fn);
+  botCreateQueue = result.catch(() => {});
+  return result;
+}
+async function createBot(input: NewBot) { return withBotCreateLock(() => createBotUnlocked(input)); }
+async function createBotUnlocked(input: NewBot, seed?: (bot: Bot) => Promise<void>) {
   input = objectAvatarPatch(colorPatch(input));
   // Validate before the folder exists: a too-long seed must not leave an orphan Bot behind.
   if (typeof input.instructions === "string" && input.instructions.trim()) {
@@ -1102,64 +1111,73 @@ async function createBot(input: NewBot) {
   const picture = input.avatarImage == null ? null : await decodeAvatarImage(input.avatarImage);
   const slug = await freeSlug(input.name ?? "bot");
   const dir = botDir(slug);
-  await fs.mkdir(path.join(dir, "memory"), { recursive: true });
-  await fs.mkdir(path.join(dir, "library"), { recursive: true });
-  const mem = path.join(dir, "memory", "MEMORY.md");
-  if (!existsSync(mem)) await fs.writeFile(mem, `# ${input.name} memory\n\n`);
-  const log = path.join(dir, "memory", "log.md");
-  if (!existsSync(log)) await fs.writeFile(log, `# Work log\n\n`);
-  const shared = path.join(appDir, "shared-memory.md");
-  if (!existsSync(shared)) await fs.writeFile(shared, "# Shared facts (all Bots)\n\n");
-  const bot = await mainBots.save(slug, {
-    name: input.name,
-    label: input.label ?? "",
-    shape: input.shape ?? "sphere",
-    color: input.color ?? "teal",
-    ...(input.material !== undefined ? { material: input.material } : {}),
-    ...(input.avatarDefinition ? { avatarDefinition: input.avatarDefinition } : {}),
-    ...(picture ? { avatarImage: await storeAvatarImage({ workspaceRoot: dir, slug }, picture) } : {}),
-    section: input.section ?? null,
-    pinned: Boolean(input.pinned),
-    hidden: false,
-    primary: Boolean(input.primary),
-    notifications: true,
-    projectId: null,
-    mainThreadId: null,
-    model: input.model ?? null,
-    createdAt: new Date().toISOString(),
-  }, { create: true });
-  // The Bot's folder and managed block exist now; seed the owner's part before T3 starts a session.
-  if (typeof input.instructions === "string" && input.instructions.trim()) await writeBotInstructions(bot, input.instructions);
-  // Make the Bot folder a Git repo with an initial commit so T3's native ThreadHandoff works out of the box.
-  await ensureBotGitRepo(dir).catch(() => {});
-  const targetEnv = typeof (input as { environmentId?: unknown }).environmentId === "string"
-    ? String((input as { environmentId?: unknown }).environmentId).trim()
-    : "";
-  const localId = await localEnvironmentId().catch(() => null);
-  if (targetEnv && targetEnv !== "local" && targetEnv !== localId) {
-    const { machines: list } = await machines.list({ maxAge: 5_000 });
-    const settings = await settingsOrDefaults();
-    const runtimeMode = settings.autoReview === false ? "full-access" : "auto";
-    const remote = await createRemoteBotOnEnvironment({
-      pool: environmentPool,
-      targetEnvironmentId: targetEnv,
-      bot: { name: bot.name },
-      modelSelection: bot.model ?? settings.defaultModel,
-      runtimeMode,
-      workspaceRoot: dir,
-      machines: list,
-    });
-    const updated = await saveBot(slug, remotePlacementPatch({
-      environmentId: targetEnv,
-      projectId: remote.projectId,
-      mainThreadId: remote.mainThreadId,
-      policy: "portable",
-    }));
-    await writeMcpConfig(dir, slug, undefined, updated.executorApproval, { environmentId: targetEnv, projectId: remote.projectId }).catch(() => {});
-    return updated;
+  if (seed) { await fs.mkdir(dir); importingSlugs.add(slug); } // Reserve the destination before exposing metadata.
+  try {
+    await fs.mkdir(path.join(dir, "memory"), { recursive: true });
+    await fs.mkdir(path.join(dir, "library"), { recursive: true });
+    const mem = path.join(dir, "memory", "MEMORY.md");
+    if (!existsSync(mem)) await fs.writeFile(mem, `# ${input.name} memory\n\n`);
+    const log = path.join(dir, "memory", "log.md");
+    if (!existsSync(log)) await fs.writeFile(log, `# Work log\n\n`);
+    const shared = path.join(appDir, "shared-memory.md");
+    if (!existsSync(shared)) await fs.writeFile(shared, "# Shared facts (all Bots)\n\n");
+    const bot = await mainBots.save(slug, {
+      name: input.name,
+      label: input.label ?? "",
+      shape: input.shape ?? "sphere",
+      color: input.color ?? "teal",
+      ...(input.material !== undefined ? { material: input.material } : {}),
+      ...(input.avatarDefinition ? { avatarDefinition: input.avatarDefinition } : {}),
+      ...(picture ? { avatarImage: await storeAvatarImage({ workspaceRoot: dir, slug }, picture) } : {}),
+      section: input.section ?? null,
+      pinned: Boolean(input.pinned),
+      hidden: false,
+      primary: Boolean(input.primary),
+      notifications: true,
+      projectId: null,
+      mainThreadId: null,
+      model: input.model ?? null,
+      createdAt: new Date().toISOString(),
+    }, { create: true });
+    // The Bot's folder and managed block exist now; seed the owner's part before T3 starts a session.
+    if (typeof input.instructions === "string" && input.instructions.trim()) await writeBotInstructions(bot, input.instructions);
+    // Make the Bot folder a Git repo with an initial commit so T3's native ThreadHandoff works out of the box.
+    await ensureBotGitRepo(dir).catch(() => {});
+    const targetEnv = typeof (input as { environmentId?: unknown }).environmentId === "string"
+      ? String((input as { environmentId?: unknown }).environmentId).trim()
+      : "";
+    const localId = await localEnvironmentId().catch(() => null);
+    if (targetEnv && targetEnv !== "local" && targetEnv !== localId) {
+      const { machines: list } = await machines.list({ maxAge: 5_000 });
+      const settings = await settingsOrDefaults();
+      const runtimeMode = settings.autoReview === false ? "full-access" : "auto";
+      const remote = await createRemoteBotOnEnvironment({
+        pool: environmentPool,
+        targetEnvironmentId: targetEnv,
+        bot: { name: bot.name },
+        modelSelection: bot.model ?? settings.defaultModel,
+        runtimeMode,
+        workspaceRoot: dir,
+        machines: list,
+      });
+      const updated = await saveBot(slug, remotePlacementPatch({
+        environmentId: targetEnv,
+        projectId: remote.projectId,
+        mainThreadId: remote.mainThreadId,
+        policy: "portable",
+      }));
+      await writeMcpConfig(dir, slug, undefined, updated.executorApproval, { environmentId: targetEnv, projectId: remote.projectId }).catch(() => {});
+      return updated;
+    }
+    // Skills and memory land before the provisioner sees the Bot, so T3 never starts on a half-copied skill.
+    if (seed) { await seed(bot); importingSlugs.delete(slug); }
+    await provisioner?.runNow();
+    return (await getBot(slug)) ?? bot;
+  } catch (error) {
+    // The reservation holds until the folder is gone, so nothing picks up a half-removed Bot.
+    if (seed) { await fs.rm(dir, { recursive: true, force: true }).finally(() => importingSlugs.delete(slug)); }
+    throw error;
   }
-  await provisioner?.runNow();
-  return (await getBot(slug)) ?? bot;
 }
 /** A slug no Bot uses yet: not a folder in BOTS_ROOT, and not a Bot made from a project. */
 async function freeSlug(name: string) {
@@ -1951,6 +1969,46 @@ const server = http.createServer(async (req, res) => {
       requireJson(req);
       return send(res, 200, await threadMeta.addVoiceCall(await readBody(req)));
     }
+    const exportMatch = /^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/export$/.exec(p);
+    if (exportMatch && req.method === "GET") {
+      const bot = await getBot(exportMatch[1]);
+      if (!bot) return send(res, 404, { error: "Bot not found" });
+      // A Bot hosted on another machine keeps its files there; a copy from here would be stale.
+      const hostedOn = bot.environmentId ?? "local";
+      if (hostedOn !== "local" && hostedOn !== (await localEnvironmentId().catch(() => null))) return send(res, 409, { error: "Export this Bot from the machine that hosts it." });
+      const archive = await exportBotArchive(bot);
+      return send(res, 200, archive.bytes, { "content-type": "application/zip", "content-disposition": `attachment; filename="${bot.slug}.zip"`, "cache-control": "no-store" });
+    }
+    if ((p === "/api/bots/import/preview" || p === "/api/bots/import") && req.method === "POST") {
+      if (!/^application\/zip\b/i.test(String(req.headers["content-type"] ?? ""))) return send(res, 415, { error: "Choose a ZIP file." });
+      const { preview, files } = await validateBotArchive(await readRaw(req, ARCHIVE_MAX_UPLOAD_BYTES));
+      const suggest = async (requested: string) => {
+        const taken = new Set((await listBots()).map(bot => bot.name.toLocaleLowerCase()));
+        let name = requested, n = 2;
+        while (taken.has(name.toLocaleLowerCase())) {
+          const suffix = ` ${n++}`;
+          name = requested.slice(0, 100 - suffix.length).trimEnd() + suffix;
+        }
+        return name;
+      };
+      if (p.endsWith("/preview")) return send(res, 200, { ...preview, name: await suggest(preview.name) }, { "cache-control": "no-store" });
+      const requested = (url.searchParams.get("name") ?? preview.name).trim();
+      if (!requested || requested.length > 100) return send(res, 400, { error: "Enter a Bot name of at most 100 characters." });
+      const created = await withBotCreateLock(async () => createBotUnlocked({ name: await suggest(requested), label: preview.label, shape: preview.shape, color: preview.color, material: preview.material, avatarDefinition: preview.avatarDefinition, avatarImage: preview.avatarImage, instructions: preview.instructions }, async bot => {
+        const install = async (rel: string, data: Buffer) => {
+          const dest = path.join(bot.workspaceRoot, ...rel.split("/"));
+          await fs.mkdir(path.dirname(dest), { recursive: true });
+          const temp = `${dest}.import-${randomUUID()}`;
+          await fs.writeFile(temp, data, { flag: "wx", mode: 0o600 });
+          await archiveRename(temp, dest);
+        };
+        await install("memory/MEMORY.md", Buffer.from(preview.memory));
+        for (const [name, data] of files) if ([".agents/skills/", ".claude/skills/", ".codex/skills/"].some(root => name.startsWith(root))) await install(name, data);
+      }));
+      events.emit("bots", { action: "created", slug: created.slug });
+      if (!created.mainThreadId) preview.report.warnings.push("The Bot was created, but its conversation has not started. Check the T3 connection.");
+      return send(res, 200, { bot: created, report: preview.report }, { "cache-control": "no-store" });
+    }
     if (await botRoutes().handle(req, res, url)) return;
     if (p.startsWith("/api/")) return send(res, 404, { error: "not found" });
 
@@ -2174,7 +2232,7 @@ function codingWorkPatch(value: unknown): CodingWork | null {
   return { preferred: machine(work.preferred), fallback: machine(work.fallback) };
 }
 
-const provisioner = remoteOnly ? null : startProvisioner({ t3Url: cfg.t3Url, token, beforeRequest: checkProfileT3, listBots, saveBot, getSettings: settingsOrDefaults, writeInstructions: writeBotInstructions, localEnvironmentId });
+const provisioner = remoteOnly ? null : startProvisioner({ t3Url: cfg.t3Url, token, beforeRequest: checkProfileT3, listBots: async () => (await listBots()).filter(bot => !importingSlugs.has(bot.slug)), saveBot, getSettings: settingsOrDefaults, writeInstructions: writeBotInstructions, localEnvironmentId });
 
 // T3 settles a thread after a week idle; the threads Threebot owns stay active. A new thread is
 // caught within the hour, long before it could settle.
