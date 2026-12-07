@@ -118,7 +118,7 @@ export function createBotRoutes({
   });
 
   router.get("/api/bots", async ({ res }) => {
-    return send(res, 200, { bots: await listBots() }, { "cache-control": "no-store" });
+    return send(res, 200, { bots: await listBots() }, { "cache-control": "private, no-cache" });
   });
 
   router.get("/api/memory", async ({ res, url }) => {
@@ -134,10 +134,10 @@ export function createBotRoutes({
     catch { return send(res, 400, { error: "Invalid path" }); }
     const bot = await getBot(slug);
     if (!bot) return send(res, 404, { error: "Bot not found" });
-    if (name === undefined) return send(res, 200, { notes: await listMemoryNotes(bot.dataDir) }, { "cache-control": "no-store" });
+    if (name === undefined) return send(res, 200, { notes: await listMemoryNotes(bot.dataDir) }, { "cache-control": "private, no-cache" });
     const text = await readMemoryNote(bot.dataDir, name);
     if (text === null) return send(res, 404, { error: "Note not found" });
-    return send(res, 200, { name, text }, { "cache-control": "no-store" });
+    return send(res, 200, { name, text }, { "cache-control": "private, no-cache" });
   });
 
   router.post("/api/memory/tidy", async ({ req, res }) => {
@@ -198,7 +198,7 @@ export function createBotRoutes({
   });
 
   router.get("/api/bot-identities", async ({ res }) => {
-    return send(res, 200, { bots: await archivedBotIdentities(path.join(appDir, "trash")) }, { "cache-control": "no-store" });
+    return send(res, 200, { bots: await archivedBotIdentities(path.join(appDir, "trash")) }, { "cache-control": "private, no-cache" });
   });
 
   router.post("/api/bots", async ({ req, res }) => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, utimes } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -52,7 +52,7 @@ async function startGateway(t3Url = "http://127.0.0.1:1") {
     child.once("exit", (code) => reject(new Error(`gateway exited ${code}`)));
   });
   return {
-    port, tailnet, bundle, tiny, png, mp4,
+    port, tailnet, bundle, tiny, png, mp4, root,
     stop: async () => { child.removeAllListeners("exit"); child.kill(); await once(child, "exit").catch(() => {}); await rm(root, { recursive: true, force: true }); },
   };
 }
@@ -154,6 +154,73 @@ describe("static responses are compressed for clients that ask", () => {
     assert.equal(first.headers["content-encoding"], "br");
     assert.match(brotliDecompressSync(first.body).toString("utf8"), /<title>app<\/title>/);
     assert.deepEqual(second.body, first.body);
+  });
+
+  test("a rebuilt file misses the encoded cache even at the same size", async () => {
+    const file = path.join(gateway.root, "dist/assets/rebuilt.js");
+    const v1 = Buffer.from("export const version = 'one';\n".repeat(200));
+    const v2 = Buffer.from("export const version = 'two';\n".repeat(200));
+    assert.equal(v1.length, v2.length);
+    await writeFile(file, v1);
+    await utimes(file, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+    const first = await request(gateway.port, "/assets/rebuilt.js", { "accept-encoding": "br" });
+    assert.deepEqual(brotliDecompressSync(first.body), v1);
+    assert.deepEqual((await request(gateway.port, "/assets/rebuilt.js", { "accept-encoding": "br" })).body, first.body);
+    await writeFile(file, v2);
+    await utimes(file, new Date(1_700_000_100_000), new Date(1_700_000_100_000));
+    assert.deepEqual(brotliDecompressSync((await request(gateway.port, "/assets/rebuilt.js", { "accept-encoding": "br" })).body), v2);
+  });
+});
+
+describe("Bot lists are compressed and revalidate with an ETag", () => {
+  let gateway: Awaited<ReturnType<typeof startGateway>>;
+  const me = { "tailscale-user-login": "me@example.com" };
+  const writeBot = async (slug: string, meta: Record<string, unknown>) => {
+    await mkdir(path.join(gateway.root, "bots", slug, ".bot"), { recursive: true });
+    await writeFile(path.join(gateway.root, "bots", slug, ".bot", "bot.json"), JSON.stringify({ createdAt: `2026-01-01T00:00:${slug.slice(-2)}Z`, brief: "A generic helper. ".repeat(20), ...meta }));
+  };
+  before(async () => {
+    gateway = await startGateway();
+    for (let i = 10; i < 20; i++) await writeBot(`bot-${i}`, { name: `Bot ${i}` });
+  });
+  after(() => gateway.stop());
+
+  test("/api/bots is compressed, tagged, and a matching If-None-Match gets an empty 304", async () => {
+    const first = await request(gateway.tailnet, "/api/bots", { ...me, "accept-encoding": "gzip, br" });
+    assert.equal(first.status, 200);
+    assert.equal(first.headers["content-encoding"], "br");
+    assert.equal(first.headers.vary, "Accept-Encoding");
+    assert.equal(first.headers["cache-control"], "private, no-cache");
+    assert.equal(first.headers["x-content-type-options"], "nosniff");
+    const { bots } = JSON.parse(brotliDecompressSync(first.body).toString());
+    assert.equal(bots.length, 10);
+    const etag = String(first.headers.etag);
+    assert.match(etag, /^W\//);
+
+    const again = await request(gateway.tailnet, "/api/bots", { ...me, "accept-encoding": "gzip, br", "if-none-match": etag });
+    assert.equal(again.status, 304);
+    assert.equal(again.body.length, 0);
+    assert.equal(again.headers.etag, etag);
+  });
+
+  test("a Bot renaming itself on disk changes the tag and the next answer at once", async () => {
+    const first = await request(gateway.tailnet, "/api/bots", me);
+    const etag = String(first.headers.etag);
+    await writeBot("bot-12", { name: "Renamed Twelve", avatarImage: "fresh.png" });
+    const next = await request(gateway.tailnet, "/api/bots", { ...me, "if-none-match": etag });
+    assert.equal(next.status, 200);
+    assert.notEqual(next.headers.etag, etag);
+    const renamed = JSON.parse(next.body.toString()).bots.find((bot: { slug: string }) => bot.slug === "bot-12");
+    assert.equal(renamed.name, "Renamed Twelve");
+    assert.equal(renamed.avatarImage, "fresh.png");
+  });
+
+  test("/api/settings revalidates, and logins are still required", async () => {
+    const settings = await request(gateway.tailnet, "/api/settings", me);
+    assert.equal(settings.status, 200);
+    assert.equal(settings.headers["cache-control"], "private, no-cache");
+    assert.equal((await request(gateway.tailnet, "/api/settings", { ...me, "if-none-match": String(settings.headers.etag) })).status, 304);
+    assert.equal((await request(gateway.tailnet, "/api/bots", { "if-none-match": String(settings.headers.etag) })).status, 401);
   });
 });
 
