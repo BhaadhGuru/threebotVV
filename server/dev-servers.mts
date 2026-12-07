@@ -109,8 +109,10 @@ export async function macListeners(within: (cwd: string) => boolean = () => true
   return rows.flatMap((row) => { const cwd = cwds.get(row.pid); return cwd && within(cwd) ? [{ ...row, cwd }] : []; });
 }
 
+/** Container and VM bridges only reach this machine's own guests, never another device on the LAN. */
+const VIRTUAL = /^(utun|docker|br-|veth|virbr|vmnet|vboxnet|cni|flannel|lxc|lxd|podman|kube)/i;
 export function systemInterfaces(): ServerInterface[] {
-  return Object.entries(networkInterfaces()).flatMap(([name, entries]) => (entries ?? []).filter((entry) => !entry.internal && !entry.address.includes("%") && !/^fe80:/i.test(entry.address) && !/^utun/i.test(name))
+  return Object.entries(networkInterfaces()).flatMap(([name, entries]) => (entries ?? []).filter((entry) => !entry.internal && !entry.address.includes("%") && !/^fe80:/i.test(entry.address) && !VIRTUAL.test(name))
     .map((entry) => ({ address: entry.address, kind: /^tailscale/i.test(name) ? "tailscale" as const : "lan" as const })));
 }
 
