@@ -241,6 +241,25 @@ test('a proposed server is verified without saving, and a disabled one skips the
   await assert.rejects(mcp.verify('docs', { enabled: false, url: 'ftp://docs.test/mcp' }), /http/);
 });
 
+test('a server for another machine is not probed from this one', async () => {
+  const store = { mcpServers: {} };
+  const mcp = createMcpServers({
+    rpc: async (tag) => (tag === 'server.getSettings' ? store : {}),
+    envRpc: async (_env, tag) => (tag === 'server.getSettings' ? store : {}),
+    mcpTool: async () => ({}),
+    directMachines: async () => [{ environmentId: 'env-nas', label: 'NAS', local: false, route: 'direct', status: 'online' }],
+  });
+  // A command that would fail here if it ran: it is that machine's, so it is only validated and skipped.
+  const result = await mcp.verify('tool', { command: 'threebot-command-that-does-not-exist' }, undefined, 'env-nas');
+  assert.equal(result.status, 'skipped');
+  assert.match(String((result as any).message), /another machine/);
+  await assert.rejects(mcp.verify('tool', { command: 'x', env: { TOKEN: { stored: true } } }, undefined, 'env-nas'), /No secret is stored/);
+  // This machine's own environment id still runs the real handshake.
+  const local = createMcpServers({ rpc: async (tag) => (tag === 'server.getSettings' ? store : {}), envRpc: async (_env, tag) => (tag === 'server.getSettings' ? store : {}), mcpTool: async () => ({}),
+    directMachines: async () => [{ environmentId: 'env-mac', label: 'Mac', local: true, route: 'local', status: 'online' }] });
+  await assert.rejects(local.verify('tool', { command: 'threebot-command-that-does-not-exist' }, undefined, 'env-mac'), /Couldn't start the command/);
+});
+
 test('the verify route stages the proposed input and answers without an MCP change event', async () => {
   const calls: any[] = [];
   const sent: any[] = [];

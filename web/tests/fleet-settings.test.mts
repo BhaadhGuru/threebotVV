@@ -156,7 +156,9 @@ test("a second machine adds the switcher, and every change goes to the machine t
   assert.ok(document.body.textContent!.includes("Add an MCP server on NAS"));
   await type(document.querySelector<HTMLInputElement>('input[placeholder="work-docs"]')!, "notes");
   await type(document.querySelector<HTMLInputElement>('input[placeholder="https://example.com/mcp"]')!, "https://notes.invalid/mcp");
-  await click(byText("button", "Save"));
+  await click(byText("button", "Verify & save"));
+  // The check is asked of the machine the server is for, which skips it there rather than probing from here.
+  assert.deepEqual(writes().at(-2), ["POST", "/api/mcp/verify?environmentId=env-nas", { name: "notes", input: { enabled: true, url: "https://notes.invalid/mcp", headers: {} } }]);
   assert.deepEqual(writes().at(-1), ["PUT", "/api/mcp/servers/notes?environmentId=env-nas", { enabled: true, url: "https://notes.invalid/mcp", headers: {} }]);
   assert.deepEqual(rows(), ["files", "mail", "notes", "wiki"]);
 

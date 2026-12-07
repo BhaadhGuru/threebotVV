@@ -55,9 +55,18 @@ const ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 const object = (value: unknown): value is Record<string, any> => value !== null && typeof value === "object" && !Array.isArray(value);
 const describeTimeout = (timeoutMs: number) => (timeoutMs >= 1000 ? `${Math.round(timeoutMs / 100) / 10}s` : `${timeoutMs}ms`);
 
-/** `${NAME}` comes from the gateway's environment, like T3 does for a plain value. Missing stays literal. */
+/**
+ * The gateway's own credentials (T3's token, the app password, webhook and Bot MCP tokens, the vault) are
+ * not the user's to hand a server: T3 would never give them to one, so a test doesn't either.
+ */
+const GATEWAY_ONLY = /^(T3_|THREEBOT_|BOT_|VAULT_|CF_ACCESS_|VAPID_)/i;
+export function serverEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === "string" && !GATEWAY_ONLY.test(entry[0])));
+}
+
+/** `${NAME}` comes from the environment, like T3 does for a plain value, but never a gateway credential. Missing stays literal. */
 function expand(value: string) {
-  return value.replace(ENV_REFERENCE, (whole, name: string) => process.env[name] ?? whole);
+  return value.replace(ENV_REFERENCE, (whole, name: string) => (GATEWAY_ONLY.test(name) ? undefined : process.env[name]) ?? whole);
 }
 
 /** Plain values are usable; stored ones only when the caller supplied them. Values never leave this module. */
@@ -274,7 +283,7 @@ function resolveWindowsCommand(command: string, env: NodeJS.ProcessEnv): string 
 }
 
 async function verifyStdio(server: VerifyServer, env: Record<string, string>, withheld: string[], timeoutMs: number, spawnImpl: typeof spawn): Promise<VerifyReport> {
-  const fullEnv = { ...process.env, ...env };
+  const fullEnv = { ...serverEnvironment(), ...env };
   // Windows starts npm's .cmd shims only through cmd.exe; resolve via PATH/PATHEXT first so missing
   // commands fail as spawn (not cmd.exe exit 1) and .exe binaries avoid an unnecessary shell wrapper.
   let command = server.command!, args = [...(server.args ?? [])], viaCmd = false;

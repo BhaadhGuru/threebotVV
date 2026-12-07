@@ -14,6 +14,7 @@ const STDIO_FIXTURE = String.raw`
 const fs = require('node:fs');
 const readline = require('node:readline');
 const mode = process.env.FIXTURE_MODE || 'ok';
+if (mode === 'no-gateway-env' && (process.env.T3_TOKEN || process.env.BOT_PASSWORD)) process.exit(5);
 if (mode === 'crash') { console.error('failed near ${SECRET}'); process.exit(7); }
 if (mode === 'hang') { fs.writeFileSync(process.env.PID_FILE, String(process.pid)); setInterval(() => {}, 1000); }
 const rl = readline.createInterface({ input: process.stdin });
@@ -253,4 +254,18 @@ test('a malformed URL or unreachable host is refused before or without leaking i
       return true;
     });
   }
+});
+
+test("the gateway's own credentials never reach a tested server", async (t) => {
+  const saved = { T3_TOKEN: process.env.T3_TOKEN, BOT_PASSWORD: process.env.BOT_PASSWORD, THREEBOT_VERIFY_OK: process.env.THREEBOT_VERIFY_OK };
+  process.env.T3_TOKEN = SECRET; process.env.BOT_PASSWORD = SECRET;
+  t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  const fixture = await stdioFixture(t);
+  // The child would exit 5 if it saw either one.
+  assert.equal((await verifyMcpServer({ command: process.execPath, args: [fixture], env: { FIXTURE_MODE: 'no-gateway-env' } })).status, 'ok');
+  // A header can't pull them in through ${...} either: the reference stays literal.
+  const { url, requests } = await httpFixture(t);
+  await verifyMcpServer({ url, headers: { Authorization: 'Bearer ${T3_TOKEN}', 'X-Pass': '${BOT_PASSWORD}' } });
+  assert.equal(requests[0].headers.authorization, 'Bearer ${T3_TOKEN}');
+  assert.equal(requests[0].headers['x-pass'], '${BOT_PASSWORD}');
 });
