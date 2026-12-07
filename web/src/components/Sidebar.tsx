@@ -10,7 +10,7 @@ import { Menu, Modal, Pill, RoundButton, type MenuItem } from "./ui";
 import { useUsagePeak } from "./UsagePanel";
 import { UpdatePopover, useUpdateNotice } from "./RemoteAccess";
 import { StarReminder } from "./StarReminder";
-import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openDialog, openProjects, saveSettings, select, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openBotMap, openWork } from "../store";
+import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openDialog, openProjects, prefetchBotThread, saveSettings, select, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openBotMap, openWork } from "../store";
 import { followBoard, isOpenTask, useBoard } from "../lib/projects";
 import { copyText } from "../lib/t3";
 import { api, signOutTarget } from "../lib/api";
@@ -18,6 +18,7 @@ import { RoomsCompact, RoomsSection } from "./Rooms";
 import { botRole, comparePinnedBots, isPinnedBot } from "../lib/botRoles";
 import { chatOnScreen, isThreadWorking, threadDot, threadNeedsRead, notificationStateSuffix, notificationStateWords, type ChatSurface, type NotificationDot } from "../lib/notificationDots";
 import { availableSections } from "../lib/sections";
+import { prefetchIntent } from "../lib/prefetchIntent";
 import type { Bot, ThreadShell } from "../lib/types";
 
 function preview(bot: Bot, status: BotStatus) {
@@ -281,7 +282,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
         const dot = dotFor(bot);
         const working = isThreadWorking(mainThread(bot));
         const state = notificationStateWords(dot, working);
-        return <RosterButton key={bot.slug} title={`${bot.name}${role ? " · " + role : ""}${state ? " · " + state : ""}`} aria-label={`${bot.name}${role ? ", " + role.toLowerCase() : ""}${notificationStateSuffix(dot, working)}`} aria-description={role ?? undefined} aria-current={selected === bot.slug ? "page" : undefined} onClick={() => select(bot.slug)} onMenu={(event) => openMenu(event, bot)} className={clsx("relative grid size-[54px] place-items-center rounded-[14px]", selected === bot.slug ? "bg-active" : "hover:bg-hover")} data-dot={dot?.state} data-working={working || undefined}><ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} material={bot.material} picture={bot.avatarImage} size={36} role={role} />{dot && <SemanticDot dot={dot} className="absolute right-1 bottom-1" />}</RosterButton>;
+        return <RosterButton key={bot.slug} title={`${bot.name}${role ? " · " + role : ""}${state ? " · " + state : ""}`} aria-label={`${bot.name}${role ? ", " + role.toLowerCase() : ""}${notificationStateSuffix(dot, working)}`} aria-description={role ?? undefined} aria-current={selected === bot.slug ? "page" : undefined} onClick={() => select(bot.slug)} prefetch={bot} onMenu={(event) => openMenu(event, bot)} className={clsx("relative grid size-[54px] place-items-center rounded-[14px]", selected === bot.slug ? "bg-active" : "hover:bg-hover")} data-dot={dot?.state} data-working={working || undefined}><ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} material={bot.material} picture={bot.avatarImage} size={36} role={role} />{dot && <SemanticDot dot={dot} className="absolute right-1 bottom-1" />}</RosterButton>;
       })}</div>)}
       <RoomsCompact />
     </div>
@@ -324,6 +325,7 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
                 <div key={b.slug} {...dragProps(b)} className={clsx("relative", dragged?.slug === b.slug && "opacity-40")} data-status={st}>
                 <RosterButton
                   onClick={() => select(b.slug)}
+                  prefetch={b}
                   onMenu={(e) => openMenu(e, b)}
                   aria-label={`${b.name}${role ? ", " + role.toLowerCase() : ""}${notificationStateSuffix(dot, working)}`}
                   data-dot={dot?.state}
@@ -457,6 +459,7 @@ function BotRow({ bot, selected, onMenu, large, visible }: { large: boolean; vis
     <RosterButton
       aria-label={`Chat with ${bot.name}${notificationStateSuffix(dot, working)}`}
       onClick={() => select(bot.slug)}
+      prefetch={bot}
       onMenu={(e) => onMenu(e, bot)}
       className={clsx("bot-row flex w-full items-center gap-3 rounded-[10px] px-2 py-[9px] text-left transition-colors", selected ? "bg-active" : "hover:bg-hover")}
     >
@@ -539,13 +542,16 @@ function UpdateButton({ large = false, className }: { large?: boolean; className
 }
 
 type MenuPoint = { clientX: number; clientY: number; preventDefault: () => void };
-function RosterButton({ onMenu, onClick, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { onMenu: (point: MenuPoint) => void }) {
+function RosterButton({ onMenu, onClick, prefetch, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { onMenu: (point: MenuPoint) => void; prefetch?: Bot }) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const origin = useRef<{ x: number; y: number } | null>(null);
   const held = useRef(false);
   const cancel = () => { clearTimeout(timer.current); };
-  useEffect(() => cancel, []);
-  return <button {...props} onPointerDown={(e) => {
+  const prefetchBot = useRef(prefetch);
+  prefetchBot.current = prefetch;
+  const [intent] = useState(() => prefetchIntent(() => { if (prefetchBot.current) prefetchBotThread(prefetchBot.current); }));
+  useEffect(() => () => { cancel(); intent.cancel(); }, [intent]);
+  return <button {...props} onPointerEnter={(e) => intent.enter(e.pointerType)} onPointerLeave={intent.leave} onTouchStart={intent.touch} onPointerDown={(e) => {
     if (e.pointerType === "mouse" || e.button !== 0) return;
     held.current = false; origin.current = { x: e.clientX, y: e.clientY };
     const point = { clientX: e.clientX, clientY: e.clientY, preventDefault() {} };

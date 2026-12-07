@@ -429,3 +429,32 @@ export function workingPhrases(items: TurnItem[], runId: string | null): string[
 export function isActiveRun(run: Run | undefined) {
   return Boolean(run && ["preparing", "queued", "starting", "running", "waiting"].includes(run.status));
 }
+
+/** Plain-data equality for entries: arrays and plain objects by value, anything else by identity. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((value, index) => sameValue(value, b[index]));
+  if (Array.isArray(b) || Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => Object.hasOwn(b, key) && sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
+/**
+ * Rebuilt entries that equal the previous build's entry of the same id keep the previous object,
+ * so rows memoized on their entry skip re-rendering when only another message changed. Returns
+ * the previous array itself when nothing changed at all.
+ */
+export function stableEntries(previous: readonly Entry[], next: Entry[]): Entry[] {
+  if (!previous.length) return next;
+  const byId = new Map(previous.map((entry) => [entry.id, entry]));
+  let same = previous.length === next.length;
+  const out = next.map((entry, index) => {
+    const old = byId.get(entry.id);
+    const kept = old && old.kind === entry.kind && sameValue(old, entry) ? old : entry;
+    if (kept !== previous[index]) same = false;
+    return kept;
+  });
+  return same ? previous as Entry[] : out;
+}

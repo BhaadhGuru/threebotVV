@@ -385,7 +385,46 @@ function emptyThread(): ThreadData {
   return { items: {}, runs: {}, requests: {}, subagents: {}, loaded: false };
 }
 
+// Streaming sends a turn-item.updated per token. They wait here, merged by item id, and land in
+// one store update per animation frame. Anything else that touches a thread lands them first, so
+// a run's end, a snapshot or a request is never applied before the deltas that preceded it.
+const pendingItems = new Map<string, Map<string, TurnItem>>();
+let itemFlush: { frame: number | null; timer: ReturnType<typeof setTimeout> } | null = null;
+// A hidden tab gets no animation frames; the timer still lands the text within a moment.
+const ITEM_FLUSH_FALLBACK_MS = 100;
+
+function queueItem(threadId: string, item: TurnItem) {
+  let items = pendingItems.get(threadId);
+  if (!items) pendingItems.set(threadId, items = new Map());
+  items.set(item.id, item);
+  if (itemFlush) return;
+  const frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => flushThreadItems()) : null;
+  itemFlush = { frame, timer: setTimeout(() => flushThreadItems(), ITEM_FLUSH_FALLBACK_MS) };
+}
+
+/** Apply every queued turn-item update in one store update. Exported for tests. */
+export function flushThreadItems() {
+  if (itemFlush) {
+    if (itemFlush.frame !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(itemFlush.frame);
+    clearTimeout(itemFlush.timer);
+    itemFlush = null;
+  }
+  if (!pendingItems.size) return;
+  const batch = [...pendingItems];
+  pendingItems.clear();
+  set((s) => {
+    const threadData = { ...s.threadData };
+    for (const [threadId, items] of batch) {
+      const data = threadData[threadId] ?? emptyThread();
+      threadData[threadId] = { ...data, items: { ...data.items, ...Object.fromEntries(items) } };
+    }
+    return { threadData };
+  });
+  for (const [threadId] of batch) scheduleCache(threadId);
+}
+
 function patchThread(threadId: string, fn: (d: ThreadData) => ThreadData) {
+  flushThreadItems();
   set((s) => ({ threadData: { ...s.threadData, [threadId]: fn(s.threadData[threadId] ?? emptyThread()) } }));
   scheduleCache(threadId);
 }
@@ -406,6 +445,7 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
   const handle = threadClient(threadId).stream("orchestration.subscribeThread", { threadId: target.threadId, ...(bounded ? { acceptBoundedSnapshot: true, acceptCompactTurnItems: true } : {}), ...(afterSequence !== undefined ? { afterSequence } : {}), ...(!target.environmentId && get().runtimeFeatures.threadResumeCompletionMarker ? { requestCompletionMarker: true } : {}) }, (it) => {
     if (streamGenerations.get(threadId) !== stream) return;
     if (it.kind === "snapshot") {
+      flushThreadItems();
       const p = it.projection;
       if (p.thread) p.thread = scopedShell(p.thread, target.environmentId);
       if (p.thread) set((s) => ({ threads: { ...s.threads, [p.thread.id]: { ...s.threads[p.thread.id], ...p.thread } } }));
@@ -433,13 +473,14 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
     } else if (it.kind === "event") {
       if (typeof it.sequence === "number" && it.sequence > (threadSequences.get(threadId) ?? -1)) threadSequences.set(threadId, it.sequence);
       const ev = it.event;
-      if (ev.type === "turn-item.updated") patchThread(threadId, (d) => ({ ...d, items: { ...d.items, [ev.payload.id]: ev.payload } }));
+      if (ev.type === "turn-item.updated") queueItem(threadId, ev.payload);
       else if (ev.type === "run.created" || ev.type === "run.updated") patchThread(threadId, (d) => ({ ...d, runs: { ...d.runs, [ev.payload.id]: ev.payload } }));
       else if (ev.type === "runtime-request.updated") patchThread(threadId, (d) => ({ ...d, requests: { ...d.requests, [ev.payload.id]: ev.payload } }));
       else if (ev.type === "subagent.updated") {
         patchThread(threadId, (d) => ({ ...d, subagents: { ...d.subagents, [ev.payload.id]: { ...d.subagents?.[ev.payload.id], ...ev.payload } } }));
         if (ev.payload.childThreadId) void loadThreadFamily(threadId);
       } else if (["thread.settled", "thread.unsettled", "thread.snoozed", "thread.unsnoozed"].includes(ev.type)) {
+        flushThreadItems();
         set((s) => ({ threads: { ...s.threads, [threadId]: { ...s.threads[threadId], ...ev.payload, id: threadId } } }));
       }
     }
@@ -482,6 +523,7 @@ async function saveThread(threadId: string) {
 
 export function flushCache() {
   if (storeShared.forgetting) return;
+  flushThreadItems();
   for (const [threadId, timer] of storeShared.cacheTimers) {
     clearTimeout(timer);
     storeShared.cacheTimers.delete(threadId);
@@ -558,10 +600,28 @@ export function watchThread(threadId: string, bounded = true) {
     const sub = threadSubs.get(threadId);
     if (!sub) return;
     if (--sub.refs <= 0) {
+      flushThreadItems();
       sub.handle.cancel();
       threadSubs.delete(threadId);
     }
   };
+}
+
+// Hovering or touching a Bot opens its conversation stream early, so the click finds it painted.
+// The early subscription is held briefly; an opened chat takes its own reference meanwhile.
+export const PREFETCH_HOLD_MS = 15_000;
+const prefetches = new Set<string>();
+
+/** Warm a Bot's main conversation before it is opened. Returns whether a prefetch started. */
+export function prefetchBotThread(bot: Pick<Bot, "mainThreadId" | "environmentId" | "activeEnvironmentId">): boolean {
+  const key = botMainThreadKey(bot);
+  const s = get();
+  if (!key || s.offline || prefetches.has(key) || threadSubs.has(key)) return false;
+  prefetches.add(key);
+  const release = watchThread(key);
+  if (!s.threadMeta?.[key]) void loadThreadMeta(key);
+  setTimeout(() => { prefetches.delete(key); release(); }, PREFETCH_HOLD_MS);
+  return true;
 }
 
 function subscribedThread(threadId: string, bounded: boolean) {
@@ -607,6 +667,7 @@ export function botThreadStatus(bot: Pick<Bot, "mainThreadId">, threadId: string
 }
 
 export function selectThread(bot: Bot, threadId: string, fromSearch = false) {
+  flushThreadItems();
   set({ selected: botReferenceKey(bot), selectedThreadId: threadId === bot.mainThreadId ? null : threadId, exchangeBotSlug: null, page: null, projectItemId: null, ...(fromSearch ? { dialog: null, searchResultRevision: get().searchResultRevision + 1 } : {}) });
   if (linkedOnly(threadId)) return;
   // Opening a chat in a hidden tab or behind a modal is not reading it.
