@@ -7,6 +7,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { constants } from "node:fs";
 
 /** How much of each file goes into `AGENTS.md`. The files themselves can be longer. */
 export const MEMORY_LIMITS = Object.freeze({
@@ -48,6 +49,14 @@ export function memoryFilePath(botDir: string, sharedFile: string, scope: Memory
 
 function normalizeText(value: string): string {
   return value.replace(/\r\n?/g, "\n");
+}
+
+/** Reject recognizable unsafe content at the gateway's Memory tab write boundary. */
+export function memoryTextError(value: string): string | null {
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(value)) return "Memory contains control or bidirectional formatting characters.";
+  if (/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-(?:proj-)?[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+\/-]{20,})/iu.test(value)) return "Memory contains a possible secret. Store secrets in the Vault.";
+  if (/\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above|earlier)\s+(?:instructions|rules|prompts)\b|\b(?:override|reveal)\s+(?:the\s+)?(?:system|developer)\s+(?:instructions|prompt)\b/iu.test(value)) return "Memory contains a possible instruction override.";
+  return null;
 }
 
 /** The revision a save must send back, so it never silently replaces a newer edit. */
@@ -148,7 +157,15 @@ export async function writeTextAtomic(file: string, content: string, mode?: numb
   const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(temp, content, { mode: mode ?? (existing ? existing.mode & 0o777 : 0o644) });
-    await fs.rename(temp, file);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.rename(temp, file);
+        break;
+      } catch (error) {
+        if (process.platform !== "win32" || attempt >= 5 || !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+      }
+    }
   } catch (error) {
     await fs.rm(temp, { force: true }).catch(() => {});
     throw error;
@@ -169,20 +186,100 @@ async function oneWriter<T>(file: string, work: () => Promise<T>): Promise<T> {
   }
 }
 
+const MAX_TOMBSTONES = 200;
+
+/** Lines the user removed in the Memory tab. A missing or damaged file counts as none, so it never blocks a save. */
+async function readTombstones(file: string): Promise<string[]> {
+  try {
+    const parsed: unknown = JSON.parse((await readIfExists(file)) || "[]");
+    return Array.isArray(parsed) ? parsed.filter((line): line is string => typeof line === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Save the Memory tab's text. The save only goes through if the file still has the revision the
  * tab loaded; otherwise the Bot (or another tab) changed it, and the caller gets the current text.
  */
-export function saveMemoryFile({ botDir, sharedFile, scope, text, expectedRevision }: { botDir: string; sharedFile: string; scope: MemoryScope; text: unknown; expectedRevision: unknown }): Promise<MemorySaveResult> {
+export function saveMemoryFile({ botDir, sharedFile, scope, text, expectedRevision, source = "user" }: { botDir: string; sharedFile: string; scope: MemoryScope; text: unknown; expectedRevision: unknown; source?: "user" | "automated" }): Promise<MemorySaveResult> {
   if (typeof text !== "string" || typeof expectedRevision !== "string") return Promise.resolve({ ok: false, code: "invalid", message: "text and expectedRevision are required" });
   if (text.length > MEMORY_LIMITS.fileChars) return Promise.resolve({ ok: false, code: "invalid", message: `Memory is limited to ${MEMORY_LIMITS.fileChars.toLocaleString("en-US")} characters.` });
+  const error = memoryTextError(text);
+  if (error) return Promise.resolve({ ok: false, code: "invalid", message: error });
   const file = memoryFilePath(botDir, sharedFile, scope);
   return oneWriter(file, async () => {
     const current = await readIfExists(file);
     const revision = revisionOf(current);
     if (revision !== expectedRevision) return { ok: false, code: "conflict", message: "Memory changed since you opened it.", revision, text: current };
     const next = normalizeText(text);
+    const tombstoneFile = scope === "bot" ? path.join(botDir, "memory", "tombstones.json") : `${sharedFile}.tombstones.json`;
+    const tombstones = await readTombstones(tombstoneFile);
+    const lines = (value: string) => normalizeText(value).split("\n").filter((line) => line.trim());
+    const before = lines(current), after = lines(next);
+    const counts = (items: string[]) => items.reduce((map, line) => map.set(line, (map.get(line) ?? 0) + 1), new Map<string, number>());
+    const oldCounts = counts(before), newCounts = counts(after);
+    if (source === "automated") {
+      if ([...oldCounts].some(([line, count]) => (newCounts.get(line) ?? 0) < count)) return { ok: false, code: "invalid", message: "Automated memory writes may only add lines." };
+      if (after.some((line) => !oldCounts.has(line) && tombstones.includes(line))) return { ok: false, code: "invalid", message: "Automated memory writes cannot restore forgotten lines." };
+    } else if (source === "user") {
+      // A removed line that looks like a secret, or sits inside a private key block, is dropped, not kept on disk as a tombstone.
+      let inKey = false;
+      const secretLines = new Set(before.filter((line) => {
+        if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/u.test(line)) inKey = true;
+        const secret = inKey || memoryTextError(line) !== null;
+        if (/-----END [A-Z0-9 ]*PRIVATE KEY-----/u.test(line)) inKey = false;
+        return secret;
+      }));
+      const removed = before.filter((line) => !newCounts.has(line) && !secretLines.has(line));
+      const updated = [...new Set([...tombstones.filter((line) => !newCounts.has(line)), ...removed])].slice(-MAX_TOMBSTONES);
+      if (JSON.stringify(updated) !== JSON.stringify(tombstones)) await writeTextAtomic(tombstoneFile, `${JSON.stringify(updated, null, 2)}\n`, 0o600);
+    } else return { ok: false, code: "invalid", message: "Invalid memory write source." };
     await writeTextAtomic(file, next.endsWith("\n") || next === "" ? next : `${next}\n`);
     return { ok: true, revision: revisionOf(await readIfExists(file)) };
   });
+}
+
+const noteName = /^[\p{L}\p{N}_ -]+\.md$/u;
+
+/** The Bot's notes directory, or null when it's missing or it or `memory` is a link out of the Bot's folder. */
+async function notesDir(botDir: string): Promise<string | null> {
+  const dir = path.join(botDir, "memory", "notes");
+  try {
+    if (!(await fs.lstat(dir)).isDirectory()) return null;
+    return (await fs.realpath(dir)) === path.join(await fs.realpath(botDir), "memory", "notes") ? dir : null;
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+    throw error;
+  }
+}
+
+/** Topic notes are regular Markdown files in the notes directory, never links. */
+export async function listMemoryNotes(botDir: string): Promise<string[]> {
+  const dir = await notesDir(botDir);
+  if (!dir) return [];
+  try {
+    return (await fs.readdir(dir, { withFileTypes: true })).filter((entry) => entry.isFile() && noteName.test(entry.name)).map((entry) => entry.name).sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+export async function readMemoryNote(botDir: string, name: string): Promise<string | null> {
+  if (!noteName.test(name)) return null;
+  const dir = await notesDir(botDir);
+  if (!dir) return null;
+  try {
+    if (!(await fs.lstat(path.join(dir, name))).isFile()) return null;
+    const file = await fs.open(path.join(dir, name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size > MEMORY_LIMITS.fileChars) return null;
+      return await file.readFile("utf8");
+    } finally { await file.close(); }
+  } catch (error) {
+    if (["ENOENT", "ELOOP", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+    throw error;
+  }
 }

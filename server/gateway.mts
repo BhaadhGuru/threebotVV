@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import { renderAgentsMd, mergeManaged, type TemplateSettings } from "./bot-template.mts";
-import { memorySignature, readMemoryFiles, readSnapshot, saveMemoryFile, writeTextAtomic, type MemorySnapshot } from "./memory.mts";
+import { listMemoryNotes, readMemoryNote, memorySignature, readMemoryFiles, readSnapshot, saveMemoryFile, writeTextAtomic, type MemorySnapshot } from "./memory.mts";
 import { memoryTidyPrompt, setMemoryTidy, type MemoryTidyFrequency } from "./memory-tidy.mts";
 import { ADOPTED_INSTRUCTIONS, instructionTextError, readAdoptedInstructions, readInstructions, readTextIfExists, sanitizeInstructions, saveInstructions, type InstructionsTarget } from "./instructions.mts";
 import { withFileLock } from "./file-lock.mts";
@@ -1506,6 +1506,8 @@ const botRoutes = () => (cachedBotRoutes ??= createBotRoutes({
   avatarBodyLimit: AVATAR_BODY_LIMIT,
   codingWorkPatch,
   readMemoryFiles,
+  listMemoryNotes,
+  readMemoryNote,
   saveMemoryFile: syncAfter(saveMemoryFile),
   memoryTidyPrompt,
   setMemoryTidy,
