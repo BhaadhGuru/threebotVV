@@ -8,7 +8,7 @@ import type { Bot, ThreadShell } from "./types";
  * - failed (coral): the turn failed or stopped with an error. Once seen it stays, dimmed.
  * - unread (ink): a reply has not been visibly opened.
  *
- * When several apply, the first in `DOT_PRIORITY` wins.
+ * When several apply, needs_you wins over failed, and failed over unread.
  */
 export type NotificationDotState = "needs_you" | "failed" | "unread";
 export type NotificationDot = {
@@ -17,18 +17,10 @@ export type NotificationDot = {
   seen: boolean;
 };
 
-export const DOT_PRIORITY: Readonly<Record<NotificationDotState, number>> = { needs_you: 3, failed: 2, unread: 1 };
-
 export const DOT_LABEL: Readonly<Record<NotificationDotState, string>> = {
   needs_you: "needs your reply",
   failed: "failed",
   unread: "unread",
-};
-
-export const DOT_TITLE: Readonly<Record<NotificationDotState, string>> = {
-  needs_you: "Needs your reply",
-  failed: "Failed",
-  unread: "Unread",
 };
 
 const WORKING_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
@@ -52,6 +44,14 @@ function failureAt(thread: ThreadShell): string | null {
 
 const after = (stamp: string | null, visited: string | null | undefined) => !!stamp && (!visited || Date.parse(stamp) > Date.parse(visited));
 
+/** The newest reply or failure, so a receipt retries on news but not when the user marks a chat unread. */
+export function threadNewsAt(thread: ThreadShell | undefined): string | null {
+  if (!thread) return null;
+  const reply = unreadAt(thread), failure = failureAt(thread);
+  if (!reply || !failure) return reply ?? failure;
+  return Date.parse(failure) > Date.parse(reply) ? failure : reply;
+}
+
 export function threadNeedsRead(thread: ThreadShell | undefined): boolean {
   if (!thread || thread.archivedAt) return false;
   if (after(unreadAt(thread), thread.lastVisitedAt)) return true;
@@ -72,16 +72,6 @@ export function threadDot(thread: ThreadShell | undefined, { viewed = false }: D
   if (!working && failed) return { state: "failed", seen: viewed || !after(failed, thread.lastVisitedAt) };
   if (!viewed && after(unreadAt(thread), thread.lastVisitedAt)) return { state: "unread", seen: false };
   return null;
-}
-
-/** The highest dot across a list, for a heading or a tab. */
-export function highestDot(dots: Iterable<NotificationDot | null | undefined>): NotificationDot | null {
-  let highest: NotificationDot | null = null;
-  for (const dot of dots) {
-    if (!dot) continue;
-    if (!highest || DOT_PRIORITY[dot.state] > DOT_PRIORITY[highest.state]) highest = dot;
-  }
-  return highest;
 }
 
 /** Words for the row's accessible name. Never rely on the dot's colour. */

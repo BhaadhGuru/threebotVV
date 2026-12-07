@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { chatOnScreen, highestDot, isThreadWorking, notificationStateSuffix, notificationStateWords, threadDot, threadNeedsRead, type NotificationDot, type NotificationDotState } from "../src/lib/notificationDots.ts";
+import { chatOnScreen, isThreadWorking, notificationStateSuffix, notificationStateWords, threadDot, threadNeedsRead, threadNewsAt, type NotificationDot, type NotificationDotState } from "../src/lib/notificationDots.ts";
 import { appBadgeCount, syncAppBadge, type AppBadgeNavigator } from "../src/lib/notification.ts";
 import { DOT_BACKGROUNDS, DOT_TOKENS, type DotTokens } from "../src/lib/themes.ts";
 
@@ -35,8 +35,6 @@ test("one dot wins in the order needs-you, failed, unread", () => {
   assert.equal(threadDot(thread({ status: "failed" }))?.state, "failed");
   assert.equal(threadDot(thread())?.state, "unread");
   assert.deepEqual(states([threadDot(thread({ pendingRuntimeRequest: request, status: "failed", lastVisitedAt: null }))]), ["needs_you"]);
-  assert.equal(highestDot([{ state: "unread", seen: false }, { state: "failed", seen: true }, { state: "needs_you", seen: false }])?.state, "needs_you");
-  assert.equal(highestDot([]), null);
 });
 
 test("coral dims once seen but stays after the failure is opened", () => {
@@ -151,4 +149,12 @@ test("dot tokens stay in step with threebot.css and meet contrast on every row b
 test("all three states are represented in the selector labels", () => {
   const seen: NotificationDotState[] = ["needs_you", "failed", "unread"];
   assert.deepEqual(seen.map((state) => notificationStateSuffix({ state, seen: false }, false)), [", needs your reply", ", failed", ", unread"]);
+});
+
+test("a receipt retries on a new reply or failure, not on a visit", () => {
+  assert.equal(threadNewsAt(thread()), at(11));
+  assert.equal(threadNewsAt(thread({ lastVisitedAt: at(5) })), at(11), "marking unread moves only the visit, so the open chat is not re-read at once");
+  assert.equal(threadNewsAt(thread({ latestRunCompletedAt: undefined, latestVisibleMessage: { id: "m", role: "assistant", text: "Hi", updatedAt: at(12) } })), at(12), "an older server's reply counts");
+  assert.equal(threadNewsAt(thread({ latestRunCompletedAt: null, latestRunStartedAt: at(13), status: "failed" })), at(13), "a failure without a completion counts");
+  assert.equal(threadNewsAt(undefined), null);
 });

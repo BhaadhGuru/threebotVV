@@ -16,7 +16,7 @@ import { copyText } from "../lib/t3";
 import { api, signOutTarget } from "../lib/api";
 import { RoomsCompact, RoomsSection } from "./Rooms";
 import { botRole, comparePinnedBots, isPinnedBot } from "../lib/botRoles";
-import { chatOnScreen, isThreadWorking, threadDot, notificationStateSuffix, notificationStateWords, type ChatSurface, type NotificationDot } from "../lib/notificationDots";
+import { chatOnScreen, isThreadWorking, threadDot, threadNeedsRead, notificationStateSuffix, notificationStateWords, type ChatSurface, type NotificationDot } from "../lib/notificationDots";
 import { availableSections } from "../lib/sections";
 import type { Bot, ThreadShell } from "../lib/types";
 
@@ -190,8 +190,10 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
     const mainBotItem: MenuItem = bot.primary
       ? { label: wide ? "Replace Primary Bot…" : "Replace with different Bot", icon: <ArrowLeftRight size={14} />, onSelect: () => openDialog({ kind: "main-bot", intent: { kind: "replace" } }) }
       : { label: "Replace with different Bot", icon: <Star size={14} />, onSelect: () => openDialog({ kind: "main-bot", intent: { kind: "replace" }, initialSlug: bot.slug }) };
-    const unread = botStatus(bot) === "unread";
-    const unreadItem: MenuItem = { label: unread ? wide ? "Mark Read" : "Mark as Read" : "Mark as Unread", icon: unread && wide ? <CircleCheck size={14} /> : <MailOpen size={14} />, onSelect: () => bot.mainThreadId && report(unread ? markThreadRead(bot.mainThreadId) : markThreadUnread(bot.mainThreadId)) };
+    // The same read state as the dot, so a working Bot with an unread reply offers Mark as Read.
+    const unread = threadNeedsRead(mainThread(bot));
+    const mainKey = botMainThreadKey(bot);
+    const unreadItem: MenuItem = { label: unread ? wide ? "Mark Read" : "Mark as Read" : "Mark as Unread", icon: unread && wide ? <CircleCheck size={14} /> : <MailOpen size={14} />, onSelect: () => mainKey && report(unread ? markThreadRead(mainKey) : markThreadUnread(mainKey)) };
     const renameItem: MenuItem = { label: "Rename Bot", icon: <Pencil size={14} />, onSelect: () => openDialog({ kind: "rename-bot", slug: bot.slug }) };
     const copyIdItem: MenuItem = {
       label: "Copy conversation ID",

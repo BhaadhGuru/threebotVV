@@ -31,6 +31,7 @@ import { IconButton } from "./ui";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { botMainThreadKey, botReferenceKey, openDialog, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
 import { threadKey, threadTarget } from "../lib/t3";
+import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
 import { parseThreadLink } from "../lib/botMessages";
@@ -118,9 +119,11 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const exchangeBot = useApp((s) => exchangeBotSlug ? s.bots[exchangeBotSlug] ?? s.historicalBots[exchangeBotSlug] : undefined);
   // Read receipts are strict: a hidden tab, a modal or a narrow-screen drawer does not clear unread.
   // Opening, closing an overlay, returning to the tab, or a new completion retries the acknowledgement.
+  // Keyed on news, not lastVisitedAt, so marking the open chat unread is not undone at once.
+  const newsAt = threadNewsAt(shell);
   useEffect(() => {
     void markVisibleThreadRead();
-  }, [threadId, dialog, detailsOpen, exchangeBotSlug, shell?.latestRunCompletedAt, shell?.lastVisitedAt, shell?.pendingRuntimeRequest?.id]);
+  }, [threadId, dialog, detailsOpen, exchangeBotSlug, newsAt, shell?.pendingRuntimeRequest?.id]);
   useEffect(() => {
     const read = () => { if (document.visibilityState === "visible") void markVisibleThreadRead(); };
     document.addEventListener("visibilitychange", read);

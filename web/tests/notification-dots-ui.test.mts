@@ -151,7 +151,15 @@ test("a read receipt waits for visibility and no modal or narrow drawer covers t
     assert.equal(await markVisibleThreadRead(), false);
     assert.equal(commands.length, 0, "a modal over the chat acknowledges nothing");
 
-    useApp.setState({ dialog: null, detailsOpen: true });
+    useApp.setState({ dialog: null });
+    const viewer = document.createElement("div");
+    viewer.setAttribute("aria-modal", "true");
+    document.body.append(viewer);
+    assert.equal(await markVisibleThreadRead(), false);
+    assert.equal(commands.length, 0, "a modal the store does not track, such as a file viewer, also covers the chat");
+    viewer.remove();
+
+    useApp.setState({ detailsOpen: true });
     narrow = true;
     assert.equal(await markVisibleThreadRead(), false);
     assert.equal(commands.length, 0, "a narrow Details drawer acknowledges nothing");

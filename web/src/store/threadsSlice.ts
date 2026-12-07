@@ -615,6 +615,8 @@ export function selectThread(bot: Bot, threadId: string, fromSearch = false) {
 }
 
 function chatIsOnScreen(bot: Bot, threadId: string): boolean {
+  // A modal the store does not track (a file viewer, a consent prompt) covers the chat too.
+  if (typeof document !== "undefined" && document.querySelector('[aria-modal="true"]')) return false;
   const visible = typeof document === "undefined" || document.visibilityState === "visible";
   const narrow = typeof matchMedia === "function" && matchMedia(MOBILE_LAYOUT_QUERY).matches;
   return chatOnScreen(get(), bot, threadId, { visible, narrow });
