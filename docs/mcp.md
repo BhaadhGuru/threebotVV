@@ -38,6 +38,17 @@ The sign-in belongs to the agent, not to T3's settings.
 - T3's errors here (`ProviderMcpSignInError`) never contain the callback URL, codes or tokens.
 - Antigravity can't sign servers in from T3 (T3 answers "This agent can't sign MCP servers in from T3 Code."). Claude.ai connectors sign in on claude.ai.
 
+## Checking a server before saving
+
+Settings → MCP servers checks a proposed entry with a real, bounded handshake before saving it: `initialize`, `notifications/initialized`, then `tools/list`, followed by cleanup. A disabled server is saved without a handshake. The check runs in a staging copy, so a failed edit never replaces a working saved server.
+
+- **Command:** the command is started with the proposed arguments and environment. Stored secrets are write-only in T3, so Threebot cannot read their values; a kept `{ stored: true }` is left out of the check. If the check fails, the UI shows the error with **Save anyway**, so an offline or not-yet-running server can still be saved.
+- **URL:** the proposed URL and headers are used. `401`/`403` (or OAuth's `-32001`) means the server is reachable but needs a sign-in: the UI says **Needs sign-in** and offers **Save anyway**, since the sign-in itself needs the server saved first. An unreachable URL, a redirect, a non-200 answer or malformed JSON-RPC is a check failure.
+- **Where it runs:** the check runs on the machine the gateway is on. A server being edited for another machine is validated but not started from here; the answer says it wasn't checked. The gateway's own credentials (`T3_*`, `THREEBOT_*`, `BOT_*`, `VAULT_*`, `CF_ACCESS_*`, `VAPID_*`) are never put in a tested command's environment or expanded from `${...}`.
+- **Secrets:** no secret value, stderr line, URL credential or response body is ever put in an answer, an error or a log. The answer only says how many tools were listed and whether the server asked for a sign-in.
+
+The UI runs this staged check when **Verify & save** is pressed for an enabled server (the button reads **Save** for one that stays off) and when **Test** is pressed, which never saves. A failed check or one that needs a sign-in stops the save and leaves **Save anyway** next to the message. The browser calls `POST /api/mcp/verify`; the existing PUT routes stay unverified, so other clients keep working the way they did.
+
 ## Status
 
 T3 Code has no RPC for a live connection status. What it exposes is:
@@ -63,6 +74,7 @@ Everything is feature-detected:
 | `GET /api/mcp` | `{ supported, servers, projects }` for this machine. |
 | `PUT` / `DELETE /api/mcp/servers/:name` | Add, replace, switch or remove a global server. |
 | `PUT` / `DELETE /api/mcp/projects/:projectId/servers/:name` | Give a Bot its own server, or `{ enabled }` to switch a global one; DELETE goes back to inheriting. |
+| `POST /api/mcp/verify` | Staged `initialize` + `tools/list` for `{ name, projectId?, input }`; never saves. |
 | `GET /api/mcp/projects/:projectId/effective` | `tools.list` for the Bot. |
 | `GET /api/mcp/machines/:environmentId` | A linked machine's servers, read-only. |
 | `POST /api/mcp/sign-in/start` / `check` / `complete` | T3's sign-in flow; `check` says whether the agent already finished it. |

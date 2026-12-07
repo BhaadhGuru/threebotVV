@@ -34,6 +34,14 @@ export function createMcpRoutes({ mcp, events, send, readBody, requireJson }: {
   const envOf = (url: URL) => url.searchParams.get("environmentId") || undefined;
 
   router.get("/api/mcp", safe(({ url }) => mcp.list(envOf(url))));
+  // Stage a proposed server without saving it: initialize + tools/list against the edited copy.
+  router.post("/api/mcp/verify", safe(async ({ req, url }) => {
+    const value = await body(req);
+    const name = String(value.name ?? "");
+    const projectId = value.projectId === undefined ? undefined : String(value.projectId);
+    if (!value.input || typeof value.input !== "object" || Array.isArray(value.input)) throw Object.assign(new Error("Send the proposed server as input."), { status: 400 });
+    return mcp.verify(name, value.input, projectId, envOf(url));
+  }));
   router.put(new RegExp(`^/api/mcp/servers/${NAME}$`), safe(async ({ req, url, match }) => {
     const result = await mcp.save(match![1], await body(req), envOf(url));
     changed("environment");
