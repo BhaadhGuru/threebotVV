@@ -178,3 +178,24 @@ test('turning a server off skips the handshake but still saves', async () => {
   assert.deepEqual(verifies, []);
   assert.deepEqual(puts, [{ enabled: false, url: 'https://docs.test/mcp', headers: {} }]);
 });
+
+test('while a check runs the fields are locked and the dialog stays open, and an edit clears a stale result', async () => {
+  verify = () => json({ error: "Couldn't reach the server. Check the URL." }, 422);
+  const editor = await openDocs();
+  deferred = Promise.withResolvers<void>();
+  await act(async () => { button('Verify & save', editor)!.dispatchEvent(new window.MouseEvent('click', { bubbles: true })); });
+  await settle();
+  assert.equal(urlInput().closest('fieldset')?.disabled, true, 'the checked values cannot change under the check');
+  await act(async () => { document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  await settle();
+  assert.ok(dialog(), 'Escape does not drop a check that would still save');
+  deferred.resolve();
+  await settle();
+  assert.equal(urlInput().closest('fieldset')?.disabled, false);
+  assert.ok(button('Save anyway', editor), 'the failed check offers Save anyway');
+  await type(urlInput(), 'https://other.test/mcp');
+  await settle();
+  assert.equal(editor.querySelector('[role="alert"]'), null, 'a result for other values is gone');
+  assert.equal(button('Save anyway', editor), undefined, 'Save anyway can no longer save values nobody checked');
+  assert.deepEqual(puts, []);
+});

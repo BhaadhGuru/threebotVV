@@ -17,13 +17,15 @@ const mode = process.env.FIXTURE_MODE || 'ok';
 if (mode === 'no-gateway-env' && (process.env.T3_TOKEN || process.env.BOT_PASSWORD)) process.exit(5);
 if (mode === 'crash') { console.error('failed near ${SECRET}'); process.exit(7); }
 if (mode === 'hang') { fs.writeFileSync(process.env.PID_FILE, String(process.pid)); setInterval(() => {}, 1000); }
+if (mode === 'launcher') { require('node:child_process').spawn(process.execPath, [__filename], { env: { ...process.env, FIXTURE_MODE: 'hang' }, stdio: 'ignore' }); setInterval(() => {}, 1000); }
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
-  if (mode === 'hang') return;
+  if (mode === 'hang' || mode === 'launcher') return;
   const message = JSON.parse(line);
   if (message.method === 'initialize') {
     if (mode === 'need-env' && process.env.TEST_TOKEN !== 'abc') process.exit(3);
     if (mode === 'fine') process.stdout.write('not json\n');
+    else if (mode === 'bare-init') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\n');
     else process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id,
       result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } } }) + '\n');
   } else if (message.method === 'tools/list') {
@@ -268,4 +270,18 @@ test("the gateway's own credentials never reach a tested server", async (t) => {
   await verifyMcpServer({ url, headers: { Authorization: 'Bearer ${T3_TOKEN}', 'X-Pass': '${BOT_PASSWORD}' } });
   assert.equal(requests[0].headers.authorization, 'Bearer ${T3_TOKEN}');
   assert.equal(requests[0].headers['x-pass'], '${BOT_PASSWORD}');
+});
+
+test('a launcher and the server it started are both stopped', { timeout: 8000, skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await stdioFixture(t);
+  const pidFile = path.join(path.dirname(fixture), 'grandchild');
+  await assert.rejects(verifyMcpServer({ command: process.execPath, args: [fixture], env: { FIXTURE_MODE: 'launcher', PID_FILE: pidFile } }, { timeoutMs: 500 }), /didn't answer/);
+  const pid = Number(await readFile(pidFile, 'utf8'));
+  assert.ok(Number.isInteger(pid) && pid > 0);
+  assert.throws(() => process.kill(pid, 0), /ESRCH/, 'the server the launcher started is gone too');
+});
+
+test('an initialize answer without a protocol version is not a passing check', async (t) => {
+  const fixture = await stdioFixture(t);
+  await assert.rejects(verifyMcpServer({ command: process.execPath, args: [fixture], env: { FIXTURE_MODE: 'bare-init' } }), /didn't answer initialize like an MCP server/);
 });

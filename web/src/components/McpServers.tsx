@@ -368,8 +368,12 @@ function ServerEditor({ name: existing, initialName, server, taken, list, reload
   // The same region is always mounted and only its text changes, so a screen reader hears the busy line and
   // the result without the region appearing already populated.
   const status = busy ? "Saving…" : checking ? "Verifying…" : notice;
-  return <Modal onClose={onClose} title={existing ? (machine ? `${existing} on ${machine}` : existing) : projectId ? `Add a server for ${botName}` : machine ? `Add an MCP server on ${machine}` : "Add an MCP server"} className="w-[min(560px,94vw)]">
+  // A result, or "Save anyway", belongs to the values it checked: any edit makes it stale.
+  useEffect(() => { setProblem(null); setNotice(""); }, [name, kind, url, command, args, variables, oauth, clientId, clientSecret, enabled]);
+  // While a check or save runs, the dialog stays open and its fields stay as they were sent.
+  return <Modal onClose={() => { if (!busy && !checking) onClose(); }} title={existing ? (machine ? `${existing} on ${machine}` : existing) : projectId ? `Add a server for ${botName}` : machine ? `Add an MCP server on ${machine}` : "Add an MCP server"} className="w-[min(560px,94vw)]">
     <form className="dialog-body flex flex-1 flex-col gap-4 p-4 sm:p-5" onSubmit={(e) => { e.preventDefault(); if (ready && !busy && !checking) void save(); }}>
+      <fieldset disabled={busy || checking} className="contents">
       {!existing && <Field label="Name" hint={nameError || "Agents see its tools as mcp__name__tool."} error={Boolean(nameError)}>
         <input autoFocus value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="work-docs" autoCapitalize="off" autoCorrect="off" spellCheck={false} className="settings-input w-full" />
       </Field>}
@@ -398,6 +402,7 @@ function ServerEditor({ name: existing, initialName, server, taken, list, reload
         <SecretInput variable={clientSecret} label="Client secret" onChange={(patch) => setClientSecret((v) => ({ ...v, ...patch }))} />
       </div> : <button type="button" onClick={() => setOauth(true)} className="flex h-9 items-center gap-1.5 self-start rounded-full px-2 text-[13px] text-muted hover:text-fg"><KeyRound size={14} /> Use my own OAuth client</button>)}
       <label className="flex items-center gap-3 text-[13.5px]"><span className="flex-1">On</span><Switch checked={enabled} onChange={setEnabled} label="On" /></label>
+      </fieldset>
       {existing && list && reload && server && targets && <WhichBots name={existing} server={server} list={list} reload={reload} targets={targets} environmentId={environmentId} unsaved={enabled !== server.enabled} />}
       <div className={status ? "flex items-center gap-2 text-[13px] text-muted" : "sr-only"}>
         {(busy || checking) && <Spinner />}

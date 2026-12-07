@@ -131,7 +131,8 @@ function toolCount(result: unknown) {
 
 /** Only a known protocol version is echoed, never a string a server could fill with a secret. */
 function protocolVersion(result: unknown) {
-  return object(result) && typeof result.protocolVersion === "string" && PROTOCOL_VERSIONS.has(result.protocolVersion) ? result.protocolVersion : PROTOCOL_VERSION;
+  if (!object(result) || typeof result.protocolVersion !== "string" || !result.protocolVersion) throw fail("protocol", "The server didn't answer initialize like an MCP server.");
+  return PROTOCOL_VERSIONS.has(result.protocolVersion) ? result.protocolVersion : PROTOCOL_VERSION;
 }
 
 /** Read a JSON or SSE reply only up to our matching JSON-RPC response. */
@@ -244,24 +245,27 @@ async function verifyHttp(server: VerifyServer, headers: Record<string, string>,
 }
 
 /** Stop a child for good, even one that ignores SIGTERM. */
-async function stop(child: ChildProcess, viaCmd: boolean) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
+async function stop(child: ChildProcess, viaCmd: boolean, ownGroup: boolean) {
+  // On Unix the child leads its own process group, so a launcher (npx, uvx, a shell script) and the
+  // server it started go together. Any of them may outlive the leader, so the group is signalled anyway.
+  const group = ownGroup && child.pid ? -child.pid : 0;
+  const signal = (name: NodeJS.Signals) => {
+    if (group) { try { process.kill(group, name); return; } catch { /* the group is gone */ } }
+    if (child.exitCode === null && child.signalCode === null) child.kill(name);
+  };
+  const closed = (ms: number) => new Promise<void>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    const timer = setTimeout(resolve, ms);
+    child.once("close", () => { clearTimeout(timer); resolve(); });
+  });
   child.stdin?.end();
   // cmd.exe is only a wrapper: kill its tree too, or the command it started keeps running.
   if (process.platform === "win32" && viaCmd && child.pid) {
-    spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => {});
-  } else child.kill("SIGTERM");
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, 250);
-    child.once("close", () => { clearTimeout(timer); resolve(); });
-  });
-  if (child.exitCode === null && child.signalCode === null) {
-    child.kill("SIGKILL");
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 500);
-      child.once("close", () => { clearTimeout(timer); resolve(); });
-    });
-  }
+    if (child.exitCode === null && child.signalCode === null) spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => {});
+  } else signal("SIGTERM");
+  await closed(250);
+  signal("SIGKILL");
+  await closed(500);
 }
 
 /** Locate a Windows command on PATH/PATHEXT so missing binaries fail as spawn instead of cmd.exe exit 1. */
@@ -299,10 +303,13 @@ async function verifyStdio(server: VerifyServer, env: Record<string, string>, wi
       viaCmd = true;
     }
   }
+  const ownGroup = process.platform !== "win32" && spawnImpl === spawn;
   const child = spawnImpl(command, args, {
     env: fullEnv,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
+    // Its own process group, so cleanup reaches whatever it starts (see stop()).
+    detached: ownGroup,
     ...(viaCmd ? { windowsVerbatimArguments: true } : {}),
   });
   let buffer = "", version = PROTOCOL_VERSION;
@@ -376,7 +383,7 @@ async function verifyStdio(server: VerifyServer, env: Record<string, string>, wi
   } finally {
     clearTimeout(timer);
     child.stdout?.removeAllListeners("data");
-    await stop(child, viaCmd);
+    await stop(child, viaCmd, ownGroup);
   }
 }
 
