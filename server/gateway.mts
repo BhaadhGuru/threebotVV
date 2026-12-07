@@ -1077,7 +1077,7 @@ function startMemoryWatcher() {
     try {
       const rootWatcher = watch(cfg.botsRoot, { recursive: true }, (_event, filename) => {
         // The roster cache checks file stamps on every read anyway; this just drops it sooner.
-        if (!filename || /(?:^|[/\\])(?:bot\.json|adopted\.json|main-bot\.json)$/.test(String(filename))) mainBots.invalidate();
+        if (!filename || /(?:^|[/\\])(?:bot\.json|adopted\.json)$/.test(String(filename))) mainBots.invalidate();
         if (filename && (filename === ".botapp/shared-memory.md" || (!filename.startsWith(".botapp/") && isAllowedSyncPath(filename)))) {
           nodeSync.scheduleSync();
         }

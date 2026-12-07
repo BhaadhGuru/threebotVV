@@ -50,8 +50,14 @@ export function createJsonResponder({ cacheBytes = 4 * 1024 * 1024 }: { cacheByt
     const encoding = compressible ? pickEncoding(req?.headers["accept-encoding"]) : "identity";
     const write = (payload: Buffer, coding?: "br" | "gzip") => {
       if (res.headersSent || res.destroyed) return;
-      res.writeHead(status, { ...base, ...(coding ? { "content-encoding": coding } : {}), "content-length": payload.length });
-      res.end(method === "HEAD" ? undefined : payload);
+      try {
+        res.writeHead(status, { ...base, ...(coding ? { "content-encoding": coding } : {}), "content-length": payload.length });
+        res.end(method === "HEAD" ? undefined : payload);
+      } catch (error) {
+        // Only reached after compression, outside the caller's try: end the exchange instead of crashing.
+        console.error("writing a JSON response failed", error);
+        res.destroy();
+      }
     };
     if (encoding !== "br" && encoding !== "gzip") return write(body);
     const pending = etag ? encoded.get(`${etag}:${encoding}`, () => encodeBody(body, encoding)) : encodeBody(body, encoding);

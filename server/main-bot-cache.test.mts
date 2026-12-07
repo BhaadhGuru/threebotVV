@@ -89,12 +89,16 @@ test('a Bot renaming itself or changing its avatar on disk shows on the very nex
   const { registry, write, reads, file } = await fixture(t, ['alpha', 'bravo']);
   await registry.list();
   const start = reads.length;
-  // Same length as before, so only the file's stamp can tell the two apart.
-  await write('alpha', { name: 'alphb', avatarImage: 'avatar-2.png' });
-  const bots = await registry.list();
-  assert.equal(bots.find((bot) => bot.slug === 'alpha')!.name, 'alphb');
-  assert.equal(bots.find((bot) => bot.slug === 'alpha')!.avatarImage, 'avatar-2.png');
+  // Same size as before, so only the file's stamp can tell the two apart.
+  const text = await fsp.readFile(file('alpha'), 'utf8');
+  const renamed = text.replace(/"name": ?"alpha"/, (name) => name.replace('alpha', 'alphb'));
+  assert.notEqual(renamed, text);
+  await writeFile(file('alpha'), renamed);
+  assert.equal(Buffer.byteLength(renamed), Buffer.byteLength(text));
+  assert.equal((await registry.list()).find((bot) => bot.slug === 'alpha')!.name, 'alphb');
   assert.ok(reads.length > start);
+  await write('alpha', { name: 'alphb', avatarImage: 'avatar-2.png' });
+  assert.equal((await registry.list()).find((bot) => bot.slug === 'alpha')!.avatarImage, 'avatar-2.png');
   // An atomic replace (write and rename) is seen too.
   const target = file('bravo');
   await writeFile(`${target}.tmp`, JSON.stringify({ name: 'Bravo Renamed', createdAt: '2026-01-01T00:00:01Z' }));
@@ -162,4 +166,42 @@ test('a watcher dropping the cache while it is being checked makes that list rea
   assert.ok(dropped);
   assert.deepEqual(bots.map((bot) => bot.slug), ['alpha', 'bravo']);
   assert.equal(reads.length, 2);
+});
+
+test('an adopted Bot with missing metadata drops out when its folder goes away', async (t) => {
+  const { registry, botsRoot } = await fixture(t, ['alpha']);
+  const project = await mkdtemp(path.join(tmpdir(), 'main-bot-cache-gone-'));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  t.mock.method(console, 'error', () => {});
+  await mkdir(path.join(botsRoot, '.botapp'), { recursive: true });
+  await writeFile(path.join(botsRoot, '.botapp', 'main-bot.json'), JSON.stringify({ slug: 'project' }));
+  await writeFile(path.join(botsRoot, '.botapp', 'adopted.json'), JSON.stringify({ bots: [{ slug: 'project', path: project, environmentId: 'local', adoptedAt: '2026-01-02T00:00:00Z' }] }));
+  // Its folder is there but bot.json is not: unreadable, so the selected main stays unavailable.
+  // The first list clears alpha's old main flag on disk; the second is served from the cache.
+  assert.deepEqual((await registry.list()).filter((bot) => bot.primary).map((bot) => bot.slug), []);
+  assert.deepEqual((await registry.list()).filter((bot) => bot.primary).map((bot) => bot.slug), []);
+  await rm(project, { recursive: true });
+  // Gone entirely: the remaining Bot takes over as main.
+  assert.deepEqual((await registry.list()).filter((bot) => bot.primary).map((bot) => bot.slug), ['alpha']);
+});
+
+test('lists asked for after a queued write share one run, behind that write', async (t) => {
+  const { registry, botsRoot } = await fixture(t, ['alpha', 'bravo']);
+  const selection = path.join(botsRoot, '.botapp', 'main-bot.json');
+  let reconciles = 0;
+  const readFile = fsp.readFile;
+  t.mock.method(fsp, 'readFile', function (this: unknown, ...args: Parameters<typeof readFile>) {
+    if (String(args[0]) === selection) reconciles++;
+    return readFile.apply(this, args);
+  });
+  const first = registry.list();
+  const save = registry.save('bravo', { name: 'Bravo Two' });
+  const later = [registry.list()];
+  // The first list has run; the save and the shared list after it are still queued.
+  await first;
+  later.push(registry.list(), registry.list());
+  await Promise.all([save, ...later]);
+  // One for the first list, two inside the save, one shared by the three later lists.
+  assert.equal(reconciles, 4);
+  for (const list of await Promise.all(later)) assert.equal(list.find((bot) => bot.slug === 'bravo')!.name, 'Bravo Two');
 });

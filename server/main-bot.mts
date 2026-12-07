@@ -123,6 +123,7 @@ export function createMainBotRegistry({
       ({ adopted, unreadable } = cached);
       return structuredClone(cached.bots);
     }
+    const loadStarted = generation;
     // Stamped before reading: an edit landing mid-load makes the next call reload, never stale.
     const fixed = [botsRoot, adoptedRegistryFile(botsRoot)];
     const before = await stampAll(fixed);
@@ -141,7 +142,9 @@ export function createMainBotRegistry({
     }
     for (const entry of adopted.values()) if (SLUG.test(entry.slug)) slugs.push({ slug: entry.slug, entry });
     // A missing bot.json is stamped "missing", so a half-made Bot is picked up once it's written.
-    const stamps = new Map([...before, ...await stampAll(slugs.map(({ slug }) => metadataFile(slug)))]);
+    // Folders are stamped too: an unreadable Bot whose (adopted) folder goes away must drop out.
+    const [files, folders] = await Promise.all([stampAll(slugs.map(({ slug }) => metadataFile(slug))), stampAll(slugs.map(({ slug }) => directory(slug)))]);
+    const stamps = new Map([...before, ...files]);
     const add = async (slug: string, entry: AdoptedBot | null): Promise<Bot | null> => {
       try {
         const file = metadataFile(slug);
@@ -182,8 +185,9 @@ export function createMainBotRegistry({
     const bots = (await Promise.all(slugs.map(({ slug, entry }) => add(slug, entry)))).filter((bot): bot is Bot => bot !== null);
     bots.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.slug.localeCompare(b.slug));
     // Keep it only if nothing changed while it loaded: no write here, and the roots look as they did.
+    for (const slug of unreadable) stamps.set(directory(slug), folders.get(directory(slug))!);
     const after = await stampAll(fixed);
-    if (started === generation && fixed.every((file) => after.get(file) === before.get(file))) {
+    if (loadStarted === generation && fixed.every((file) => after.get(file) === before.get(file))) {
       snapshot = { bots: structuredClone(bots), adopted, unreadable, stamps };
     }
     return bots;
@@ -249,10 +253,13 @@ export function createMainBotRegistry({
     return exclusive(operation);
   }
   function list() {
-    queuedList ??= exclusive(() => {
-      queuedList = null;
-      return reconcile();
-    });
+    if (!queuedList) {
+      const run: Promise<Bot[]> = exclusive(() => {
+        if (queuedList === run) queuedList = null;
+        return reconcile();
+      });
+      queuedList = run;
+    }
     return queuedList.then((bots) => structuredClone(bots));
   }
 
