@@ -2,6 +2,7 @@
 // projection always nulls, plus reactions and the voice call log.
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { isSilentRoutinePass } from "../shared/routine-pass.mts";
 
 const THREAD_ID = /^[\w:%.-]{1,300}$/;
 const ITEM_ID = /^[\w:%.-]{1,600}$/;
@@ -44,6 +45,8 @@ export type Preview = {
   /** The routine that created the conversation, even after a manual follow-up. */
   routineOrigin?: { taskId: string; runId: string };
   remoteWork?: { kind: "active" } | { kind: "done"; at: string };
+  /** The full assistant reply was a quiet "(pass)"; `text` is shortened and flattened, so it can't tell. */
+  pass?: true;
 };
 export type NameFor = (threadId: string) => string | null | undefined;
 type VoiceCall = { at: string; seconds: number };
@@ -107,7 +110,7 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
     if (item.type === "user_message" || item.type === "assistant_message") {
       const role = item.type === "user_message" ? "user" : "assistant";
       const text = previewText(item.text);
-      if (text) return withRoutine({ kind: "text", role, text, at });
+      if (text) return withRoutine({ kind: "text", role, text, at, ...(role === "assistant" && typeof item.text === "string" && isSilentRoutinePass(item.text) ? { pass: true as const } : {}) });
       if (item.attachments?.length) return withRoutine({ kind: "attachment", role, text: "Attachment", at });
     } else if (item.type === "user_input_request") {
       const text = previewText(parsed(item.questions)?.[0]?.question);

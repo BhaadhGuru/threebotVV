@@ -297,9 +297,13 @@ export async function completionNotification(completed: ThreadShell) {
   const current = get().threads[completed.id];
   if (current && current.latestRunId !== completed.latestRunId) return;
   if (routine) {
+    // Record the quiet run before any alert switch: a muted routine still must not mark the Bot unread.
+    const quiet = !failed && fresh && preview?.pass === true;
+    if (quiet && completed.latestRunId) set((s) => ({ quietRuns: { ...s.quietRuns, [completed.id]: completed.latestRunId! } }));
     if (routine.bot.notifications === false) return;
     const alerts = effectiveAlerts(get().routineAlerts[routine.task.id], routinePlace(routine.task, routine.bot));
     if ((failed && !alerts.failed) || (!failed && !alerts.finished)) return;
+    if (quiet) return;
     if (watchingThread(routine.bot, completed.id)) return;
     const body = failed ? "The run failed" : fresh ? preview.text.slice(0, 140) : "Finished";
     return notifyRoutine(routine.bot, routine.task, failed ? "failed" : "finished", completed.id, body);

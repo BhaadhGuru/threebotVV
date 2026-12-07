@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { generateVAPIDKeys, WebPushError } from "web-push";
 import { createPushNotifier, createPushStore, pushTopic, usableSubject, type PushPreview } from "./push.mts";
+import { isSilentRoutinePass } from "../shared/routine-pass.mts";
 
 const keys = generateVAPIDKeys();
 /** Pushes render their Bot's embedded icon first, so wait for them rather than for one tick. */
@@ -580,6 +581,33 @@ test("an opted-in own-thread routine notifies finished, failed and waiting with 
   assert.deepEqual([waiting.title, waiting.body, waiting.kind, waiting.tag], ["Alpha · Own check", "Needs attention", "waiting", "waiting:alpha:own"]);
   const resolved = await answer("own");
   assert.deepEqual(resolved.map((item) => [item.kind, item.tag]), [["resolved", "waiting:alpha:own"], ["finished", "routine:task-own"]]);
+  notifier.stop();
+});
+
+test("a routine that ends in (pass) sends no notice, while a status line still reports", async () => {
+  let replies: Record<string, string> = { main: "Nothing new in the inbox. (pass)", own: "(PASS)" };
+  const { notifier, finish, wait } = await routineNotifier({
+    tasks: routineTasks,
+    records: { "task-own": { alerts: { finished: true, waiting: true } } },
+    preview: async (threadId) => ({
+      role: "assistant",
+      text: replies[threadId] ?? "",
+      at: "2026-11-10T09:59:30.000Z",
+      // As thread-meta marks it from the full reply.
+      ...(isSilentRoutinePass(replies[threadId] ?? "") ? { pass: true as const } : {}),
+      routine: threadId === "main" ? { taskId: "task-chat", runId: "run-chat" } : { taskId: "task-own", runId: "run-own" },
+    }),
+  });
+  assert.equal(await finish("main", "completed"), undefined, "a chat routine's quiet pass is not a notice");
+  assert.equal(await finish("own", "completed"), undefined, "an opted-in own-thread quiet pass is not a notice either");
+  // A wait is still a request for the user, whatever the last reply said.
+  const waiting = await wait("own");
+  assert.equal(waiting.kind, "waiting");
+  // A status line that merely contains the word is a real report and still speaks.
+  replies = { main: "Nightly checks:\n- lint (pass)", own: "" };
+  const report = await finish("main", "completed");
+  assert.equal(report.body, "Nightly checks:\n- lint (pass)");
+  assert.equal(report.kind, "finished");
   notifier.stop();
 });
 

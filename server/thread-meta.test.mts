@@ -106,3 +106,11 @@ test("failed voice calls below ten seconds disappear without rewriting stored hi
     assert.equal(await readFile(file, "utf8"), saved);
   } finally { await rm(directory, { recursive: true }); }
 });
+
+test("a preview marks a quiet pass from the full reply, not its flattened text", () => {
+  const item = (text: string) => ({ projection: { turnItems: [{ id: "a", type: "assistant_message", text, completedAt: "2026-12-01T00:00:00.000Z" }] } });
+  const pass = (text: string) => latestPreview(item(text).projection as Parameters<typeof latestPreview>[0])?.pass === true;
+  assert.equal(pass("Nothing new\n(pass)"), true, "(pass) alone on the last line, after a reason without a full stop");
+  assert.equal(pass("Nightly checks:\n- lint (pass)"), false);
+  assert.equal(pass(`${"Checked everything. ".repeat(20)}(pass)`), true, "a reply longer than the preview");
+});

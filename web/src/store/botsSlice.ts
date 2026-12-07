@@ -207,11 +207,24 @@ export function botReferenceKey(bot: Bot) {
 export function isSnoozed(thread: ThreadShell | undefined, now = Date.now()) { return !!thread?.snoozedUntil && Date.parse(thread.snoozedUntil) > now; }
 export function isSettled(thread: ThreadShell | undefined) { return thread?.settledOverride === "settled" || (thread?.settledOverride !== "active" && !!thread?.settledAt); }
 
+/**
+ * A routine run that ended with a quiet (pass) must not paint the Bot unread. The notifier records
+ * the run it saw; the preview, which carries the routine's run, covers a reload that never saw a
+ * transition. A manual (pass) with no routine dispatch behind it is not one, and a failed run never is.
+ */
+function quietRoutinePass(thread: ThreadShell, s: State): boolean {
+  if (thread.status === "failed" || thread.lastErrorClass) return false;
+  if (s.quietRuns[thread.id] && s.quietRuns[thread.id] === thread.latestRunId) return true;
+  const preview = s.previews[thread.id];
+  return preview?.role === "assistant" && preview.pass === true && !!preview.routine?.runId && preview.routine.runId === thread.latestRunId;
+}
+
 export function botStatus(bot: Bot, s = get()): BotStatus {
   const t = mainThread(bot, s);
   if (!t) return "new";
   if (t.pendingRuntimeRequest) return "waiting";
   if (["preparing", "queued", "starting", "running", "waiting"].includes(t.activityRunStatus ?? t.status)) return "working";
+  if (quietRoutinePass(t, s)) return "idle";
   const last = t.latestVisibleMessage;
   const unreadAt = t.latestRunCompletedAt === undefined ? (last?.role === "assistant" ? last.updatedAt : null) : t.latestRunCompletedAt;
   if (unreadAt && (!t.lastVisitedAt || unreadAt > t.lastVisitedAt) && s.selected !== bot.slug) return "unread";

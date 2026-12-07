@@ -122,10 +122,12 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 function useTitleBadge() {
   const bots = useApp((s) => s.bots);
   const threads = useApp((s) => s.threads);
+  const previews = useApp((s) => s.previews);
+  const quietRuns = useApp((s) => s.quietRuns);
   useEffect(() => {
     const n = Object.values(bots).filter((b) => !b.hidden && ["unread", "waiting"].includes(botStatus(b))).length;
     document.title = n ? `(${n}) Threebot` : "Threebot";
-  }, [bots, threads]);
+  }, [bots, threads, previews, quietRuns]);
 }
 
 function WorkScope({ open, children }: { open: boolean; children: ReactNode }) {
