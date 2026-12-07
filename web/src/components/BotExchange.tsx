@@ -5,7 +5,7 @@ import { DateSep, MessageTime } from "./Cards";
 import { botTextColor } from "../lib/character";
 import { BotBubble } from "./Chat";
 import { IconButton, Spinner } from "./ui";
-import { openExchange, retryThread, sendMessage, useApp, watchThread } from "../store";
+import { botMainThreadKey, openExchange, retryThread, sendMessage, useApp, watchThread } from "../store";
 import { botExchange, observedPeerStreak } from "../lib/botMessages";
 import { startsDay, useLocalCalendar } from "../lib/messageTime";
 import type { Bot } from "../lib/types";
@@ -49,7 +49,8 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
     sending.current = true;
     setContinuing(true);
     setError("");
-    void sendMessage(bot.slug, "Continue", [], threadId)
+    // The Bot's own machine: a Bot hosted elsewhere gets the message there, not on this one.
+    void sendMessage(bot.slug, "Continue", [], botMainThreadKey(bot) ?? threadId)
       .then(() => setDismissed(true))
       .catch(() => setError("Could not send. Try again."))
       .finally(() => { sending.current = false; setContinuing(false); });

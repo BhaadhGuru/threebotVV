@@ -417,6 +417,7 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
         requests: Object.fromEntries((p.runtimeRequests ?? []).map((r: RuntimeRequest) => [r.id, r])),
         subagents: Object.fromEntries((p.subagents ?? []).map((agent: Subagent) => [agent.id, agent])),
         loaded: true,
+        loadError: false,
         stale: false,
         historyCursor: it.hasMoreHistory ? it.historyCursor ?? null : null,
         hasMoreHistory: it.hasMoreHistory === true && typeof it.historyCursor === "string",
@@ -426,7 +427,7 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
       if (it.hasMoreHistory === true) completeThreads.delete(threadId); else completeThreads.add(threadId);
       if (p.subagents?.length) void loadThreadFamily(threadId);
     } else if (it.kind === "synchronized") {
-      patchThread(threadId, (d) => ({ ...d, loaded: true }));
+      patchThread(threadId, (d) => ({ ...d, loaded: true, loadError: false }));
     } else if (it.kind === "event") {
       if (typeof it.sequence === "number" && it.sequence > (threadSequences.get(threadId) ?? -1)) threadSequences.set(threadId, it.sequence);
       const ev = it.event;
@@ -576,7 +577,8 @@ export function retryThread(threadId: string) {
   const sub = threadSubs.get(threadId);
   if (!sub) return;
   sub.handle.cancel();
-  patchThread(threadId, (data) => ({ ...data, loadError: false }));
+  // Loading again until the new subscription syncs or fails, so the exchange doesn't read as empty.
+  patchThread(threadId, (data) => ({ ...data, loaded: false, loadError: false }));
   sub.handle = subscribedThread(threadId, sub.bounded);
 }
 

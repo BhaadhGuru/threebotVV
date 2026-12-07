@@ -92,6 +92,13 @@ test('observed peer streak stops at human messages and deduplicates deliveries',
  const human=item({id:'human',type:'user_message',ordinal:8,text:'Hello',createdBy:'user'});
  assert.equal(observedPeerStreak([...messages,human],'a','b'),0);
  assert.equal(observedPeerStreak([...messages,messages[7]],'a','b'),8);
+ // A Bot's own summary after each send doesn't break the chain.
+ const summarized=messages.flatMap((m,n)=>[m,item({id:`summary-${n}`,type:'assistant_message',ordinal:n,text:'Sent.',startedAt:at})]);
+ assert.equal(observedPeerStreak(summarized,'a','b'),8);
+});
+test('peer rows merge across hidden tool calls between them',()=>{
+ const items=[sent(),item({id:'tool',ordinal:2,toolName:'search',input:{},output:'x'}),sent({id:'two',ordinal:3,output:{threadId:'b',messageId:'two'}})];
+ assert.deepEqual(buildEntries(items,ctx).filter(e=>e.kind==='bot-event').map(e=>e.count),[2]);
 });
 test('thread references preserve environment and colon-containing IDs',()=>{
  assert.deepEqual(parseThreadLink('t3-thread://v2/mac/mcp:launch:child'),{environmentId:'mac',threadId:'mcp:launch:child'});

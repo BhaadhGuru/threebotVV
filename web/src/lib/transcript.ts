@@ -147,24 +147,21 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   const memoryRuns = new Set<string>();
   const filesSeen = new Set<string>();
   const fillsSeen = new Set<string>();
-  let previousPeerIndex = -2;
   let peerIds = new Set<string>();
-  let itemIndex = -1;
 
   function addPeer(peer: Bot, id: string, messageId: string, direction: "sent" | "received", runId: string | null, at?: string) {
     const prev = out[out.length - 1];
-    if (previousPeerIndex === itemIndex - 1 && prev?.kind === "bot-event" && prev.bots[0].slug === peer.slug && (!at || !startsDay(at, prev.at))) {
+    // Adjacent rows merge even when hidden items (tool calls) sit between them in the projection.
+    if (prev?.kind === "bot-event" && prev.bots[0].slug === peer.slug && (!at || !startsDay(at, prev.at))) {
       peerIds.add(messageId);
       prev.count = peerIds.size;
     } else {
       peerIds = new Set([messageId]);
       out.push({ kind: "bot-event", id, at, direction, bots: [peer], runId, count: 1 });
     }
-    previousPeerIndex = itemIndex;
   }
 
   for (const i of sorted) {
-    itemIndex++;
     switch (i.type) {
       case "user_message": {
         if (answeredMessages.has(i.messageId)) break;

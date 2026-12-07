@@ -25,3 +25,7 @@ test('idle excludes active tools and unanswered cards; overdue cards are distinc
   assert.equal(detectStuckThread(projection([card], [{id:'q', status:'pending'}]), now)?.signal, 'card');
   assert.equal(detectStuckThread(projection([{...card, startedAt: new Date(now - 60_000).toISOString()}], [{id:'q', status:'pending'}]), now), null);
 });
+test('a parent waiting on a working delegated child is not quiet', () => {
+  assert.equal(detectStuckThread({ ...projection([]), subagents: [{ status: 'running' }] }, now), null);
+  assert.equal(detectStuckThread({ ...projection([]), subagents: [{ status: 'completed' }] }, now)?.signal, 'quiet');
+});

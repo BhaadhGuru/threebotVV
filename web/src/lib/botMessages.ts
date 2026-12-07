@@ -75,7 +75,7 @@ export function botExchange(items: TurnItem[], left: string, right: string): Bot
   return [...messages.values()].sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
 }
 
-/** A conservative streak in the available history; unrelated messages and visible events break it. */
+/** A conservative streak in the available history. A Bot's own summary between sends keeps it going; a human message, a card or an error breaks it. */
 export function observedPeerStreak(items: TurnItem[], left: string, right: string): number {
   const ordered = [...items].sort((a, b) => (Date.parse(a.startedAt ?? a.updatedAt) || 0) - (Date.parse(b.startedAt ?? b.updatedAt) || 0) || a.ordinal - b.ordinal);
   const seen = new Set<string>();
@@ -90,7 +90,7 @@ export function observedPeerStreak(items: TurnItem[], left: string, right: strin
       seen.add(message.id);
       const pair = (message.senderThreadId === left && message.recipientThreadId === right) || (message.senderThreadId === right && message.recipientThreadId === left);
       count = pair ? count + 1 : 0;
-    } else if (['user_message', 'assistant_message', 'approval_request', 'user_input_request', 'error'].includes(item.type)) count = 0;
+    } else if (['user_message', 'approval_request', 'user_input_request', 'error'].includes(item.type)) count = 0;
   }
   return count;
 }
