@@ -22,6 +22,7 @@ import { syncT3AntigravityBridge } from "./harness-bridge.mts";
 import { tokenForBot, tokenMatches } from "./bot-token.mts";
 import { createSiteIcons, normalizeDomain } from "./site-icons.mts";
 import { createCompressionCache, encodeBody, isCompressible, pickEncoding } from "./static-compression.mts";
+import { createJsonResponder } from "./json-response.mts";
 import { startProvisioner } from "./provisioner.mts";
 import { createBotEnvironments } from "./bot-environments.mts";
 import { archivedBotIdentities } from "./bot-identities.mts";
@@ -565,10 +566,12 @@ async function authed(req: IncomingMessage) {
 }
 
 // ---------- helpers ----------
+// JSON is compressed when it's big enough to gain, and tagged for a 304 when the route says "no-cache".
+const sendJson = createJsonResponder();
 function send(res: ServerResponse, status: number, body: unknown, headers: OutgoingHttpHeaders = {}) {
-  const isJson = typeof body !== "string" && !Buffer.isBuffer(body);
-  res.writeHead(status, { "content-type": isJson ? "application/json" : "text/plain", "x-content-type-options": "nosniff", ...headers });
-  res.end(isJson ? JSON.stringify(body) : body);
+  if (typeof body !== "string" && !Buffer.isBuffer(body)) return sendJson(res, status, JSON.stringify(body), headers);
+  res.writeHead(status, { "content-type": "text/plain", "x-content-type-options": "nosniff", ...headers });
+  res.end(body);
 }
 
 /** A Bot's notification image: its PNG, or 404 when a photo has no monochrome badge. */
@@ -1073,6 +1076,8 @@ function startMemoryWatcher() {
   if (process.platform !== "win32") {
     try {
       const rootWatcher = watch(cfg.botsRoot, { recursive: true }, (_event, filename) => {
+        // The roster cache checks file stamps on every read anyway; this just drops it sooner.
+        if (!filename || /(?:^|[/\\])(?:bot\.json|adopted\.json|main-bot\.json)$/.test(String(filename))) mainBots.invalidate();
         if (filename && (filename === ".botapp/shared-memory.md" || (!filename.startsWith(".botapp/") && isAllowedSyncPath(filename)))) {
           nodeSync.scheduleSync();
         }
@@ -1880,7 +1885,7 @@ const server = http.createServer(async (req, res) => {
       const text = await cloudTranscription.transcribe(await readRaw(req, MAX_AUDIO_BYTES), url.searchParams.get("lang") ?? "");
       return send(res, 200, { text }, { "cache-control": "no-store" });
     }
-    if (p === "/api/settings" && req.method === "GET") return send(res, 200, await settingsOrDefaults());
+    if (p === "/api/settings" && req.method === "GET") return send(res, 200, await settingsOrDefaults(), { "cache-control": "private, no-cache" });
     if (p === "/api/settings" && req.method === "PUT") {
       const patch = await readBody(req);
       return await withFileLock(settingsPath, async () => {

@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { ADOPTED_DATA, readAdopted, type AdoptedBot } from "./adopted-bots.mts";
+import { ADOPTED_DATA, adoptedRegistryFile, readAdopted, type AdoptedBot } from "./adopted-bots.mts";
 import { avatarMaterial, type AvatarMaterialName } from "../shared/avatar-material.mts";
 
 /** A Bot as the app sees it: its `.bot/bot.json`, with defaults filled in, plus where its folder is. */
@@ -90,15 +90,59 @@ export function createMainBotRegistry({
   }
   const metadataFile = (slug: string) => path.join(directory(slug), ".bot", "bot.json");
 
-  async function loadBots() {
+  /**
+   * The last load, and what the files it read looked like. Every read checks the stamps first (one
+   * stat per file, in parallel), so a Bot editing its own bot.json, or anyone editing the folder, is
+   * seen on the next call; writes through this registry drop it outright.
+   */
+  let snapshot: { bots: Bot[]; adopted: Map<string, AdoptedBot>; unreadable: Set<string>; stamps: Map<string, string> } | null = null;
+  let generation = 0;
+  function invalidate() {
+    snapshot = null;
+    generation++;
+  }
+  const stampOf = async (file: string) => {
+    try {
+      const stat = await fs.stat(file, { bigint: true });
+      return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : `error:${(error as NodeJS.ErrnoException).code}`;
+    }
+  };
+  const stampAll = async (files: Iterable<string>) => new Map(await Promise.all([...files].map(async (file) => [file, await stampOf(file)] as const)));
+  async function current(stamps: Map<string, string>) {
+    const now = await stampAll(stamps.keys());
+    for (const [file, stamp] of stamps) if (now.get(file) !== stamp) return false;
+    return true;
+  }
+
+  async function loadBots(): Promise<Bot[]> {
+    // A watcher can drop the cache while the stamps are checked; then this load reads afresh.
+    const cached = snapshot, started = generation;
+    if (cached && await current(cached.stamps) && started === generation) {
+      ({ adopted, unreadable } = cached);
+      return structuredClone(cached.bots);
+    }
+    // Stamped before reading: an edit landing mid-load makes the next call reload, never stale.
+    const fixed = [botsRoot, adoptedRegistryFile(botsRoot)];
+    const before = await stampAll(fixed);
     adopted = new Map((await readAdopted(botsRoot)).map((entry) => [entry.slug, entry]));
     unreadable = new Set();
     const entries = await fs.readdir(botsRoot, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [];
       throw error;
     });
-    const bots: Bot[] = [];
-    const add = async (slug: string, entry: AdoptedBot | null) => {
+    const slugs: { slug: string; entry: AdoptedBot | null }[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !SLUG.test(entry.name)) continue;
+      // An adopted Bot owns its slug; a BOTS_ROOT folder with the same name waits until it's renamed.
+      if (adopted.has(entry.name)) continue;
+      slugs.push({ slug: entry.name, entry: null });
+    }
+    for (const entry of adopted.values()) if (SLUG.test(entry.slug)) slugs.push({ slug: entry.slug, entry });
+    // A missing bot.json is stamped "missing", so a half-made Bot is picked up once it's written.
+    const stamps = new Map([...before, ...await stampAll(slugs.map(({ slug }) => metadataFile(slug)))]);
+    const add = async (slug: string, entry: AdoptedBot | null): Promise<Bot | null> => {
       try {
         const file = metadataFile(slug);
         const meta = JSON.parse(await fs.readFile(file, "utf8"));
@@ -106,7 +150,8 @@ export function createMainBotRegistry({
         if (problem) throw new Error(problem);
         const workspaceRoot = directory(slug);
         const createdAt = typeof meta.createdAt === "string" && meta.createdAt ? meta.createdAt : (await fs.stat(file)).birthtime.toISOString();
-        bots.push({
+        reportedUnreadable.delete(slug);
+        return {
           label: "", shape: "sphere", color: "teal", section: null, pinned: false,
           hidden: false, primary: false, notifications: true, projectId: null, mainThreadId: null,
           ...meta, name: typeof meta.name === "string" && meta.name.trim() ? meta.name : slug,
@@ -115,15 +160,14 @@ export function createMainBotRegistry({
           slug, workspaceRoot, adopted: Boolean(entry),
           environmentId: typeof meta.activeEnvironmentId === "string" && meta.activeEnvironmentId ? meta.activeEnvironmentId : (entry?.environmentId ?? "local"),
           dataDir: entry ? path.join(workspaceRoot, ADOPTED_DATA) : workspaceRoot,
-        });
-        reportedUnreadable.delete(slug);
+        };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
           try { await fs.access(directory(slug)); }
           catch (directoryError) {
             if ((directoryError as NodeJS.ErrnoException).code === "ENOENT") {
               reportedUnreadable.delete(slug);
-              return;
+              return null;
             }
           }
         }
@@ -132,20 +176,23 @@ export function createMainBotRegistry({
           reportedUnreadable.add(slug);
           console.error(`Skipping Bot ${slug}: unreadable metadata`);
         }
+        return null;
       }
     };
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !SLUG.test(entry.name)) continue;
-      // An adopted Bot owns its slug; a BOTS_ROOT folder with the same name waits until it's renamed.
-      if (adopted.has(entry.name)) continue;
-      await add(entry.name, null);
+    const bots = (await Promise.all(slugs.map(({ slug, entry }) => add(slug, entry)))).filter((bot): bot is Bot => bot !== null);
+    bots.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.slug.localeCompare(b.slug));
+    // Keep it only if nothing changed while it loaded: no write here, and the roots look as they did.
+    const after = await stampAll(fixed);
+    if (started === generation && fixed.every((file) => after.get(file) === before.get(file))) {
+      snapshot = { bots: structuredClone(bots), adopted, unreadable, stamps };
     }
-    for (const entry of adopted.values()) if (SLUG.test(entry.slug)) await add(entry.slug, entry);
-    return bots.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.slug.localeCompare(b.slug));
+    return bots;
   }
 
   async function persistMetadata(bot: { slug: string; [key: string]: unknown }) {
-    await writeJson(metadataFile(bot.slug), withoutDerived(bot));
+    invalidate();
+    try { await writeJson(metadataFile(bot.slug), withoutDerived(bot)); }
+    finally { invalidate(); }
   }
 
   async function reconcile(preferredCreator?: string) {
@@ -193,18 +240,36 @@ export function createMainBotRegistry({
     return reconcile();
   }
 
+  // Callers that ask for the list together share one queued run; each gets its own copy. A run
+  // that has started takes no more callers, and a write queued after it starts a new one, so a
+  // caller never gets a list from before something it queued earlier.
+  let queuedList: Promise<Bot[]> | null = null;
+  function change<T>(operation: () => T | Promise<T>): Promise<T> {
+    queuedList = null;
+    return exclusive(operation);
+  }
+  function list() {
+    queuedList ??= exclusive(() => {
+      queuedList = null;
+      return reconcile();
+    });
+    return queuedList.then((bots) => structuredClone(bots));
+  }
+
   return {
     roster: () => exclusive(loadBots),
-    list: () => exclusive(reconcile),
-    refreshInstructions: () => exclusive(async () => {
+    list,
+    /** Forget the cached roster, e.g. when a watcher sees a Bot's files change. */
+    invalidate,
+    refreshInstructions: () => change(async () => {
       for (const bot of await reconcile()) await onBotChanged(bot);
     }),
     get: (slug: string) => exclusive(async () => {
       directory(slug);
       return (await reconcile()).find((bot) => bot.slug === slug) ?? null;
     }),
-    select: (slug: string) => exclusive(() => choose(slug)),
-    save: (slug: string, patch: BotPatch, { create = false }: { create?: boolean } = {}) => exclusive(async () => {
+    select: (slug: string) => change(() => choose(slug)),
+    save: (slug: string, patch: BotPatch, { create = false }: { create?: boolean } = {}) => change(async () => {
       directory(slug);
       const bots = await reconcile();
       const current = bots.find((bot) => bot.slug === slug);
@@ -232,7 +297,7 @@ export function createMainBotRegistry({
       await onBotChanged(saved);
       return saved;
     }),
-    remove: (slug: string) => exclusive(async () => {
+    remove: (slug: string) => change(async () => {
       directory(slug);
       const bots = await reconcile();
       const current = bots.find((bot) => bot.slug === slug);
@@ -243,6 +308,7 @@ export function createMainBotRegistry({
       const trash = path.join(botsRoot, ".botapp", "trash");
       await fs.mkdir(trash, { recursive: true });
       if (current.creator) await persistMetadata({ ...current, creator: false });
+      invalidate();
       await fs.rename(directory(slug), path.join(trash, `${slug}-${Date.now()}`));
       return reconcile();
     }),
@@ -250,7 +316,7 @@ export function createMainBotRegistry({
      * Turns an adopted Bot back into a plain project: `undo` takes its files away and unregisters it,
      * while no other change to the Bots can run.
      */
-    release: (slug: string, undo: (bot: Bot) => Promise<unknown>) => exclusive(async () => {
+    release: (slug: string, undo: (bot: Bot) => Promise<unknown>) => change(async () => {
       directory(slug);
       const bots = await reconcile();
       const current = bots.find((bot) => bot.slug === slug);
@@ -258,7 +324,9 @@ export function createMainBotRegistry({
       if (!current.adopted) throw failure("Only a Bot made from a project can be turned back into one.");
       if (current.primary && bots.length > 1) throw failure("Choose another main Bot first.");
       if (current.creator) await persistMetadata({ ...current, creator: false });
-      await undo(current);
+      invalidate();
+      try { await undo(current); }
+      finally { invalidate(); }
       return reconcile();
     }),
   };
