@@ -23,7 +23,7 @@ const bundle = await buildOnce({
     resolveId: (id) => id.replaceAll("\\", "/").endsWith("virtual:dev-servers-details") ? "\0dev-servers-details" : undefined,
     load: (id) => id === "\0dev-servers-details" ? `export { createElement, act } from "react"; export { createRoot } from "react-dom/client"; export { Details } from ${JSON.stringify(`${src}components/Details.tsx`)}; export { useApp } from ${JSON.stringify(`${src}store.ts`)};` : undefined,
   }],
-  ssr: { noExternal: true }, build: { ssr: "virtual:dev-servers-details", write: false },
+  ssr: { noExternal: true }, build: { ssr: "virtual:dev-servers-details", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const dir = await mkdtemp(join(tmpdir(), "dev-servers-details-test-"));
 const file = join(dir, "entry.mjs"); await writeFile(file, entryChunk(bundle).code);

@@ -35,7 +35,7 @@ const bundle = await buildOnce({
       : undefined,
   }],
   ssr: { noExternal: true },
-  build: { ssr: "virtual:mobile-chat-test", write: false },
+  build: { ssr: "virtual:mobile-chat-test", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const entry = entryChunk(bundle);
 assert.ok(entry);

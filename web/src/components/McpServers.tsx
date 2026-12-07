@@ -7,7 +7,7 @@ import { Group } from "./SettingsParts";
 import { Modal, Pill, Spinner, Switch } from "./ui";
 import { loadMachines, toast, useApp } from "../store";
 import type { Bot, Machine, TurnItem } from "../lib/types";
-import { asInput, botsOnMachine, gatewaySignIn, markSignedIn, mcpApi, notifyMcpChange, onMcpChange, serverSummary, signedInSince, signInNotices, withoutSecrets, type McpEffective, type McpList, type McpServer, type McpServerInput, type McpSignInNotice, type McpValueInput } from "../lib/mcp";
+import { asInput, botsOnMachine, gatewaySignIn, markSignedIn, mcpApi, notifyMcpChange, onMcpChange, serverSummary, signInNotices, withoutSecrets, type McpEffective, type McpList, type McpServer, type McpServerInput, type McpSignInNotice, type McpValueInput } from "../lib/mcp";
 
 const errorText = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
 
@@ -592,17 +592,4 @@ function GatewaySignInDialog({ server, environmentId, onClose }: { server: strin
     signedIn: notifyMcpChange,
   };
   return <SignInDialog server={server} flow={flow} elsewhere={Boolean(environmentId)} onClose={onClose} />;
-}
-
-/** The chat line for T3's notice: the server and a Sign in button. */
-export function McpSignInCard({ notice }: { notice: McpSignInNotice }) {
-  const [open, setOpen] = useState(false);
-  const [signedIn, setSignedIn] = useState(() => signedInSince(notice));
-  useEffect(() => onMcpChange(() => setSignedIn(signedInSince(notice))), [notice]);
-  return <div className="my-2 flex w-full max-w-[560px] items-center gap-3 rounded-2xl bg-card px-3.5 py-3">
-    <KeyRound size={16} className={`shrink-0 ${signedIn ? "text-muted" : "text-attention"}`} />
-    <span className="min-w-0 flex-1 text-[13px]"><span className="font-medium">{notice.server}</span> {signedIn ? "is signed in" : "needs a sign-in before the Bot can use it"}</span>
-    {!signedIn && <Pill onClick={() => setOpen(true)}>Sign in</Pill>}
-    {open && <McpSignInDialog notice={notice} onClose={() => setOpen(false)} />}
-  </div>;
 }

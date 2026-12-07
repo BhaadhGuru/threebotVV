@@ -7,7 +7,7 @@ import { CodingWorkRows } from "./MachinesPane";
 import { BotExportDialog } from "./BotArchive";
 import { BotMcpSection } from "./McpServers";
 import { t3 } from "../lib/t3";
-import { Avatar } from "./Avatar";
+import { Avatar, useLegacyValidatorRevision } from "./Avatar";
 import { botRole } from "../lib/botRoles";
 import { Library } from "./Library";
 import { MemoryTab } from "./Memory";
@@ -353,7 +353,8 @@ function BotUsageLine({ bot }: { bot: Bot }) {
 
 function AvatarDialog({ bot, onClose }: { bot: Bot; onClose: () => void }) {
   const bots = useApp((s) => s.bots);
-  const shared = useMemo(() => sharedObjects(Object.values(bots)), [bots]);
+  const legacyRevision = useLegacyValidatorRevision();
+  const shared = useMemo(() => sharedObjects(Object.values(bots)), [bots, legacyRevision]);
   const draw = useAvatarDrawing(bot);
   return <AvatarEditorDialog initial={{ shape: bot.shape, color: bot.color, material: bot.material, avatarImage: bot.avatarImage, avatarDefinition: bot.avatarDefinition }} onSave={draft => updateBot(bot.slug, draft)} onClose={onClose} shared={shared} draw={draw} />;
 }

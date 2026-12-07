@@ -26,7 +26,7 @@ const bundle = await buildOnce({
       export { createRoot } from "react-dom/client";
       export { ChatAttachmentList } from ${JSON.stringify(src + "components/ChatAttachments.tsx")};
       export { t3 } from ${JSON.stringify(src + "lib/t3.ts")};` : undefined }],
-  ssr: { noExternal: true }, build: { ssr: "virtual:attachment-presentation", write: false },
+  ssr: { noExternal: true }, build: { ssr: "virtual:attachment-presentation", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const entry = entryChunk(bundle);
 assert.ok(entry);

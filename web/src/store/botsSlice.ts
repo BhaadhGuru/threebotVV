@@ -1,5 +1,6 @@
 import { isCustomColor } from "../../../shared/avatar-color.mts";
 import { api } from "../lib/api";
+import { loadLegacyValidator } from "../lib/objectAvatars";
 import { DRAWING_OPTIONS, drawingModel, drawingPrompt, drawingResult, drawingTitle, fixPrompt, type DrawingOption } from "../lib/avatarDrawing";
 import { rememberColor } from "../lib/recentColors";
 import { availableSections } from "../lib/sections";
@@ -410,6 +411,7 @@ export function readDrawingOption(thread: ThreadShell): Promise<DrawingOption> {
   if (known) return known;
   const read = threadClient(thread.id).call<{ turnItems: TurnItem[]; runs?: Run[] }>("orchestration.getThreadProjection", { threadId: threadTarget(thread.id).threadId })
     .then(async (projection): Promise<DrawingOption> => {
+      await loadLegacyValidator();
       const { retry, ...result } = drawingResult(thread, projection.turnItems ?? [], projection.runs ?? []);
       if (retry === undefined) return result;
       const bot = Object.values(get().bots).find((candidate) => candidate.projectId === thread.projectId);

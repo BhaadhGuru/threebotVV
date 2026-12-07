@@ -1,14 +1,13 @@
-import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import { createContext, lazy, memo, Suspense, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
 import { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Globe, Monitor, PanelRight } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
-import { BotExchange } from "./BotExchange";
 import { WatchdogNotice } from "./WatchdogNotice";
 import { ApprovalCard, AutomatedCard, DateSep, ErrorLine, EventLine, FileCard, MessageTime, PageCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ToolImage, useBotsByThread } from "./Cards";
-import { McpSignInCard } from "./McpServers";
+import { McpSignInCard } from "./McpSignInCard";
 import { DevServerPill, runningServers, useDevServers } from "./DevServers";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
 import { workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
@@ -24,7 +23,8 @@ import { ChatComposer } from "./ChatComposer";
 import { ChatBanners } from "./ChatBanners";
 import { MessageImages } from "./ImageViewer";
 import { ExecutorConnectCard } from "./ExecutorConnectCard";
-import { VoiceDock, voiceChatSupported } from "./VoiceDock";
+import { voiceChatSupported } from "./voiceSettings";
+import { preloadDetails } from "./LazyDetails";
 import { requestMicrophone } from "../lib/voiceChat";
 import { isExecutorUrl } from "../lib/executor";
 import { IconButton } from "./ui";
@@ -56,6 +56,11 @@ import { BotThreadsCard } from "./BotThreads";
 import { UserMessageText } from "./UserMessageText";
 import { useChatScroll } from "../lib/chatScroll";
 import "../mobile-chat.css";
+
+// Overlays most chats never open load on first use, outside the startup code.
+const loadVoiceDock = () => import("./VoiceDock");
+const VoiceDock = lazy(() => loadVoiceDock().then((module) => ({ default: module.VoiceDock })));
+const BotExchange = lazy(() => import("./BotExchange").then((module) => ({ default: module.BotExchange })));
 
 const ConversationWork = memo(function ConversationWork({ threadId, readOnly }: { threadId: string; readOnly: boolean }) {
   const state = useRuntimeWork(threadId);
@@ -291,7 +296,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
             <ChevronLeft size={24} />
           </IconButton>
         )}
-        <button onClick={() => setDetailsOpen(!detailsOpen)} className={clsx("chat-title pointer-events-auto flex h-8 items-center gap-2 rounded-full border border-line bg-chat/80 pr-3.5 pl-1.5 backdrop-blur hover:bg-hover", hasDevServers ? "max-w-[35%] max-sm:max-w-[55%]" : "max-w-[55%]")} title="View conversation details">
+        <button onClick={() => setDetailsOpen(!detailsOpen)} onPointerEnter={preloadDetails} onFocus={preloadDetails} className={clsx("chat-title pointer-events-auto flex h-8 items-center gap-2 rounded-full border border-line bg-chat/80 pr-3.5 pl-1.5 backdrop-blur hover:bg-hover", hasDevServers ? "max-w-[35%] max-sm:max-w-[55%]" : "max-w-[55%]")} title="View conversation details">
           <ActivityAvatar threadId={threadId} status={status} shape={identity.shape} color={identity.color} picture={identity.avatarImage} size={onBack ? 26 : 24} />
           <span className="chat-title-text min-w-0"><span className="chat-title-name flex min-w-0 items-center gap-1.5 text-[13.5px]"><span className="truncate">{identity.name}</span>{threadId && threadTarget(threadId).environmentId && <MachineBadge environmentId={threadTarget(threadId).environmentId!} />}</span>{statusText && <span className="chat-status block truncate text-[11px] text-muted">{statusText}</span>}</span>
         </button>
@@ -301,7 +306,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
             <Monitor size={16} />
           </IconButton>
           {!detailsOpen && (
-            <IconButton title="Show details" onClick={() => setDetailsOpen(true)}>
+            <IconButton title="Show details" onPointerEnter={preloadDetails} onFocus={preloadDetails} onClick={() => setDetailsOpen(true)}>
               <PanelRight size={16} />
             </IconButton>
           )}
@@ -354,15 +359,17 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       )}
 
       {threadId && !embedded && <SideChatPill parentThreadId={threadId} />}
-      {voiceChat && threadId && <VoiceDock bot={identity === bot ? bot : { ...bot, ...identity }} threadId={threadId} observation={voiceObservation} onEnd={() => setVoiceChat(false)} />}
+      {voiceChat && threadId && <Suspense fallback={null}><VoiceDock bot={identity === bot ? bot : { ...bot, ...identity }} threadId={threadId} observation={voiceObservation} onEnd={() => setVoiceChat(false)} /></Suspense>}
       {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">Archived Bot · This conversation is read-only.</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat} onVoiceChat={async () => {
         if (!threadId || !voiceChatSupported()) return;
+        // Fetch the dock while the microphone prompt is up.
+        void loadVoiceDock().catch(() => {});
         const problem = await requestMicrophone();
         if (problem) toast(problem); else setVoiceChat(true);
       }} />}
       {openFile && <FileViewer bot={bot} threadId={threadId} path={openFile} onOpenFile={setOpenFile} onClose={() => setOpenFile(null)} onAsk={archived ? undefined : askAboutFile} />}
       </div>
-      {exchangeBot && !embedded && <BotExchange bot={bot} other={exchangeBot} />}
+      {exchangeBot && !embedded && <Suspense fallback={<section className="bot-exchange absolute inset-0 z-30 bg-chat" aria-busy="true" aria-label={`Bot exchange between ${bot.name} and ${exchangeBot.name}`} />}><BotExchange bot={bot} other={exchangeBot} /></Suspense>}
       {!embedded && threadId && sideChat?.parentThreadId === threadId && <SideChatSheet bot={bot} parentThreadId={threadId} threadId={sideChat.threadId}><Chat key={sideChat.threadId} bot={bot} threadId={sideChat.threadId} embedded /></SideChatSheet>}
     </section>
   );

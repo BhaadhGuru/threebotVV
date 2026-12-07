@@ -62,8 +62,8 @@ export function pwaPrecache(): Plugin {
       files.set("manifest.webmanifest", manifestSource);
       this.emitFile({ type: "asset", fileName: "manifest.webmanifest", source: manifestSource });
       // The core shell installs before activation: the page, what it loads, everything those import
-      // statically, and the woff2 fonts their CSS names (math in a saved conversation paints offline).
-      // Dynamic imports (diagrams, PDF, highlighting) stay optional: the worker caches them on first use.
+      // statically, and the woff2 fonts their CSS names. Dynamic imports (math with its stylesheet and
+      // fonts, diagrams, PDF, highlighting) stay optional: the worker caches them on first use.
       const initialAssets = Array.from(
         Buffer.from(files.get("index.html") ?? "").toString().matchAll(/(?:src|href)="([^"]*\/assets\/[^"?]+)"/g),
         (match) => match[1],

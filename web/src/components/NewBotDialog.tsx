@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, FolderGit2, Laptop, Pencil, Server } from "lucide-react";
-import { Avatar } from "./Avatar";
+import { Avatar, useLegacyValidatorRevision } from "./Avatar";
 import { AvatarEditorDialog, AvatarPicker, type AvatarDraft } from "./AvatarEditor";
 import { Modal, Pill, Spinner } from "./ui";
 import { createBot, defaultModel, deleteBot, ensureBotSection, openDialog, releaseBot, toast, updateBot, useApp } from "../store";
@@ -228,7 +228,8 @@ export function RenameBotDialog({ slug }: { slug: string }) {
 /** An existing Bot's avatar editor, as in its details: with the objects other Bots drew and "Draw a new object". */
 function BotAvatarEditor({ bot, initial, onSave, onClose }: { bot: Bot; initial: AvatarDraft; onSave: (draft: AvatarDraft) => Promise<void>; onClose: () => void }) {
   const bots = useApp((s) => s.bots);
-  const shared = useMemo(() => sharedObjects(Object.values(bots)), [bots]);
+  const legacyRevision = useLegacyValidatorRevision();
+  const shared = useMemo(() => sharedObjects(Object.values(bots)), [bots, legacyRevision]);
   const draw = useAvatarDrawing(bot);
   return <AvatarEditorDialog initial={initial} onSave={onSave} onClose={onClose} shared={shared} draw={draw} />;
 }

@@ -216,7 +216,23 @@ test("actual app build precaches core shell on install and caches optional asset
   assert.ok(core.length > 0 && optional.length > 0, "entries are partitioned into core and optional");
   assert.ok(optional.some((entry) => /mermaid|diagram|flowchart/i.test(entry.url)), "real lazy diagram engine is optional");
   assert.ok(optional.some((entry) => /pdf\.worker/.test(entry.url)), "the PDF worker is optional");
-  assert.ok(core.some((entry) => entry.url.endsWith(".woff2")), "math fonts the core CSS names install with the shell");
+  // KaTeX's stylesheet loads with KaTeX, so its 19 fonts are cached when math first paints, not at install.
+  const katexFonts = app.manifest.entries.filter((entry) => /\/KaTeX_[^/]+\.woff2$/.test(entry.url));
+  assert.ok(katexFonts.length > 0, "the build still ships KaTeX's fonts");
+  assert.deepEqual(katexFonts.filter((entry) => !entry.optional), [], "KaTeX fonts are optional, not core");
+  assert.equal(app.manifest.entries.filter((entry) => /\/katex-[^/]+\.js$/.test(entry.url)).length, 1, "one KaTeX chunk, shared by math and diagrams");
+  const cssOf = (entry) => app.files.get(decodeURIComponent(entry.url.slice(1))).toString();
+  assert.equal(core.filter((entry) => entry.url.endsWith(".css")).some((entry) => cssOf(entry).includes("KaTeX_Main")), false, "the core stylesheets leave KaTeX's out");
+  assert.ok(optional.some((entry) => entry.url.endsWith(".css") && cssOf(entry).includes("KaTeX_Main")), "KaTeX's stylesheet is an optional asset");
+  // Views most sessions never open stay out of the core shell and load on first use.
+  for (const view of ["Details", "ResourceSheet", "VoiceDock", "BotExchange", "ProfileManager", "McpServers", "RemoteAccessPane"]) {
+    const chunks = app.manifest.entries.filter((entry) => new RegExp(`/${view}-[^/]+\\.js$`).test(entry.url));
+    assert.equal(chunks.length, 1, `${view} has its own chunk`);
+    assert.equal(chunks[0].optional, true, `${view} is optional`);
+  }
+  // Both avatar validators share their error text; only the current one installs with the shell.
+  const validators = app.manifest.entries.filter((entry) => entry.url.endsWith(".js") && app.files.get(decodeURIComponent(entry.url.slice(1))).includes("leaves the safe area"));
+  assert.deepEqual(validators.map((entry) => Boolean(entry.optional)).sort(), [false, true], "the 0.2 avatar validator is optional");
   const runtime = worker(app);
   await runtime.lifecycle("install");
   assert.equal(runtime.claimCalls, 0, "installation must finish before activation claims pages");

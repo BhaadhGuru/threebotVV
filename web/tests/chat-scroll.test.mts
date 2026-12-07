@@ -52,7 +52,7 @@ const bundle = await buildOnce({
     // Counters: Markdown parses and the characters they read, and row renders (every message row draws its time).
     transform: (code, id) => id.replaceAll('\\', '/').endsWith('/components/RichMarkdown.tsx') ? code.replace('export function RichMarkdown({ children, bots = [], components, urlTransform }: RichMarkdownProps) {', 'export function RichMarkdown({ children, bots = [], components, urlTransform }: RichMarkdownProps) { globalThis.markdownParses = (globalThis.markdownParses ?? 0) + 1; globalThis.markdownChars = (globalThis.markdownChars ?? 0) + children.length;')
       : id.replaceAll('\\', '/').endsWith('/components/Cards.tsx') ? code.replace('export function MessageTime({ at, align = "start", className }: { at: string; align?: "start" | "end"; className?: string }) {', '$& globalThis.rowRenders = (globalThis.rowRenders ?? 0) + 1;') : undefined,
-  }], ssr: { noExternal: true }, build: { ssr: 'virtual:chat-scroll', write: false },
+  }], ssr: { noExternal: true }, build: { ssr: 'virtual:chat-scroll', write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const entry = entryChunk(bundle);
 assert.ok(entry);

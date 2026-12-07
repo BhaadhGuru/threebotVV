@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { ArrowUp, AudioLines, Eraser, MessageCircle, Mic, X } from "lucide-react";
 import { PendingAttachments } from "./ChatAttachments";
 import { ComposerActions, type ComposerAction } from "./ComposerActions";
-import { useVoiceSettings } from "./VoiceDock";
+import { useVoiceSettings } from "./voiceSettings";
 import { requestMicrophone, readVoiceSettings, voiceLang } from "../lib/voiceChat";
 import { appendDictation, dictationEngine, speechLanguage, speechProblem, speechStatus, SPEECH_SAMPLE_RATE, startRecording, transcribe, type Recording } from "../lib/t3Speech";
 import { cloudTranscription, PROVIDER_LABELS, transcribeInCloud } from "../lib/cloudSpeech";

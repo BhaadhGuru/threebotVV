@@ -60,7 +60,7 @@ const bundle = await buildOnce({
       export { createRoot } from "react-dom/client";
       export { ProfileSwitcher } from ${JSON.stringify(`${src}components/ProfileSwitcher.tsx`)};
       export { ProfileManager } from ${JSON.stringify(`${src}components/ProfileManager.tsx`)};
-      export { RemoteAccessPane } from ${JSON.stringify(`${src}components/RemoteAccess.tsx`)};
+      export { RemoteAccessPane } from ${JSON.stringify(`${src}components/RemoteAccessPane.tsx`)};
       export { MobileDialog } from ${JSON.stringify(`${src}components/MobileDialog.tsx`)};
       export { api } from ${JSON.stringify(`${src}lib/api.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store/context.ts`)};` : undefined,

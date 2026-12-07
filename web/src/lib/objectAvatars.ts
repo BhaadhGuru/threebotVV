@@ -1,5 +1,5 @@
 import { validateAvatar, type AvatarDefinition, type AvatarMood, type AvatarState as ObjectState } from "open-bot-avatar";
-import { validateAvatar as validateLegacyAvatar, type AvatarMotion as LegacyMood } from "open-bot-avatar-legacy";
+import type { AvatarMotion as LegacyMood, validateAvatar as ValidateLegacyAvatar } from "open-bot-avatar-legacy";
 import gallery from "../../../server/object-avatars.json";
 import type { AvatarState } from "./character";
 import type { Bot } from "./types";
@@ -11,14 +11,36 @@ const checked = new WeakMap<object, AvatarDefinition | null>();
 const legacy = new WeakSet<AvatarDefinition>();
 export const isLegacyDefinition = (definition: AvatarDefinition) => legacy.has(definition);
 
+// Finer curve sampling can reject a drawing the first renderer accepted. That renderer's validator
+// loads only once some definition fails the current one, so it stays out of the startup code.
+let validateLegacyAvatar: typeof ValidateLegacyAvatar | undefined;
+let loadingLegacy: Promise<void> | undefined;
+let legacyRevision = 0;
+const legacyListeners = new Set<() => void>();
+
+/** Loads the 0.2 validator. Resolves either way: offline, definitions only it accepts stay unresolved. */
+export function loadLegacyValidator(): Promise<void> {
+  if (validateLegacyAvatar) return Promise.resolve();
+  loadingLegacy ??= import("open-bot-avatar-legacy").then((module) => {
+    validateLegacyAvatar = module.validateAvatar;
+    legacyRevision++;
+    for (const listener of legacyListeners) listener();
+  }, () => { loadingLegacy = undefined; });
+  return loadingLegacy;
+}
+/** For useSyncExternalStore: changes once the 0.2 validator has loaded, so rejected definitions get a second look. */
+export const subscribeLegacyValidator = (listener: () => void) => { legacyListeners.add(listener); return () => { legacyListeners.delete(listener); }; };
+export const legacyValidatorRevision = () => legacyRevision;
+
+/** `final` is false while a rejection still waits on the 0.2 validator. */
 function validateObject(value: unknown) {
   const result = validateAvatar(value);
-  if (result.ok) return result;
-  // Finer curve sampling can reject a drawing the first renderer accepted.
+  if (result.ok) return { result, final: true };
+  if (!validateLegacyAvatar) { void loadLegacyValidator(); return { result, final: false }; }
   const original = validateLegacyAvatar(value);
-  if (!original.ok) return result;
+  if (!original.ok) return { result, final: true };
   legacy.add(original.value);
-  return original;
+  return { result: original, final: true };
 }
 
 export const OBJECT_AVATARS = gallery as AvatarDefinition[];
@@ -30,7 +52,8 @@ export const objectShape = (id: string) => `${PREFIX}${id}`;
 export function safeDefinition(value: unknown): AvatarDefinition | null {
   if (typeof value !== "object" || value === null) return null;
   if (!checked.has(value)) {
-    const result = validateObject(value);
+    const { result, final } = validateObject(value);
+    if (!final) return null;
     checked.set(value, result.ok ? result.value : null);
   }
   return checked.get(value) ?? null;
@@ -61,12 +84,12 @@ export function sharedObjects(bots: Iterable<Owner>): AvatarDefinition[] {
   return [...found.values()];
 }
 
-/** Pasted JSON becomes a definition with its own id, or a sentence saying what's wrong. */
+/** Pasted JSON becomes a definition with its own id, or a sentence saying what's wrong. Await loadLegacyValidator() first to accept 0.2-only drawings. */
 export function importDefinition(json: string): { ok: true; definition: AvatarDefinition } | { ok: false; error: string } {
   let parsed: unknown;
   try { parsed = JSON.parse(json); }
   catch { return { ok: false, error: "That isn't valid JSON." }; }
-  const result = validateObject(parsed);
+  const { result } = validateObject(parsed);
   if (!result.ok) return { ok: false, error: result.errors[0] };
   let hash = 0;
   for (const char of result.value.body.path) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;

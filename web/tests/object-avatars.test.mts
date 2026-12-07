@@ -13,13 +13,31 @@ const bundle = await buildOnce({
     load: (id) => id === "\0object-avatars-test" ? `export * from ${JSON.stringify(`${src}lib/objectAvatars.ts`)}; export * from ${JSON.stringify(`${src}lib/avatarDrawing.ts`)}; export { sideChatsOf } from ${JSON.stringify(`${src}lib/sideChats.ts`)};` : undefined,
   }],
   ssr: { noExternal: true },
-  build: { ssr: "virtual:object-avatars-test", write: false },
+  build: { ssr: "virtual:object-avatars-test", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const entry = entryChunk(bundle);
 assert.ok(entry, "test bundle has an entry point");
-const { DRAWING_RULES, drawingDescription, drawingModel, drawingOf, drawingsOf, drawingPending, drawingPrompt, drawingResult, drawingTitle, fastDrawingModel, fixPrompt, importDefinition, isAvatarDrawing, isObjectShape, OBJECT_AVATARS, objectDefinition, objectLook, objectShape, parseDrawing, safeDefinition, sideChatsOf } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
+const { DRAWING_RULES, drawingDescription, drawingModel, drawingOf, drawingsOf, drawingPending, drawingPrompt, drawingResult, drawingTitle, fastDrawingModel, fixPrompt, importDefinition, isAvatarDrawing, isObjectShape, legacyValidatorRevision, loadLegacyValidator, subscribeLegacyValidator, OBJECT_AVATARS, objectDefinition, objectLook, objectShape, parseDrawing, safeDefinition, sideChatsOf } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
 
 const fox = { version: 1, id: "fox", name: "Fox", body: { path: "M20 20 H80 V80 H20 Z" }, eyes: { x: 50, y: 46, spacing: 15, scale: 1 } };
+
+// First: once any test feeds a rejected definition, the old validator has loaded for the whole file.
+test("the 0.2 validator loads only when a definition fails the current one, then rejections are final", async () => {
+  const before = legacyValidatorRevision();
+  let notified = 0;
+  const unsubscribe = subscribeLegacyValidator(() => notified++);
+  assert.match(safeDefinition(fox).body.path, /^M/);
+  assert.equal(legacyValidatorRevision(), before, "a valid definition doesn't load the old validator");
+  const outside = { ...fox, body: { path: "M2 2 L98 2 L98 98 L2 98 Z" } };
+  assert.equal(safeDefinition(outside), null, "while it loads, a rejected definition draws nothing");
+  await loadLegacyValidator();
+  unsubscribe();
+  assert.equal(legacyValidatorRevision(), before + 1);
+  assert.equal(notified, 1, "views re-render once it has loaded");
+  assert.equal(safeDefinition(outside), null, "a definition both validators reject stays out");
+  await loadLegacyValidator();
+  assert.equal(legacyValidatorRevision(), before + 1, "it loads once");
+});
 
 test("shapes name objects without touching engine shapes", () => {
   assert.equal(objectShape("ghost"), "object:ghost");

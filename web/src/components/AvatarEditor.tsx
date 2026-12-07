@@ -2,13 +2,13 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import clsx from "clsx";
 import { Camera, ChevronRight, ImageIcon, LoaderCircle, Plus, TriangleAlert, X } from "lucide-react";
 import type { AvatarDefinition } from "open-bot-avatar";
-import { Avatar } from "./Avatar";
+import { Avatar, useLegacyValidatorRevision } from "./Avatar";
 import { IconButton, Modal, Pill } from "./ui";
 import { avatarShape, botColor, DEFAULT_AVATAR, isCustomColor, PICKER_COLORS, PICKER_SHAPES } from "../lib/character";
 import { colorHex } from "../../../shared/avatar-color.mts";
 import { avatarMaterial, type AvatarMaterialName } from "../../../shared/avatar-material.mts";
 import { ColorPicker } from "./ColorPicker";
-import { importDefinition, isLegacyDefinition, isObjectShape, OBJECT_AVATARS, objectShape, safeDefinition } from "../lib/objectAvatars";
+import { importDefinition, isLegacyDefinition, isObjectShape, loadLegacyValidator, OBJECT_AVATARS, objectShape, safeDefinition } from "../lib/objectAvatars";
 import type { Drawing, DrawingOption } from "../lib/avatarDrawing";
 import "./avatar-editor.css";
 
@@ -174,7 +174,8 @@ const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 function AvatarImport({ color, disabled, onImport }: { color: string; disabled: boolean; onImport: (draft: AvatarDraft) => void }) {
   const [json, setJson] = useState("");
   const [error, setError] = useState("");
-  const use = () => {
+  const use = async () => {
+    await loadLegacyValidator();
     const result = importDefinition(json);
     if (!result.ok) return setError(result.error);
     setError(""); setJson("");
@@ -185,7 +186,7 @@ function AvatarImport({ color, disabled, onImport }: { color: string; disabled: 
     <p>Paste <a href="https://dominikscholz.github.io/open-bot-avatar/" target="_blank" rel="noreferrer">Open Bot Avatar</a> JSON, or ask your Bot to draw itself.</p>
     <textarea aria-label="Avatar JSON" rows={3} value={json} disabled={disabled} onChange={e => { setJson(e.target.value); setError(""); }} placeholder='{"version":1,"id":"box", ...}' />
     {error && <p role="alert" className="avatar-editor-error">{error}</p>}
-    <Pill variant="soft" disabled={disabled || !json.trim()} onClick={use}>Use this avatar</Pill>
+    <Pill variant="soft" disabled={disabled || !json.trim()} onClick={() => void use()}>Use this avatar</Pill>
   </details>;
 }
 
@@ -199,6 +200,7 @@ export function AvatarEditor({ value, onChange, disabled = false, onPendingChang
   const [drawingMaterial, setDrawingMaterial] = useState<{ startedAt?: string; material: AvatarMaterialName } | null>(null);
   const startedAt = draw?.drawing?.startedAt;
   const previewMaterial = drawn && drawingMaterial && drawingMaterial.startedAt === startedAt ? drawingMaterial.material : value.material;
+  useLegacyValidatorRevision();
   const previewDefinition = safeDefinition(drawn ?? value.avatarDefinition);
   const materialAvailable = (drawn || (!value.avatarImage && isObjectShape(value.shape))) && !(previewDefinition && isLegacyDefinition(previewDefinition));
   const drawWithMaterial = draw && { ...draw, use: (definition: AvatarDefinition) => draw.use(definition, previewMaterial) };
