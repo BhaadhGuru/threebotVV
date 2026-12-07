@@ -16,7 +16,7 @@ import type { Bot } from "../lib/types";
 import { composerFocusBehavior, isClearCommand, listNewline, replaceText } from "../lib/chatBehavior";
 import { useMobileChat } from "../lib/useMobileChat";
 import { chatDraft } from "../lib/chatDrafts";
-import { citation, parseReply, replyLabel, withReply } from "../lib/reply";
+import { citation, parseReply, replyLabel, replyText, withReply } from "../lib/reply";
 import { messageCommand, useWorkCommand } from "../lib/runtimeApi";
 import { StopAllButton, useThreadRunning } from "./RunControls";
 import { WorkFeedback } from "./QueuedWork";
@@ -344,7 +344,7 @@ export function ChatComposer({ bot, threadId, citeTo, working, embedded, offline
           ))}
           <PendingAttachments items={atts} onRemove={draft.removeAttachment} />
           {fresh && freshOn && <div className="composer-reply composer-fresh" role="status"><span>Your next message starts a fresh session. {bot.name} won't see earlier messages, only its memory and files.</span><button type="button" aria-label="Keep the current session" title="Keep the current session" onClick={() => setFresh(false)}><X size={16} aria-hidden="true" /></button></div>}
-          {replyTo && <div className="composer-reply"><span title={replyTo}>{replyLabel(replyTo)}</span><button type="button" aria-label="Cancel reply" onClick={() => setReply(null)}><X size={16} aria-hidden="true" /></button></div>}
+          {replyTo && <div className="composer-reply"><span title={replyText(replyTo)}>{replyLabel(replyText(replyTo))}</span><button type="button" aria-label="Cancel reply" onClick={() => setReply(null)}><X size={16} aria-hidden="true" /></button></div>}
           {offline && (
             <p className="composer-offline px-3 pt-1.5 text-[11.5px] text-muted">You're offline. Your draft is kept here until the connection is back.</p>
           )}

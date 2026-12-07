@@ -9,6 +9,7 @@ const message = (ordinal: number, type: string, fields?: Partial<TurnItem>): Tur
 
 test("preview text reads as prose and hides reply context and attachment references", () => {
   assert.equal(previewText("<reply-context>\nOld\n</reply-context>\n\n**Ship** the [report](https://x.test) `now`"), "Ship the report now");
+  assert.equal(previewText('<reply-context data-origin="%7B%22threadId%22%3A%22t%22%2C%22itemId%22%3A%22i%22%7D">\nOld\n</reply-context>\n\nShip it'), "Ship it");
   assert.equal(previewText("![a.csv](t3-context://1)\n# Title\n- item"), "Title item");
   assert.equal(previewText("Ultrathink: go"), "go");
   assert.equal(previewText("Sent it to <t3-thread://v2/env/thread>."), "Sent it to.");
