@@ -3,6 +3,7 @@ import { clearOutbox } from "../lib/outbox";
 import { resetAssetCopies } from "../lib/assetCopies";
 import { allT3Clients, setLocalEnvironment, t3, threadKey, threadTarget } from "../lib/t3";
 import { clearCache, FORGET_CHANNEL, readBoot, stopCacheWrites, type CachedBoot } from "../lib/threadCache";
+import { isShareId, shareIdFromSearch, withoutShareParam } from "../lib/shareTarget";
 import type { Bot, Machine, Provider } from "../lib/types";
 import { vaultApi } from "../lib/vault";
 import { get, keepBoot, set, storeShared } from "./context";
@@ -18,6 +19,8 @@ let booted = false;
 let runtimeStarted = false;
 let bootRequest: Promise<void> | null = null;
 let routeRoomOpened = false;
+let heldShare: string | null = null;
+const PENDING_SHARE = "bot.pendingShare";
 let forgetListener: BroadcastChannel | null = null;
 
 export function boot(): Promise<void> {
@@ -58,6 +61,7 @@ async function initialize() {
   set({ auth: "loading" });
   try {
     leaveLoginRoute();
+    holdShareRoute();
     const cachedBoot = await readBoot();
     if (cachedBoot) {
       openFromCopy(cachedBoot);
@@ -85,7 +89,11 @@ async function initialize() {
 
 async function confirmLaunch() {
   const session = await api.session().catch(() => null);
-  if (!session) return get().connection === "open" ? undefined : set({ offline: true });
+  if (!session) {
+    // Offline on the saved copy: the share sheet still opens, and sends once the connection is back.
+    openShareRoute();
+    return get().connection === "open" ? undefined : set({ offline: true });
+  }
   if (!session.authenticated) return signedOut(session);
   try {
     const revision = storeShared.botsRevision;
@@ -106,7 +114,7 @@ async function confirmLaunch() {
   }
 }
 
-function openRoute(bots: Bot[], historical: Bot[]) {
+function openRoute(bots: Bot[], historical: Bot[], { share = true } = {}) {
   const route = new URLSearchParams(location.search);
   const routeRoom = /^[A-Za-z0-9_-]{1,64}$/.test(route.get("room")?.trim() ?? "") ? route.get("room")!.trim() : null;
   const routeBot = bots.find((b) => b.slug === route.get("bot")) ?? historical.find((b) => `archived:${b.mainThreadId}` === route.get("bot"));
@@ -119,12 +127,39 @@ function openRoute(bots: Bot[], historical: Bot[]) {
     routeRoomOpened = true;
     selectRoom(routeRoom);
   }
+  // Last, so opening Work or the Bot Map above can't close the sheet it would have opened.
+  if (share) openShareRoute();
+}
+
+/**
+ * Take ?share=<id> out of the URL before anything renders, and hold it until the sheet opens.
+ * Navigation history rewrites the URL as soon as the app mounts, and an expired session goes
+ * through sign-in first; sessionStorage keeps the id through both in this tab.
+ */
+function holdShareRoute() {
+  const id = shareIdFromSearch(location.search);
+  if (!id) return;
+  heldShare = id;
+  // Without storage the URL is the only copy that survives a sign-in reload, so it stays.
+  try { sessionStorage.setItem(PENDING_SHARE, id); } catch { return; }
+  const query = withoutShareParam(location.search);
+  history.replaceState(history.state, "", `${location.pathname}${query ? `?${query}` : ""}${location.hash}`);
+}
+
+/** A share hands the app one route: the sheet over whatever was open, once the session is known. */
+function openShareRoute() {
+  let stored: string | null = null;
+  try { stored = sessionStorage.getItem(PENDING_SHARE); sessionStorage.removeItem(PENDING_SHARE); } catch { /* storage may be unavailable */ }
+  const id = heldShare ?? (isShareId(stored) ? stored : null);
+  heldShare = null;
+  if (id) set({ dialog: { kind: "share", id } });
 }
 
 function openFromCopy(cachedBoot: CachedBoot) {
   storeShared.copied = true;
   set({ botsRoot: cachedBoot.botsRoot, executorUrl: cachedBoot.executorUrl, settings: cachedBoot.settings, bots: Object.fromEntries(cachedBoot.bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(cachedBoot.historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
-  openRoute(cachedBoot.bots, cachedBoot.historical);
+  // The share waits for confirmLaunch: an expired session must keep it through sign-in.
+  openRoute(cachedBoot.bots, cachedBoot.historical, { share: false });
   void hydrateRooms();
   void loadRooms().catch(() => {});
   startRuntime();
@@ -234,6 +269,7 @@ export function resetBootForTest() {
   booted = false;
   bootRequest = null;
   routeRoomOpened = false;
+  heldShare = null;
   storeShared.forgetting = false;
 }
 

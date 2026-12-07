@@ -194,3 +194,60 @@ test('a deletion marker that ages out stops every tab saving instead of letting 
   await app.writeView(view);
   assert.equal(await app.readView('thread-deleted-long-ago'), null, 'the queued save of a deleted conversation still lands nowhere');
 });
+
+test('a share survives a copy whose session expired: it opens after signing in, even with the URL rewritten', async () => {
+  const id = '6f1d4e2a-3b5c-4d7e-8f90-1a2b3c4d5e6f';
+  const stored = new Map<string, string>();
+  globalThis.sessionStorage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => void stored.set(key, value), removeItem: (key: string) => void stored.delete(key) } as unknown as Storage;
+  globalThis.history = { state: null, replaceState: (_state: unknown, _title: string, url: string) => { globalThis.location = new URL(url, 'http://boot-copy.test/') as unknown as Location; } } as unknown as History;
+  globalThis.location = new URL(`http://boot-copy.test/?share=${id}`) as unknown as Location;
+  resetBootForTest();
+  resetCacheForTest();
+  useApp.setState({ dialog: null });
+  sessionAnswer = () => new Promise((resolve) => setTimeout(() => resolve({ authenticated: false, passwordRequired: true, accessLogin: false }), 30));
+  await keepCopy();
+  await boot();
+  assert.equal(new URL(String(globalThis.location)).searchParams.get('share'), null, 'the id leaves the URL before anything renders');
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(useApp.getState().auth, 'password');
+  assert.equal(useApp.getState().dialog, null, 'nothing opens before the session is known');
+  // Signing in reloads the app on a URL that no longer names the share.
+  resetBootForTest();
+  sessionAnswer = async () => ({ authenticated: true });
+  await keepCopy();
+  await boot();
+  await settle(); await settle();
+  assert.deepEqual(useApp.getState().dialog, { kind: 'share', id });
+  assert.equal(stored.size, 0, 'the held share is opened once');
+});
+
+test('a share opened on the Work page stays open once the session is known', async () => {
+  const id = '7a2e5f3b-4c6d-4e8f-9a01-2b3c4d5e6f70';
+  const stored = new Map<string, string>();
+  globalThis.sessionStorage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => void stored.set(key, value), removeItem: (key: string) => void stored.delete(key) } as unknown as Storage;
+  globalThis.history = { state: null, replaceState: (_state: unknown, _title: string, url: string) => { globalThis.location = new URL(url, 'http://boot-copy.test/') as unknown as Location; } } as unknown as History;
+  globalThis.location = new URL(`http://boot-copy.test/?page=work&share=${id}`) as unknown as Location;
+  resetBootForTest();
+  resetCacheForTest();
+  useApp.setState({ dialog: null });
+  sessionAnswer = async () => ({ authenticated: true });
+  await keepCopy();
+  await boot();
+  await settle(); await settle();
+  assert.equal(useApp.getState().page, 'work');
+  assert.deepEqual(useApp.getState().dialog, { kind: 'share', id }, 'opening Work does not close the sheet the share opened');
+});
+
+test('without sessionStorage the share stays in the URL, so a sign-in reload still has it', async () => {
+  const id = '8b3f6a4c-5d7e-4f90-8b12-3c4d5e6f7081';
+  globalThis.sessionStorage = { getItem: () => null, setItem: () => { throw new DOMException('full', 'QuotaExceededError'); }, removeItem() {} } as unknown as Storage;
+  globalThis.location = new URL(`http://boot-copy.test/?share=${id}`) as unknown as Location;
+  resetBootForTest();
+  resetCacheForTest();
+  useApp.setState({ dialog: null });
+  sessionAnswer = async () => ({ authenticated: false, passwordRequired: true, accessLogin: false });
+  await keepCopy();
+  await boot();
+  await settle(); await settle();
+  assert.equal(new URL(String(globalThis.location)).searchParams.get('share'), id);
+});

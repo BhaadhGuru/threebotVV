@@ -22,6 +22,7 @@ import { DEFAULT_PALETTE, isDarkMode, PALETTES } from "./lib/themes";
 
 const BotMap = lazy(() => import("./components/BotMap").then((module) => ({ default: module.BotMap })));
 const ComputerOverlay = lazy(() => import("./components/ComputerOverlay").then((module) => ({ default: module.ComputerOverlay })));
+const ShareDialog = lazy(() => import("./components/ShareDialog").then((module) => ({ default: module.ShareDialog })));
 const ConnectApps = lazy(() => import("./components/ConnectApps").then((module) => ({ default: module.ConnectApps })));
 const DeleteBotDialog = lazy(() => import("./components/NewBotDialog").then((module) => ({ default: module.DeleteBotDialog })));
 const NewBotDialog = lazy(() => import("./components/NewBotDialog").then((module) => ({ default: module.NewBotDialog })));
@@ -296,6 +297,7 @@ function Dialogs() {
         {dialog === "settings" && <SettingsDialog />}
         {dialog === "search" && <SearchDialog />}
         {dialog === "mobile" && <MobileDialog />}
+        {typeof dialog === "object" && dialog?.kind === "share" && <ShareDialog shareId={dialog.id} />}
         {dialog === "connect-apps" && <ConnectApps />}
         {typeof dialog === "object" && dialog?.kind === "connect-apps" && <ConnectApps initialUrl={dialog.url} />}
         {typeof dialog === "object" && dialog?.kind === "rename-bot" && <RenameBotDialog slug={dialog.slug} />}
