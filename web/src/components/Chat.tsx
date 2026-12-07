@@ -4,8 +4,9 @@ import { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Globe, Monitor, PanelRight } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
-import { BotMention, BotEvent } from "./BotMention";
+import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
 import { BotExchange } from "./BotExchange";
+import { WatchdogNotice } from "./WatchdogNotice";
 import { ApprovalCard, AutomatedCard, DateSep, ErrorLine, EventLine, FileCard, MessageTime, PageCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ToolImage, useBotsByThread } from "./Cards";
 import { McpSignInCard } from "./McpServers";
 import { DevServerPill, runningServers, useDevServers } from "./DevServers";
@@ -263,6 +264,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
             </div>
           ))}
           {threadId && <ConversationWork threadId={threadId} readOnly={archived} />}
+          {threadId && <WatchdogNotice bot={bot} threadId={threadId} currentThreadId={threadId} active={!offline && data?.stale !== true && (working || !!shell?.pendingRuntimeRequest)} />}
           {threadId && !archived && <ChildApprovals bot={bot} threadId={threadId} />}
           {threadId && <ForceStop threadId={threadId} items={items} readOnly={archived} />}
           {working && (
@@ -376,7 +378,7 @@ function EntryView({ entry, prev, bot, threadId, onOpenFile, onReply, onCite, ac
     case "voice-call":
       return <p className="chat-voice-call"><AudioLines size={16} aria-hidden="true" />Voice chat <span>· {duration(entry.seconds)}</span></p>;
     case "bot-event":
-      return <BotEvent direction={entry.direction} bots={entry.bots} />;
+      return <BotEvent bots={entry.bots} count={entry.count} />;
     case "user":
       return (
         <MessageImages>
@@ -497,7 +499,7 @@ function MessageLink({ href, children }: { href?: string; children?: React.React
     const owner = thread && Object.values(bots).find((b) => b.projectId === thread.projectId);
     if (thread && owner) {
       const identity = threadIdentity(owner, thread.id, threads);
-      return <button className="bot-mention inline-flex items-center gap-1 align-baseline font-medium hover:underline" style={{ color: botTextColor(owner.color) }} onClick={() => selectThread(owner, thread.id)}><Avatar shape={identity.shape} color={identity.color} picture={identity.avatarImage} size={14} />{identity.name}</button>;
+      return <button className={`bot-mention inline-flex items-center gap-1 rounded-md align-baseline font-medium hover:bg-hover hover:underline ${MENTION_FOCUS}`} style={{ color: botTextColor(owner.color) }} onClick={() => selectThread(owner, thread.id)}><Avatar shape={identity.shape} color={identity.color} picture={identity.avatarImage} size={14} />{identity.name}</button>;
     }
     // A thread on another machine opens in the app, beside the Bot that posted the link.
     const host = selectedBot && reference.environmentId ? selectedBot : null;

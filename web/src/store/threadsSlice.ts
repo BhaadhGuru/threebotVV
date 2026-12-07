@@ -417,6 +417,7 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
         requests: Object.fromEntries((p.runtimeRequests ?? []).map((r: RuntimeRequest) => [r.id, r])),
         subagents: Object.fromEntries((p.subagents ?? []).map((agent: Subagent) => [agent.id, agent])),
         loaded: true,
+        loadError: false,
         stale: false,
         historyCursor: it.hasMoreHistory ? it.historyCursor ?? null : null,
         hasMoreHistory: it.hasMoreHistory === true && typeof it.historyCursor === "string",
@@ -426,7 +427,7 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
       if (it.hasMoreHistory === true) completeThreads.delete(threadId); else completeThreads.add(threadId);
       if (p.subagents?.length) void loadThreadFamily(threadId);
     } else if (it.kind === "synchronized") {
-      patchThread(threadId, (d) => ({ ...d, loaded: true }));
+      patchThread(threadId, (d) => ({ ...d, loaded: true, loadError: false }));
     } else if (it.kind === "event") {
       if (typeof it.sequence === "number" && it.sequence > (threadSequences.get(threadId) ?? -1)) threadSequences.set(threadId, it.sequence);
       const ev = it.event;
@@ -564,10 +565,20 @@ export function watchThread(threadId: string, bounded = true) {
 function subscribedThread(threadId: string, bounded: boolean) {
   const handle = openThreadStream(threadId, bounded);
   void handle.done.catch((error: unknown) => {
-    patchThread(threadId, (data) => ({ ...data, loaded: true }));
+    if (threadSubs.get(threadId)?.handle !== handle) return;
+    // Still `loaded`: the chat shows what it has instead of a spinner that never ends.
+    patchThread(threadId, (data) => ({ ...data, loaded: true, loadError: true }));
     toast(error instanceof Error ? error.message : "Couldn't read this conversation");
   });
   return handle;
+}
+
+export function retryThread(threadId: string) {
+  const sub = threadSubs.get(threadId);
+  if (!sub) return;
+  sub.handle.cancel();
+  // The error stays until the new subscription syncs (which clears it) or fails again; what's loaded stays shown.
+  sub.handle = subscribedThread(threadId, sub.bounded);
 }
 
 export function resubscribeThreads() {

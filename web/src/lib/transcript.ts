@@ -18,7 +18,7 @@ export type Entry =
   | { kind: "voice-call"; id: string; seconds: number; at: string }
   | { kind: "event"; id: string; at?: string; icon?: "routine" | "memory" | "rename" | "send" | "task" | "stop" | "file" | "vault"; text: string; strong?: string; bot?: Bot | null }
   | { kind: "routine-report"; id: string; at: string; title: string; summary: string; threadId: string | null; state: "finished" | "passed" | "failed" | "stopped" | "waiting" | "running" | "unavailable"; bot: string }
-  | { kind: "bot-event"; id: string; at?: string; direction: "sent" | "received"; bots: Bot[]; runId: string | null }
+  | { kind: "bot-event"; id: string; at?: string; direction: "sent" | "received"; bots: Bot[]; runId: string | null; count: number }
   | { kind: "approval"; id: string; item: TurnItem; request?: RuntimeRequest }
   | { kind: "question"; id: string; item: TurnItem; request?: RuntimeRequest }
   | { kind: "secret"; id: string; item: TurnItem }
@@ -147,6 +147,19 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   const memoryRuns = new Set<string>();
   const filesSeen = new Set<string>();
   const fillsSeen = new Set<string>();
+  let peerIds = new Set<string>();
+
+  function addPeer(peer: Bot, id: string, messageId: string, direction: "sent" | "received", runId: string | null, at?: string) {
+    const prev = out[out.length - 1];
+    // Adjacent rows merge even when hidden items (tool calls) sit between them in the projection.
+    if (prev?.kind === "bot-event" && prev.bots[0].slug === peer.slug && (!at || !startsDay(at, prev.at))) {
+      peerIds.add(messageId);
+      prev.count = peerIds.size;
+    } else {
+      peerIds = new Set([messageId]);
+      out.push({ kind: "bot-event", id, at, direction, bots: [peer], runId, count: 1 });
+    }
+  }
 
   for (const i of sorted) {
     switch (i.type) {
@@ -173,10 +186,7 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         const fromAgent = i.createdBy === "agent" || i.senderThreadId || linked;
         if (fromAgent) {
           if (peer) {
-            const prev = out[out.length - 1];
-            if (prev?.kind === "bot-event" && prev.direction === "received" && prev.runId === i.runId && !startsDay(at, prev.at)) {
-              if (!prev.bots.some((b) => b.slug === peer.slug)) prev.bots.push(peer);
-            } else out.push({ kind: "bot-event", id: `peer-h-${i.id}`, at, direction: "received", bots: [peer], runId: i.runId });
+            addPeer(peer, `peer-h-${i.id}`, i.messageId || i.id, "received", i.runId, at);
             break;
           }
           // Launched threads, delegated tasks and threads on other machines report back as one line that opens.
@@ -292,10 +302,7 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
           const delivery = botDelivery(i);
           const target = delivery && ctx.botsByThread.get(delivery.recipientThreadId);
           if (target) {
-            const prev = out[out.length - 1];
-            if (prev?.kind === "bot-event" && prev.direction === "sent" && prev.runId === i.runId) {
-              if (!prev.bots.some((b) => b.slug === target.slug)) prev.bots.push(target);
-            } else out.push({ kind: "bot-event", id: i.id, direction: "sent", bots: [target], runId: i.runId });
+            addPeer(target, i.id, delivery.id, "sent", i.runId, delivery.at);
           }
         } else if (name.endsWith("html_render") && i.status === "completed" && pageOf(i)) {
           const page = pageOf(i)!;
