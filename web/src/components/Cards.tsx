@@ -612,7 +612,6 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
   const [updated, setUpdated] = useState(false);
   const [viewerLoad, setViewerLoad] = useState<{ html: string; url: string } | null>(null);
   const [pending, setPending] = useState<{ html: string; url: string } | null>(null);
-  const interacted = useRef(false);
   const current = useRef<{ html: string; url: string } | null>(null);
   const isOpen = useRef(false);
   const [height, setHeight] = useState(() => pageHeight(entry.height));
@@ -644,8 +643,8 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
           setLoad({ kind: "ready", ...next });
           if (hadPage) {
             setUpdated(true);
-            if (isOpen.current && interacted.current) setPending(next);
-            else if (isOpen.current) setViewerLoad(next);
+            // The parent can't see input inside the sandboxed frame, so an open viewer always asks before reloading.
+            if (isOpen.current) setPending(next);
           }
         }
       } catch {
@@ -692,7 +691,7 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
         <div className="page-card-preview">
           <iframe ref={frame} srcDoc={doc} title={title} sandbox="allow-scripts" style={{ height }} />
         </div>
-        <button ref={opener} type="button" onClick={() => { isOpen.current = true; interacted.current = false; setPending(null); setViewerLoad(current.current); setFull(true); }} className="page-card-expand" aria-label={`Open page, ${title}`} title="Open full screen"><Maximize2 size={16} aria-hidden="true" /></button>
+        <button ref={opener} type="button" onClick={() => { isOpen.current = true; setPending(null); setViewerLoad(current.current); setFull(true); }} className="page-card-expand" aria-label={`Open page, ${title}`} title="Open full screen"><Maximize2 size={16} aria-hidden="true" /></button>
       </> : <div className="page-card-placeholder">
         {load.kind === "error" ? <div role="alert"><p>Couldn't load this page.</p><button type="button" onClick={() => setAttempt(value => value + 1)}>Retry</button></div> : <span role="status" aria-label="Loading page"><Spinner /></span>}
       </div>}
@@ -704,9 +703,9 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
           <span className="page-viewer-title">{title}</span>
           <a href={viewerLoad.url} target="_blank" rel="noreferrer" className="page-viewer-action" aria-label="Open in new tab"><ExternalLink size={20} /></a>
         </div>
-        <div className="page-viewer-update" role="status">{pending && <>Update available · <button type="button" onClick={() => { setViewerLoad(pending); setPending(null); interacted.current = false; }}>Reload</button> <span>Reloading resets interactive state.</span></>}</div>
-        <div className="page-viewer-content" onPointerDownCapture={() => { interacted.current = true; }} onFocusCapture={() => { interacted.current = true; }}>
-          <iframe srcDoc={themedPage(viewerLoad.html, dark)} title={title} sandbox="allow-scripts allow-popups" onFocus={() => { interacted.current = true; }} />
+        <div className="page-viewer-update" role="status">{pending && <>Update available · <button type="button" onClick={() => { setViewerLoad(pending); setPending(null); }}>Reload</button> <span>Reloading resets interactive state.</span></>}</div>
+        <div className="page-viewer-content">
+          <iframe srcDoc={themedPage(viewerLoad.html, dark)} title={title} sandbox="allow-scripts allow-popups" />
         </div>
         {onAsk && threadId && <ResourceComposer title={title} draftKey={JSON.stringify([threadId, entry.artifactPath ?? entry.attachmentId])} onAsk={onAsk} />}
       </dialog>}

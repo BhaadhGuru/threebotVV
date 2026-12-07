@@ -141,7 +141,7 @@ test('a failed revision keeps the prior page and a successful retry announces th
   assert.equal(status.textContent, 'Updated');
 });
 
-test('viewer protects an interacted page until Reload and retains a failed draft', async () => {
+test('an open viewer keeps its page until Reload and retains a failed draft', async () => {
   let fail = true; const sent = [];
   const ask = async text => { sent.push(text); if (fail) throw Error('offline'); };
   const show = async value => settle(() => root.render(h(PageCard, { entry: value, threadId: 'thread', onAsk: ask })));
@@ -152,7 +152,6 @@ test('viewer protects an interacted page until Reload and retains a failed draft
   assert.ok(updateBar, 'the viewer update live region is mounted before any update');
   assert.equal(updateBar.getAttribute('role'), 'status'); assert.equal(updateBar.textContent, '');
   assert.equal(dialog.querySelector('.resource-composer-status').textContent, '', 'the composer reserves no empty status line');
-  await settle(() => frame.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true })));
   response = () => new Response('<h1>New revision</h1>');
   await show({ ...entry, artifactPath: '/report.html', attachmentId: 'new-revision' });
   assert.match(frame.srcdoc, /Counter/);

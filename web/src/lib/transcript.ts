@@ -144,6 +144,8 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
     return id ? [id] : [];
   }));
   const out: Entry[] = [];
+  // Runs that showed a page inline, even when a later render of the same file replaced its card.
+  const pageRuns = new Set<string>();
   const memoryRuns = new Set<string>();
   const filesSeen = new Set<string>();
   const fillsSeen = new Set<string>();
@@ -306,6 +308,7 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
           }
         } else if (name.endsWith("html_render") && i.status === "completed" && pageOf(i)) {
           const page = pageOf(i)!;
+          if (i.runId) pageRuns.add(i.runId);
           const path = typeof input?.path === "string" && input.path.startsWith("/") ? input.path : undefined;
           const previous = path ? out.findIndex((entry) => entry.kind === "page" && entry.artifactPath === path) : -1;
           const card: Extract<Entry, { kind: "page" }> = { kind: "page", id: previous >= 0 ? out[previous].id : i.id, attachmentId: page.attachmentId, artifactPath: path, title: page.title ?? "", heights: page.heights ?? [], height: page.height ?? 480 };
@@ -320,8 +323,7 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
     }
   }
   // A run that showed a page inline doesn't also need a card for the copy it saved to the Library.
-  const pageRuns = new Set(out.flatMap((e) => (e.kind === "page" ? [items.find((i) => i.id === e.id)?.runId] : [])).filter(Boolean));
-  const entries = out.filter((e) => !(e.kind === "file" && e.path.endsWith(".html") && pageRuns.has(e.item.runId)));
+  const entries = out.filter((e) => !(e.kind === "file" && e.path.endsWith(".html") && !!e.item.runId && pageRuns.has(e.item.runId)));
   // Keep T3's ordinal order and merge the separately recorded events by instant.
   const events: Extract<Entry, { kind: "voice-call" | "routine-report" }>[] = [
     ...(ctx.voiceCalls ?? []).map((call) => ({ kind: "voice-call" as const, id: `voice-${call.at}`, ...call })),
