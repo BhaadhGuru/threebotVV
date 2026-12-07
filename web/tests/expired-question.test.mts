@@ -23,7 +23,6 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.getComputedStyle = window.getComputedStyle.bind(window);
 
 const src = fileURLToPath(new URL("../src/", import.meta.url));
-const chatPath = `${src}components/Chat.tsx`.replaceAll("\\", "/");
 const bundle = await buildOnce({
   configFile: false, logLevel: "silent", define: { "process.env.NODE_ENV": '"development"' },
   plugins: [{
@@ -32,12 +31,11 @@ const bundle = await buildOnce({
     load: (id) => id === "\0expired-question" ? `
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
-      export { Composer } from ${JSON.stringify(`${src}components/Chat.tsx`)};
+      export { ChatComposer as Composer } from ${JSON.stringify(`${src}components/ChatComposer.tsx`)};
       export { QuestionCard } from ${JSON.stringify(`${src}components/Cards.tsx`)};
       export { buildEntries } from ${JSON.stringify(`${src}lib/transcript.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined,
-    transform: (code, id) => id.replaceAll("\\", "/") === chatPath ? { code: `${code}\nexport { Composer };`, map: null } : undefined,
   }],
   ssr: { noExternal: true }, build: { ssr: "virtual:expired-question", write: false },
 });
