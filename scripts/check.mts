@@ -15,6 +15,13 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 // No single test takes more than a few seconds, so one that runs for 2 minutes is hung: fail it.
 const TEST_TIMEOUT = '--test-timeout=120000';
 const windows = process.platform === 'win32';
+// A test whose code loops while allocating (say, a render loop under a test DOM) grows until the host
+// runs out of memory, long before the timeout above. Cap each Node heap so it fails fast instead
+// (2026-12-07: one such run took a NAS to a 17 GB OOM). Keeps any NODE_OPTIONS already set.
+const HEAP_CAP = '--max-old-space-size=4096';
+if (!(process.env.NODE_OPTIONS ?? '').includes('--max-old-space-size')) {
+  process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} ${HEAP_CAP}`.trim();
+}
 // Windows installs npm as a .cmd shim, which only cmd.exe can start (spawnSync can't run it directly).
 const run = (command: string, args: string[], cwd = root) => {
   const shim = windows && command === 'npm';
