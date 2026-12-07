@@ -227,12 +227,14 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
   const picked = Array.isArray(selection) ? selection : typeof selection === "string" ? [selection] : [];
   const row = q.options.length <= 3 && q.options.every((option) => option.label.length <= 24);
   const notes = q.options.map((option) => option.description).filter(Boolean).join(" · ");
+  // After a failed send only Retry stays: useWorkCommand would resend the first answer.
+  const locked = followUp.disabled || followUp.state === "error";
   const send = (next: QuestionAnswers) => {
     const text = expiredQuestionMessage(all, next);
     if (text) void followUp.send(messageCommand(threadId, text, active));
   };
   const choose = (value: string) => {
-    if (followUp.disabled) return;
+    if (locked) return;
     if (!q.multiSelect) {
       const next = { ...answers, [q.id]: value };
       setAnswers(next);
@@ -244,7 +246,7 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
     setAnswers({ ...answers, [q.id]: values });
   };
   const confirmStep = () => {
-    if (followUp.disabled || !picked.length) return;
+    if (locked || !picked.length) return;
     if (last) send(answers);
     else setStep(activeStep + 1);
   };
@@ -260,7 +262,7 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
         {q.options.map((option, index) => {
           const value = option.value ?? option.label;
           const chosen = picked.includes(value);
-          return <button type="button" key={value} disabled={followUp.disabled} aria-pressed={chosen} aria-describedby={noteId} onClick={() => choose(value)} className="question-option">
+          return <button type="button" key={value} disabled={locked} aria-pressed={chosen} aria-describedby={noteId} onClick={() => choose(value)} className="question-option">
             <span className="question-option-badge">{q.multiSelect ? chosen && <Check size={14} strokeWidth={3} aria-hidden="true" /> : String.fromCharCode(65 + index)}</span>
             <span className="question-option-copy"><span className="question-option-label">{option.label}</span>{!row && option.description && <span className="question-option-description">{option.description}</span>}</span>
           </button>;
@@ -270,8 +272,8 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
       {(multiple || q.multiSelect) && <div className="question-card-footer">
         {multiple && <div role="status" className="question-progress" aria-label={`Question ${activeStep + 1} of ${questions.length}`}><span className="question-step-label">Step {activeStep + 1} of {questions.length}</span>{questions.map((question, index) => <span key={question.id} aria-hidden="true" className="question-progress-dot" data-active={index === activeStep} />)}</div>}
         <div className="question-navigation-actions">
-          {activeStep > 0 && <Pill variant="soft" className="question-navigation" aria-describedby={noteId} disabled={followUp.disabled} onClick={() => setStep(activeStep - 1)}>Back</Pill>}
-          {q.multiSelect && <Pill className="question-navigation" aria-describedby={noteId} disabled={followUp.disabled || !picked.length} onClick={confirmStep}>{last ? "Send answer" : "Next"}</Pill>}
+          {activeStep > 0 && <Pill variant="soft" className="question-navigation" aria-describedby={noteId} disabled={locked} onClick={() => setStep(activeStep - 1)}>Back</Pill>}
+          {q.multiSelect && <Pill className="question-navigation" aria-describedby={noteId} disabled={locked || !picked.length} onClick={confirmStep}>{last ? "Send answer" : "Next"}</Pill>}
         </div>
       </div>}
       {followUp.state !== "idle" && <p role={followUp.state === "error" ? "alert" : "status"} className={clsx("question-followup-status", followUp.state === "error" && "text-danger")}>

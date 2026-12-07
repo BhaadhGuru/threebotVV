@@ -174,7 +174,7 @@ test("an expired follow-up failure keeps the draft and retries the same message"
   const alert = host.querySelector('[role="alert"]');
   assert.match(alert?.textContent ?? "", /Couldn't send your answer/);
   assert.equal(draft().value, "Keep this draft");
-  assert.equal(option("First")!.disabled, false, "a failure allows another try");
+  assert.equal(option("Second")!.disabled, true, "after a failure only Retry is offered, so it cannot resend a different answer");
   const first = dispatches()[0];
   await click(textButton("Retry"));
   assert.equal(dispatches().length, 2);
