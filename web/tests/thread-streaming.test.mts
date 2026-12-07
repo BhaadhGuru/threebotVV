@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 // The real store and thread stream handling, with a scripted T3 stream and a controllable frame clock.
 globalThis.localStorage = { getItem: () => null, setItem() {} } as unknown as Storage;
 globalThis.location = new URL('http://thread-streaming.test') as unknown as Location;
-globalThis.window = { setInterval() {}, clearInterval() {}, addEventListener() {} } as unknown as typeof window;
+globalThis.window = { setInterval() {}, clearInterval() {}, setTimeout: () => 0, addEventListener() {} } as unknown as typeof window;
 globalThis.document = { addEventListener() {}, visibilityState: 'visible' } as unknown as Document;
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
@@ -14,16 +14,18 @@ const bundle = await buildOnce({ configFile: false, logLevel: 'silent', plugins:
 const app = await import(`data:text/javascript;base64,${Buffer.from(entryChunk(bundle).code).toString('base64')}`);
 const { useApp, t3, api, watchThread, prefetchBotThread, flushThreadItems, prefetchIntent, HOVER_INTENT_MS, PREFETCH_HOLD_MS } = app;
 
-const streams = new Map<string, { receive: (it: unknown) => void; cancelled: boolean }>();
+const streams = new Map<string, { receive: (it: unknown) => void; cancelled: boolean; fail: (error: Error) => void }>();
 let opened: string[] = [];
 const metaCalls: string[] = [];
 t3.onState = () => () => {};
 t3.onReconnect = () => () => {};
 t3.connect = () => {};
 t3.stream = (tag: string, payload: { threadId?: string }, receive: (it: unknown) => void) => {
-  const stream = { receive, cancelled: false };
+  let fail = (_error: Error) => {};
+  const done = new Promise<void>((_resolve, reject) => { fail = reject; });
+  const stream = { receive, cancelled: false, fail: (error: Error) => fail(error) };
   if (tag === 'orchestration.subscribeThread') { streams.set(payload.threadId!, stream); opened.push(payload.threadId!); }
-  return { cancel() { stream.cancelled = true; }, done: new Promise(() => {}), live: () => !stream.cancelled };
+  return { cancel() { stream.cancelled = true; }, done, live: () => !stream.cancelled };
 };
 t3.call = async () => ({ providers: [] });
 api.session = async () => ({ authenticated: true });
@@ -123,7 +125,8 @@ test('prefetching a Bot opens its conversation once, skips what is open or offli
   assert.equal(prefetchBotThread(bot), true);
   assert.equal(prefetchBotThread(bot), false, 'a second hover reuses the first prefetch');
   assert.deepEqual(opened, ['ada-main'], 'one stream');
-  assert.deepEqual(metaCalls, ['ada-main'], 'one metadata read');
+  void app.loadThreadMeta('ada-main');
+  assert.deepEqual(metaCalls, ['ada-main'], 'one metadata read, though the opening chat asks again while it is in flight');
   // Opening the chat takes the same stream; the prefetch letting go leaves it open.
   const stopChat = watchThread('ada-main');
   assert.deepEqual(opened, ['ada-main'], 'the click finds the stream already open');
@@ -161,4 +164,40 @@ test('hover intent waits a moment, a pass-over fetches nothing and a touch fetch
   assert.equal(starts, 1, 'a touch pointer entering waits for the touch itself');
   intent.touch();
   assert.equal(starts, 2, 'a touch starts at once');
+});
+
+test('opening a Bot from the sidebar lands its pending streamed text at once', () => {
+  const stop = watchThread('root');
+  streams.get('root')!.receive(snapshot([]));
+  streams.get('root')!.receive(delta('m1', 'streamed before the switch'));
+  app.select('someone-else');
+  assert.equal(useApp.getState().threadData.root.items.m1.text, 'streamed before the switch', 'no frame needed');
+  stop();
+});
+
+test('a prefetch skips linked-only machines and fails quietly; an opened chat still reports failures', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  useApp.setState({ machines: [{ environmentId: 'env-linked', label: 'Linked', local: false, route: 'linked', status: 'online', lastSeenAt: null }] });
+  opened = [];
+  assert.equal(prefetchBotThread({ slug: 'far', name: 'Far', mainThreadId: 'far-main', environmentId: 'env-linked' }), false);
+  assert.deepEqual(opened, [], 'nothing is streamed from a machine the app only links to');
+  useApp.setState({ machines: [], toast: null });
+  assert.equal(prefetchBotThread({ slug: 'dee', name: 'Dee', mainThreadId: 'dee-main' }), true);
+  streams.get('dee-main')!.fail(new Error('stream broke'));
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(useApp.getState().toast, null, 'a hover that fails says nothing');
+  assert.notEqual(useApp.getState().threadData['dee-main']?.loaded, true, 'and paints nothing as loaded');
+  const failed = streams.get('dee-main');
+  const stopChat = watchThread('dee-main');
+  assert.notEqual(streams.get('dee-main'), failed, 'opening the chat subscribes afresh');
+  t.mock.timers.tick(PREFETCH_HOLD_MS);
+  assert.equal(streams.get('dee-main')!.cancelled, false, "the failed prefetch letting go leaves the chat's stream alone");
+  stopChat();
+  const stop = watchThread('eve-main');
+  streams.get('eve-main')!.fail(new Error('chat stream broke'));
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(useApp.getState().toast, 'chat stream broke', 'an opened chat still says so');
+  stop();
 });

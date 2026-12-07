@@ -159,8 +159,18 @@ export function subscribeShell() {
 }
 
 // ---------- reactions and voice call log ----------
-export async function loadThreadMeta(threadId: string) {
-  if (threadTarget(threadId).environmentId) return;
+// A hover's prefetch and the click that follows ask once between them.
+const metaLoads = new Map<string, Promise<void>>();
+export function loadThreadMeta(threadId: string): Promise<void> {
+  if (threadTarget(threadId).environmentId) return Promise.resolve();
+  const loading = metaLoads.get(threadId);
+  if (loading) return loading;
+  const load = readThreadMeta(threadId).finally(() => metaLoads.delete(threadId));
+  metaLoads.set(threadId, load);
+  return load;
+}
+
+async function readThreadMeta(threadId: string) {
   const meta = await api.threadMeta(threadId).catch(() => null);
   if (meta) set((s) => ({ threadMeta: { ...s.threadMeta, [threadId]: { ...meta, voiceCalls: (meta.voiceCalls ?? []).filter((call) => call.seconds >= 10) } } }));
 }
@@ -374,7 +384,8 @@ export function requestNotificationPermission() {
 }
 
 // ---------- thread subscriptions & local copy ----------
-const threadSubs = new Map<string, { handle: StreamHandle; refs: number; bounded: boolean }>();
+// `quiet`: only a prefetch holds it, so a failure is nobody's to hear about.
+const threadSubs = new Map<string, { handle: StreamHandle; refs: number; bounded: boolean; quiet?: boolean }>();
 const environmentReconnects = new Set<string>();
 const threadSequences = new Map<string, number>();
 const completeThreads = new Set<string>();
@@ -579,6 +590,7 @@ export function watchThread(threadId: string, bounded = true) {
   const existing = threadSubs.get(threadId);
   if (existing) {
     existing.refs++;
+    existing.quiet = false;
     if (existing.bounded && !bounded) {
       existing.handle.cancel();
       existing.bounded = false;
@@ -596,9 +608,11 @@ export function watchThread(threadId: string, bounded = true) {
     }
     threadSubs.set(threadId, { handle: subscribedThread(threadId, bounded), refs: 1, bounded });
   }
+  const mine = threadSubs.get(threadId);
   return () => {
     const sub = threadSubs.get(threadId);
-    if (!sub) return;
+    // A failed prefetch's subscription is dropped and may be replaced: never release another one.
+    if (!sub || sub !== mine) return;
     if (--sub.refs <= 0) {
       flushThreadItems();
       sub.handle.cancel();
@@ -610,24 +624,27 @@ export function watchThread(threadId: string, bounded = true) {
 // Hovering or touching a Bot opens its conversation stream early, so the click finds it painted.
 // The early subscription is held briefly; an opened chat takes its own reference meanwhile.
 export const PREFETCH_HOLD_MS = 15_000;
-const prefetches = new Set<string>();
 
 /** Warm a Bot's main conversation before it is opened. Returns whether a prefetch started. */
 export function prefetchBotThread(bot: Pick<Bot, "mainThreadId" | "environmentId" | "activeEnvironmentId">): boolean {
   const key = botMainThreadKey(bot);
   const s = get();
-  if (!key || s.offline || prefetches.has(key) || threadSubs.has(key)) return false;
-  prefetches.add(key);
+  // An open subscription (a chat, or an earlier prefetch) is already warm; linked-only machines are not streamed.
+  if (!key || s.offline || threadSubs.has(key) || linkedOnly(key)) return false;
   const release = watchThread(key);
+  threadSubs.get(key)!.quiet = true;
   if (!s.threadMeta?.[key]) void loadThreadMeta(key);
-  setTimeout(() => { prefetches.delete(key); release(); }, PREFETCH_HOLD_MS);
+  setTimeout(release, PREFETCH_HOLD_MS);
   return true;
 }
 
 function subscribedThread(threadId: string, bounded: boolean) {
   const handle = openThreadStream(threadId, bounded);
   void handle.done.catch((error: unknown) => {
-    if (threadSubs.get(threadId)?.handle !== handle) return;
+    const sub = threadSubs.get(threadId);
+    if (sub?.handle !== handle) return;
+    // Only a prefetch held it: forget it quietly, so opening the chat subscribes afresh.
+    if (sub.quiet) { threadSubs.delete(threadId); return; }
     // Still `loaded`: the chat shows what it has instead of a spinner that never ends.
     patchThread(threadId, (data) => ({ ...data, loaded: true, loadError: true }));
     toast(error instanceof Error ? error.message : "Couldn't read this conversation");

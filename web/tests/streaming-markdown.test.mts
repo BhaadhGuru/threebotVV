@@ -47,6 +47,17 @@ const samples: Record<string, string> = {
   'bot mention and thread link': 'Ask @Ada about it.\n\nThen [thread](t3-thread://abc).',
   'html comment': 'A\n\n<!-- hidden\n\nstill hidden -->\n\nB',
   'thematic break after list': '- a\n- b\n\n---\n\nTail',
+  // Counterexamples from review: indented fence ends, long math fences, definitions in quotes.
+  'indented fence and indented end': '  ```\nline\n    ```\n\nstill code\n  ```\n\nafter',
+  'four-dollar math fence': '$$$$\na\n\nb\n$$$$\n\nend',
+  'one-line display math': '$$x = 1$$\n\nText.\n\n$$\ny\n\nz\n$$\n\nDone.',
+  'definition in a quote': 'See [docs][d].\n\nMore.\n\n> [d]: https://example.com',
+  'escaped bracket definition': 'See [a\\]b].\n\nMore.\n\n[a\\]b]: https://example.com',
+  'fence inside a list item end': '- item\n  ```\n  a\n\n```\n\nb\n```\n\nc',
+  'quoted fence': '> ```\n> a\n\n> b\n\nc',
+  'indented math fence end': '$$\na = 1\n $$\n\nParagraph\n\n$$\nb = 2\n\nc = 3\n$$',
+  'HTML declaration': 'Before\n\n<!DOCTYPE html\n\nnot a paragraph>\n\nAfter',
+  'CRLF line ends': '```js\na\n```\r\n\n```\nb\n\nc\n```\r\n\r\nDone.',
 };
 
 for (const [name, text] of Object.entries(samples)) test(`streaming blocks render the same as the whole message: ${name}`, () => {
@@ -63,6 +74,8 @@ for (const [name, text] of Object.entries(samples)) test(`streaming blocks rende
 test('a long message splits into blocks, and definitions that span the message keep it whole', () => {
   assert.deepEqual(markdownBlocks('a\n\nb\n\n```\nc\n\nd\n```\n\ne'), ['a', 'b', '```\nc\n\nd\n```', 'e']);
   assert.deepEqual(markdownBlocks('- a\n\n- b\n\nc'), ['- a\n\n- b', 'c']);
+  assert.deepEqual(markdownBlocks('a\n\n$$\nx\n\ny\n$$\n\nb'), ['a', '$$\nx\n\ny\n$$', 'b']);
+  assert.deepEqual(markdownBlocks('a\n\n> ```\nx\n\ny'), ['a', '> ```\nx\n\ny'], 'after a fence in a container the rest stays whole');
   assert.equal(markdownBlocks('x\n\n[r]: https://example.com').length, 1);
   assert.equal(markdownBlocks('x\n\ny[^1]\n\n[^1]: note').length, 1);
 });

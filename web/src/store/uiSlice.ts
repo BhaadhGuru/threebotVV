@@ -3,8 +3,11 @@ import { chatOnScreen } from "../lib/notificationDots";
 import { threadClient, threadKey, threadTarget } from "../lib/t3";
 import { get, set, useApp, type Dialog, type ToastLink } from "./context";
 import { stopRoomPoll } from "./roomsSlice";
+import { flushThreadItems } from "./threadsSlice";
 
 export function select(slug: string | null) {
+  // The chat being left and the one opening show their latest streamed text, not a frame-old copy.
+  flushThreadItems();
   stopRoomPoll();
   set({ selected: slug, selectedThreadId: null, exchangeBotSlug: null, page: null, projectItemId: null, selectedRoom: null, roomView: null, roomStale: false, roomMissing: false, roomGone: false, roomError: null });
   if (slug) localStorage.setItem("bot.selected", slug);

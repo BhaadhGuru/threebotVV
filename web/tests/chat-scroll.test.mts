@@ -422,7 +422,7 @@ test('the working phrase rotates without re-rendering the transcript', async () 
   await act(async () => useApp.setState({ threadData: { ...data, [alpha.mainThreadId]: { ...data[alpha.mainThreadId], runs: { [run.id]: run } } } }));
   const intervals = [];
   const setInterval = window.setInterval;
-  window.setInterval = (callback, ms) => { intervals.push({ callback, ms }); return 0; };
+  window.setInterval = ((callback: () => void, ms: number) => { intervals.push({ callback, ms }); return 0; }) as unknown as typeof window.setInterval;
   try {
     await render();
     const ticker = intervals.find((interval) => interval.ms === 3500);
@@ -434,5 +434,25 @@ test('the working phrase rotates without re-rendering the transcript', async () 
     assert.equal(globalThis.rowRenders, 0, 'no message row re-rendered');
   } finally {
     window.setInterval = setInterval;
+  }
+});
+
+test('day dividers relabel after midnight though no message changed', async () => {
+  const RealDate = Date;
+  const today = { ...message('today', 1), updatedAt: new RealDate().toISOString() };
+  await act(async () => useApp.setState({ threadData: { ...data, [alpha.mainThreadId]: { loaded: true, items: { today }, runs: {}, requests: {} } } }));
+  await render();
+  const divider = () => host.querySelector(`time[datetime="${today.updatedAt}"]`)?.textContent;
+  assert.equal(divider(), 'Today');
+  const shift = 24 * 60 * 60 * 1000;
+  globalThis.Date = class extends RealDate {
+    constructor(...args: ConstructorParameters<typeof Date>) { if (args.length) super(...args); else super(RealDate.now() + shift); }
+    static now() { return RealDate.now() + shift; }
+  } as DateConstructor;
+  try {
+    await act(async () => window.dispatchEvent(new window.Event('focus')));
+    assert.equal(divider(), 'Yesterday');
+  } finally {
+    globalThis.Date = RealDate;
   }
 });

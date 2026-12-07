@@ -173,17 +173,17 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     const byId = new Map(senderIds.map((id, index) => [id, titles[index] ?? undefined]));
     return (id: string) => byId.get(id) ?? undefined;
   }, [senderIds, senderTitles]);
-  const timeZone = useLocalCalendar();
+  const calendar = useLocalCalendar();
   // Entries that did not change keep their objects, so memoized rows skip while the last message streams.
-  // A new time zone changes every row's labels without changing an entry, so it starts afresh.
-  const previousEntries = useRef<{ timeZone: unknown; entries: Entry[] }>({ timeZone, entries: [] });
+  // A new time zone, locale or day changes rows' labels without changing an entry, so it starts afresh.
+  const previousEntries = useRef<{ calendar: string; entries: Entry[] }>({ calendar, entries: [] });
   const entries = useMemo(() => {
     const built = buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle });
     const previous = previousEntries.current;
-    const next = previous.timeZone === timeZone ? stableEntries(previous.entries, built) : built;
-    previousEntries.current = { timeZone, entries: next };
+    const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
+    previousEntries.current = { calendar, entries: next };
     return next;
-  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, timeZone]);
+  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar]);
   const activeRun = runs.filter(run => isActiveRun(run) && run.status !== "queued").sort((a, b) => b.ordinal - a.ordinal)[0];
   // A stale paint is history: it cannot say a run is going on right now.
   const working = Boolean(activeRun) && !shell?.pendingRuntimeRequest && data?.stale !== true;

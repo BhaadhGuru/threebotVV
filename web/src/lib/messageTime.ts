@@ -49,7 +49,8 @@ export function useLocalCalendar() {
       document.removeEventListener("visibilitychange", refresh);
     };
   }, []);
-  return calendar.timeZone;
+  // Changes with the time zone, the locale and the day, each of which relabels dates.
+  return `${calendar.timeZone}\n${calendar.locale}\n${calendar.day}`;
 }
 
 /** The time of day in the browser's time zone and locale. */
