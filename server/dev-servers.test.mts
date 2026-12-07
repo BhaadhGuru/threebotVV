@@ -54,7 +54,7 @@ test("discovery associates only workspace descendants and handles errors and uns
 
 test("macOS scanner correlates lsof listeners with working directories", async () => {
   const calls: string[][] = [];
-  const scan = await macListeners(async (args) => {
+  const scan = await macListeners(undefined, async (args) => {
     calls.push(args);
     return calls.length === 1 ? "p42\ntIPv4\nn127.0.0.1:3000\np43\ntIPv6\nn*:5173\n" : "p42\nn/work/app\np43\nn/work/other\n";
   });
@@ -69,8 +69,66 @@ test("Linux discovers an actual listening socket owned by the workspace process"
   try {
     const address = socket.address();
     assert.ok(address && typeof address !== "string");
-    const result = await discoverDevServers([{ slug: "test", name: "Test", workspaceRoot: process.cwd() }]);
+    const result = await discoverDevServers([{ slug: "test", name: "Test", workspaceRoot: process.cwd() }], { self: -1 });
     assert.equal(result.status, "available");
     assert.ok(result.servers.some((server) => server.port === address.port && server.urls.some((url) => url.url === `http://127.0.0.1:${address.port}`)));
   } finally { await new Promise<void>((resolve) => socket.close(() => resolve())); }
+});
+
+import { createDevServerScanner, forViewer, linuxListeners, viewerReach } from "./dev-servers.mts";
+
+test("only processes inside a workspace have their sockets read, and nothing is scanned without a local Bot", async () => {
+  const asked: string[] = [];
+  const scan = async (within: (cwd: string) => boolean) => { for (const cwd of ["/work/app/web", "/elsewhere"]) if (within(cwd)) asked.push(cwd); return []; };
+  await discoverDevServers([{ slug: "a", name: "A", workspaceRoot: "/work/app" }], { scan, interfaces });
+  assert.deepEqual(asked, ["/work/app/web"]);
+  let scanned = false;
+  const result = await discoverDevServers([{ slug: "r", name: "R", workspaceRoot: "/work/app", environmentId: "env-nas" }], { scan: async () => { scanned = true; return []; } });
+  assert.deepEqual(result, { status: "available", servers: [] });
+  assert.equal(scanned, false, "a Bot on another machine runs its servers there");
+});
+
+test("the gateway's own listener is never reported as a dev server", async () => {
+  const scan = async () => [{ pid: 7, cwd: "/work/app", port: 8080, bind: "0.0.0.0" }, { pid: 8, cwd: "/work/app", port: 5173, bind: "127.0.0.1" }];
+  const result = await discoverDevServers([{ slug: "a", name: "A", workspaceRoot: "/work/app" }], { scan, interfaces, self: 7 });
+  assert.deepEqual(result.servers.map((server) => server.port), [5173]);
+});
+
+test("Linux skips reading sockets of processes outside every workspace", { skip: process.platform !== "linux" }, async () => {
+  const { createServer } = await import("node:net");
+  const socket = createServer();
+  await new Promise<void>((resolve, reject) => { socket.once("error", reject); socket.listen(0, "127.0.0.1", resolve); });
+  try {
+    const port = (socket.address() as { port: number }).port;
+    assert.ok((await linuxListeners()).some((listener) => listener.port === port));
+    assert.equal((await linuxListeners(() => false)).length, 0);
+  } finally { await new Promise<void>((resolve) => socket.close(() => resolve())); }
+});
+
+test("concurrent and repeated requests share one scan until it is stale", async () => {
+  let scans = 0; let clock = 0;
+  const scanner = createDevServerScanner(async () => [], { ttlMs: 5000, now: () => clock, discover: async () => { scans++; return { status: "available", servers: [] }; } });
+  await Promise.all([scanner(), scanner(), scanner()]);
+  clock = 4999; await scanner();
+  assert.equal(scans, 1);
+  clock = 5000; await scanner();
+  assert.equal(scans, 2);
+});
+
+const req = (remoteAddress: string, headers: Record<string, string> = {}) => ({ headers, socket: { remoteAddress } });
+test("a viewer only gets addresses on networks they already reach", () => {
+  const kinds = (r: ReturnType<typeof req>) => [...viewerReach(r)].sort();
+  assert.deepEqual(kinds(req("127.0.0.1")), ["lan", "localhost", "tailscale"]);
+  assert.deepEqual(kinds(req("::ffff:192.168.1.40")), ["lan", "localhost"]);
+  assert.deepEqual(kinds(req("100.101.102.103")), ["localhost", "tailscale"]);
+  assert.deepEqual(kinds(req("127.0.0.1", { "tailscale-user-login": "me@example.com" })), ["localhost", "tailscale"]);
+  // A public tunnel or other proxy: the port only, never this machine's LAN or tailnet address.
+  assert.deepEqual(kinds(req("127.0.0.1", { "cf-ray": "x", "tailscale-user-login": "forged" })), ["localhost"]);
+  assert.deepEqual(kinds(req("127.0.0.1", { "x-forwarded-for": "203.0.113.9" })), ["localhost"]);
+  assert.deepEqual(kinds(req("203.0.113.9")), ["localhost"]);
+  assert.deepEqual(kinds(req("192.168.1.40", { "tailscale-user-login": "forged" })), ["lan", "localhost"]);
+  const discovery = { status: "available" as const, servers: [{ id: "a", bot: "a", project: "A", machine: "This machine", port: 5173, status: "running" as const, logs: null,
+    urls: resolveServerUrls(5173, "0.0.0.0", interfaces) }] };
+  assert.deepEqual(forViewer(discovery, viewerReach(req("203.0.113.9", { "cf-ray": "x" }))).servers[0].urls, [{ kind: "localhost", url: "http://127.0.0.1:5173" }]);
+  assert.deepEqual(forViewer(discovery, viewerReach(req("100.64.0.9"))).servers[0].urls.map((url) => url.kind), ["localhost", "tailscale"]);
 });

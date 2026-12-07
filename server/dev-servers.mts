@@ -1,4 +1,10 @@
 import { isIP } from "node:net";
+import type { IncomingHttpHeaders } from "node:http";
+import { readdir, readFile, readlink } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { networkInterfaces } from "node:os";
+import path from "node:path";
 
 /** A locally assigned address, with Tailscale identified by the caller, not guessed from its range. */
 export type ServerInterface = { address: string; kind: "lan" | "tailscale" };
@@ -27,11 +33,6 @@ export function resolveServerUrls(port: number, bind: string, interfaces: Server
   return urls;
 }
 
-import { readdir, readFile, readlink } from "node:fs/promises";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { networkInterfaces } from "node:os";
-import path from "node:path";
 
 export type Listener = { pid: number; port: number; bind: string; cwd: string };
 export type Workspace = { slug: string; name: string; workspaceRoot: string; environmentId?: string };
@@ -53,14 +54,21 @@ export function parseLinuxTcp(text: string, ipv6 = false): Map<string, { bind: s
   return sockets;
 }
 
-/** Skip processes that exit or cannot be inspected; table failures are reported to callers. */
-export async function linuxListeners(proc = "/proc"): Promise<Listener[]> {
-  const [tcp, tcp6, processes] = await Promise.all([readFile(path.join(proc, "net/tcp"), "utf8"), readFile(path.join(proc, "net/tcp6"), "utf8").catch(() => ""), readdir(proc)]);
+/**
+ * Skip processes that exit or cannot be inspected; table failures are reported to callers.
+ * Only a process whose working directory is inside a Bot's workspace (`within`) has its sockets read,
+ * and nothing is read at all when no socket is listening.
+ */
+export async function linuxListeners(within: (cwd: string) => boolean = () => true, proc = "/proc"): Promise<Listener[]> {
+  const [tcp, tcp6] = await Promise.all([readFile(path.join(proc, "net/tcp"), "utf8"), readFile(path.join(proc, "net/tcp6"), "utf8").catch(() => "")]);
   const sockets = new Map([...parseLinuxTcp(tcp), ...parseLinuxTcp(tcp6, true)]);
+  if (!sockets.size) return [];
+  const processes = await readdir(proc);
   const result: Listener[] = [];
   await Promise.all(processes.filter((name) => /^\d+$/.test(name)).map(async (name) => {
     try {
       const cwd = await readlink(path.join(proc, name, "cwd"));
+      if (!within(cwd)) return;
       const fdDir = path.join(proc, name, "fd");
       const fds = await readdir(fdDir);
       await Promise.all(fds.map(async (fd) => {
@@ -76,7 +84,7 @@ export async function linuxListeners(proc = "/proc"): Promise<Listener[]> {
 
 const execFileAsync = promisify(execFile);
 /** macOS lsof identifies listener PIDs and their cwd in two bounded, shell-free calls. */
-export async function macListeners(run = async (args: string[]) => (await execFileAsync("lsof", args, { timeout: 3000, maxBuffer: 2_000_000 })).stdout): Promise<Listener[]> {
+export async function macListeners(within: (cwd: string) => boolean = () => true, run = async (args: string[]) => (await execFileAsync("lsof", args, { timeout: 3000, maxBuffer: 2_000_000 })).stdout): Promise<Listener[]> {
   const raw = await run(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fptn"]);
   const rows: Omit<Listener, "cwd">[] = [];
   let pid = 0; let family = "";
@@ -98,7 +106,7 @@ export async function macListeners(run = async (args: string[]) => (await execFi
     if (line.startsWith("p")) pid = Number(line.slice(1));
     else if (line.startsWith("n") && pid) cwds.set(pid, line.slice(1));
   }
-  return rows.flatMap((row) => { const cwd = cwds.get(row.pid); return cwd ? [{ ...row, cwd }] : []; });
+  return rows.flatMap((row) => { const cwd = cwds.get(row.pid); return cwd && within(cwd) ? [{ ...row, cwd }] : []; });
 }
 
 export function systemInterfaces(): ServerInterface[] {
@@ -106,20 +114,80 @@ export function systemInterfaces(): ServerInterface[] {
     .map((entry) => ({ address: entry.address, kind: /^tailscale/i.test(name) ? "tailscale" as const : "lan" as const })));
 }
 
-export async function discoverDevServers(workspaces: Workspace[], options: { platform?: NodeJS.Platform; scan?: () => Promise<Listener[]>; interfaces?: ServerInterface[] } = {}) {
+const inside = (root: string, cwd: string) => {
+  const relative = path.relative(path.resolve(root), path.resolve(cwd));
+  return !(relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
+};
+
+export async function discoverDevServers(workspaces: Workspace[], options: { platform?: NodeJS.Platform; scan?: (within: (cwd: string) => boolean) => Promise<Listener[]>; interfaces?: ServerInterface[]; self?: number } = {}) {
   const platform = options.platform ?? process.platform;
   if (!options.scan && platform !== "linux" && platform !== "darwin") return { status: "unavailable" as const, servers: [] as DiscoveredServer[] };
+  // A Bot active on another machine runs its servers there, so only this machine's Bots are looked for.
+  const local = workspaces.filter((bot) => !bot.environmentId || bot.environmentId === "local");
+  if (!local.length) return { status: "available" as const, servers: [] as DiscoveredServer[] };
+  const self = options.self ?? process.pid;
   try {
-    const listeners = await (options.scan ?? (platform === "darwin" ? macListeners : linuxListeners))();
+    const listeners = await (options.scan ?? (platform === "darwin" ? macListeners : linuxListeners))((cwd) => local.some((bot) => inside(bot.workspaceRoot, cwd)));
     const interfaces = options.interfaces ?? systemInterfaces();
     const servers: DiscoveredServer[] = [];
-    for (const listener of listeners) for (const bot of workspaces) {
-      if (bot.environmentId && bot.environmentId !== "local") continue;
-      const relative = path.relative(path.resolve(bot.workspaceRoot), path.resolve(listener.cwd));
-      if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+    for (const listener of listeners) for (const bot of local) {
+      // The gateway itself can run from inside a workspace (a Bot adopted from this repo): it is not a dev server.
+      if (listener.pid === self || !inside(bot.workspaceRoot, listener.cwd)) continue;
       const id = `${bot.slug}:${listener.pid}:${listener.port}:${listener.bind}`;
       if (!servers.some((s) => s.id === id)) servers.push({ id, bot: bot.slug, project: bot.name, machine: "This machine", port: listener.port, status: "running", urls: resolveServerUrls(listener.port, listener.bind, interfaces), logs: null });
     }
     return { status: "available" as const, servers: servers.sort((a, b) => a.port - b.port) };
   } catch { return { status: "unavailable" as const, servers: [] as DiscoveredServer[] }; }
+}
+
+type Discovery = Awaited<ReturnType<typeof discoverDevServers>>;
+
+/**
+ * Every open chat polls, so one scan answers them all: concurrent requests share it, and its result
+ * is reused for `ttlMs`.
+ */
+export function createDevServerScanner(listWorkspaces: () => Promise<Workspace[]>, { ttlMs = 5000, discover = discoverDevServers, now = Date.now }: { ttlMs?: number; discover?: typeof discoverDevServers; now?: () => number } = {}) {
+  let last: { at: number; value: Promise<Discovery> } | null = null;
+  return () => {
+    if (!last || now() - last.at >= ttlMs) {
+      const value = listWorkspaces().then((workspaces) => discover(workspaces)).catch(() => ({ status: "unavailable" as const, servers: [] as DiscoveredServer[] }));
+      last = { at: now(), value };
+    }
+    return last.value;
+  };
+}
+
+type Reach = ServerUrl["kind"];
+const PROXIED = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip"];
+const TUNNEL = ["cf-ray", "cf-connecting-ip", "cf-access-jwt-assertion"];
+const tailnetAddress = (address: string) => {
+  if (isIP(address) === 4) { const [a, b] = address.split(".").map(Number); return a === 100 && b >= 64 && b <= 127; }
+  return /^fd7a:115c:a1e0:/i.test(address);
+};
+const privateAddress = (address: string) => {
+  if (isIP(address) === 4) { const [a, b] = address.split(".").map(Number); return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254); }
+  return /^(f[cd]|fe[89ab])/i.test(address);
+};
+
+/**
+ * Which addresses the person asking can already reach, judged by how their request arrived: at the
+ * machine, everything; over the tailnet, Tailscale; on the LAN, the LAN; through a public tunnel or an
+ * unknown proxy, only the port (no address of this machine's networks).
+ */
+export function viewerReach(req: { headers: IncomingHttpHeaders; socket: { remoteAddress?: string } }): Set<Reach> {
+  const address = String(req.socket.remoteAddress ?? "").replace(/^::ffff:/i, "");
+  const loopback = address === "::1" || address.startsWith("127.");
+  if (TUNNEL.some((name) => name in req.headers)) return new Set(["localhost"]);
+  // `tailscale serve` proxies from this machine with the tailnet user's login; only trusted from loopback.
+  if (loopback && "tailscale-user-login" in req.headers) return new Set(["localhost", "tailscale"]);
+  if (PROXIED.some((name) => name in req.headers)) return new Set(["localhost"]);
+  if (loopback) return new Set(["localhost", "lan", "tailscale"]);
+  if (tailnetAddress(address)) return new Set(["localhost", "tailscale"]);
+  if (privateAddress(address)) return new Set(["localhost", "lan"]);
+  return new Set(["localhost"]);
+}
+
+/** The discovery as one viewer may see it: addresses on networks they don't reach are left out. */
+export function forViewer(discovery: Discovery, reach: Set<Reach>): Discovery {
+  return { ...discovery, servers: discovery.servers.map((server) => ({ ...server, urls: server.urls.filter((url) => reach.has(url.kind)) })) };
 }
