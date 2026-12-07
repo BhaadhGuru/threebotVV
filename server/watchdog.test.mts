@@ -28,4 +28,6 @@ test('idle excludes active tools and unanswered cards; overdue cards are distinc
 test('a parent waiting on a working delegated child is not quiet', () => {
   assert.equal(detectStuckThread({ ...projection([]), subagents: [{ status: 'running' }] }, now), null);
   assert.equal(detectStuckThread({ ...projection([]), subagents: [{ status: 'completed' }] }, now)?.signal, 'quiet');
+  // A remote child stopped on its machine can still read running; it isn't work in progress.
+  assert.equal(detectStuckThread({ ...projection([]), subagents: [{ status: 'running', remoteChild: { stoppedThere: true } }] }, now)?.signal, 'quiet');
 });

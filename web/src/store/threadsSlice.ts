@@ -577,8 +577,7 @@ export function retryThread(threadId: string) {
   const sub = threadSubs.get(threadId);
   if (!sub) return;
   sub.handle.cancel();
-  // Loading again until the new subscription syncs or fails, so the exchange doesn't read as empty.
-  patchThread(threadId, (data) => ({ ...data, loaded: false, loadError: false }));
+  // The error stays until the new subscription syncs (which clears it) or fails again; what's loaded stays shown.
   sub.handle = subscribedThread(threadId, sub.bounded);
 }
 
