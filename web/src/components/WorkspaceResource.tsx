@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { ArrowUp } from "lucide-react";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { assetKey, assetSource, dropAsset, isAssetSource } from "../lib/assetCopies";
-import { workspaceFileSnapshot } from "../lib/fileSnapshots";
+import { workspaceFileSnapshot, type WorkspaceSnapshotResult } from "../lib/fileSnapshots";
 import { workspaceFileKind, workspaceLinkPath, type LibraryResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
 import { IconButton, Modal } from "./ui";
@@ -68,7 +68,7 @@ function InlineImage({ buttonRef, src, alt, onOpen, onError, viewer }: { buttonR
   </>;
 }
 
-export type ResourceViewerProps = { scopeThreadId?: string | null; itemId?: string; resource: LibraryResource | null; title: string; fileKind?: ReturnType<typeof workspaceFileKind>; onClose: () => void; renderText?: (text: string) => ReactNode; onAsk?: (text: string) => Promise<void> };
+export type ResourceViewerProps = { scopeThreadId?: string | null; itemId?: string; loadSnapshot?: () => Promise<WorkspaceSnapshotResult>; resource: LibraryResource | null; title: string; fileKind?: ReturnType<typeof workspaceFileKind>; onClose: () => void; renderText?: (text: string) => ReactNode; onAsk?: (text: string) => Promise<void> };
 
 // Documents (PDF, Office, CSV, HTML, text) open in a sheet that loads with its first file.
 const ResourceSheet = optionalView(() => import("./ResourceSheet").then((module) => module.default));
@@ -78,7 +78,12 @@ export function WorkspaceResourceViewer(props: ResourceViewerProps) {
   const workspaceContext = useContext(WorkspaceFileContext);
   const { resource, title, fileKind, onClose, scopeThreadId, itemId } = props;
   const kind = fileKind ?? workspaceFileKind(resource?._tag === "workspace-file" ? resource.path : title);
-  if (kind !== "image" || !resource) return <ResourceSheet {...props} failed={<Modal title={title} onClose={onClose}><p role="alert" className="p-6 text-center text-[14px] text-muted">{navigator.onLine === false ? "You're offline. Reload to open this file once you're back online." : "Couldn't open this file. Try again in a moment."}</p></Modal>} />;
+  // The lazy sheet gets the snapshot lookup from here rather than importing it: a value import from the
+  // sheet would make the snapshot client a chunk shared across the split.
+  const loadSnapshot = itemId && workspaceContext?.workspaceRoot && resource?._tag === "workspace-file" && !resource.threadId.startsWith("environment:")
+    ? () => workspaceFileSnapshot(workspaceContext.workspaceRoot, resource.threadId, itemId, resource.path)
+    : undefined;
+  if (kind !== "image" || !resource) return <ResourceSheet {...props} loadSnapshot={loadSnapshot} failed={<Modal title={title} onClose={onClose}><p role="alert" className="p-6 text-center text-[14px] text-muted">{navigator.onLine === false ? "You're offline. Reload to open this file once you're back online." : "Couldn't open this file. Try again in a moment."}</p></Modal>} />;
   const snapshot = itemId && workspaceContext?.workspaceRoot && resource._tag === "workspace-file" && !resource.threadId.startsWith("environment:")
     ? { workspaceRoot: workspaceContext.workspaceRoot, threadId: resource.threadId, itemId }
     : undefined;

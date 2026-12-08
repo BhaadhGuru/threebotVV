@@ -81,7 +81,10 @@ export function AudioFileCard({ link }: { link: MessageFileLink }) {
           <span className="mt-[2px] block truncate text-[13px] leading-4 text-muted">{detail}</span>
         </span>
       </div>
-      {phase === "error" ? (
+      {asset.kind === "unavailable" ? (
+        // The snapshot this message linked is gone (cleared or over the storage cap): say so, never spin.
+        <p role="status" className="mt-2 text-[13px] text-muted">This file's saved snapshot is no longer available.</p>
+      ) : phase === "error" ? (
         <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2 text-[13px] text-muted">
           <p role="alert" className="min-w-0">Couldn't play audio.</p>
           <button type="button" onClick={retry} className="min-h-11 rounded-full bg-file-card-pill px-4 text-fg focus-visible:outline-2 focus-visible:outline-accent">Retry</button>

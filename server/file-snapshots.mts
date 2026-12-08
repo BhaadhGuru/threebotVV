@@ -151,6 +151,8 @@ export function createFileSnapshots({
   let writes: Promise<unknown> = Promise.resolve();
   /** Concurrent asks for the same message + path share one copy, so two cards cannot race. */
   const pending = new Map<string, Promise<SnapshotResult>>();
+  /** Blobs written but not yet in the index: a concurrent prune must not take them. */
+  const writing = new Map<string, number>();
 
   async function load(): Promise<Index> {
     if (index) return index;
@@ -164,7 +166,12 @@ export function createFileSnapshots({
       if (!validIndex(parsed)) throw new Error("The snapshot index is not readable");
       index = parsed;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        // A damaged index would refuse every snapshot until someone deleted it by hand. Keep it for
+        // inspection and start over: messages snapshot again, and orphaned blobs go at the next prune.
+        log("file snapshots: the index is unreadable; starting a new one", error);
+        await fs.rename(indexFile, `${indexFile}.corrupt-${Date.now()}`).catch(() => {});
+      }
       index = { version: 2, entries: {} };
     }
     return index;
@@ -186,7 +193,7 @@ export function createFileSnapshots({
     try { names = await fs.readdir(files); }
     catch { return; }
     for (const name of names) {
-      if (SHA256.test(name) && !referenced.has(name)) {
+      if (SHA256.test(name) && !referenced.has(name) && !writing.has(name)) {
         await fs.unlink(path.join(files, name)).catch(() => {});
       }
     }
@@ -259,31 +266,37 @@ export function createFileSnapshots({
     }
     if (bytes.length > maxBytes) throw fail("That file is too large to keep as a snapshot.", 413);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
-    await fs.mkdir(files, { recursive: true });
-    const stored = path.join(files, sha256);
-    const exists = await fs.stat(stored).catch(() => null);
-    if (!exists?.isFile()) {
-      const temporary = `${stored}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-      await fs.writeFile(temporary, bytes, { mode: 0o600 });
-      await atomicRename(temporary, stored);
+    writing.set(sha256, (writing.get(sha256) ?? 0) + 1);
+    try {
+      await fs.mkdir(files, { recursive: true });
+      const stored = path.join(files, sha256);
+      const exists = await fs.stat(stored).catch(() => null);
+      if (!exists?.isFile()) {
+        const temporary = `${stored}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+        await fs.writeFile(temporary, bytes, { mode: 0o600 });
+        await atomicRename(temporary, stored);
+      }
+      const name = path.basename(relative);
+      const entry: IndexEntry = {
+        sha256,
+        name,
+        size: bytes.length,
+        mimeType: snapshotMimeType(name),
+        createdAt: new Date().toISOString(),
+        threadId,
+        itemId,
+        workspaceRoot: folder,
+        path: relative,
+      };
+      state.entries[key] = entry;
+      const evicted = evictToBudget(state, key);
+      await save(state);
+      if (evicted) await pruneUnreferencedBlobs(state);
+      return { kind: "ready", snapshot: publicSnapshot(entry) };
+    } finally {
+      const left = (writing.get(sha256) ?? 1) - 1;
+      if (left > 0) writing.set(sha256, left); else writing.delete(sha256);
     }
-    const name = path.basename(relative);
-    const entry: IndexEntry = {
-      sha256,
-      name,
-      size: bytes.length,
-      mimeType: snapshotMimeType(name),
-      createdAt: new Date().toISOString(),
-      threadId,
-      itemId,
-      workspaceRoot: folder,
-      path: relative,
-    };
-    state.entries[key] = entry;
-    const evicted = evictToBudget(state, key);
-    await save(state);
-    if (evicted) await pruneUnreferencedBlobs(state);
-    return { kind: "ready", snapshot: publicSnapshot(entry) };
   }
 
   async function removeMatching(predicate: (entry: IndexEntry) => boolean): Promise<number> {

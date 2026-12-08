@@ -1,7 +1,6 @@
 import { useCallback, useContext, useEffect, useState } from "react";
 import { Download, ZoomIn, ZoomOut } from "lucide-react";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
-import { workspaceFileSnapshot } from "../lib/fileSnapshots";
 import { workspaceFileKind, type LibraryResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
 import { themedWorkspacePage } from "../lib/workspacePage";
@@ -23,7 +22,7 @@ function reportResourceFailure(stage: string, resource: LibraryResource | null, 
 
 const PDF_ZOOM_PERCENT = { min: 50, max: 200, step: 25 };
 
-export default function ResourceSheet({ resource, title, fileKind, onClose, renderText, scopeThreadId, itemId, onAsk }: ResourceViewerProps) {
+export default function ResourceSheet({ resource, title, fileKind, onClose, renderText, scopeThreadId, loadSnapshot, onAsk }: ResourceViewerProps) {
   const sidebarWidth = useApp(s => s.sidebarCompact ? 72 : s.sidebarWidth);
   const workspaceContext = useContext(WorkspaceFileContext);
   const ownerThreadId = scopeThreadId ?? workspaceContext?.threadId ?? null;
@@ -48,9 +47,9 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
     (async () => {
       let url: string | null = null;
       // Opened from a chat message: show the bytes that message linked, not today's file.
-      if (itemId && workspaceContext?.workspaceRoot && resource._tag === "workspace-file" && !resource.threadId.startsWith("environment:")) {
+      if (loadSnapshot) {
         stage = "snapshot";
-        const result = await workspaceFileSnapshot(workspaceContext.workspaceRoot, resource.threadId, itemId, resource.path);
+        const result = await loadSnapshot();
         if (result.kind === "ready") url = result.snapshot.url;
         else if (result.kind === "missing" || result.kind === "unavailable") {
           if (live) setState({ kind: "unavailable" });
@@ -88,7 +87,8 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
     });
     return () => { live = false; controller.abort(); };
   // Resource identity is stable even when callers construct a fresh object on render.
-  }, [resourceKey, resolvedFileKind, attempt, ownerThreadId, itemId, workspaceContext?.workspaceRoot]);
+  // A different message remounts the sheet (its key carries the item id), so only presence matters here.
+  }, [resourceKey, resolvedFileKind, attempt, ownerThreadId, Boolean(loadSnapshot)]);
   const failed = (error: unknown) => { reportResourceFailure("render", resource, resolvedFileKind, error); setState((current) => ({ kind: "error", url: current.kind === "ready" ? current.url : undefined })); };
   const original = state.kind === "ready" ? state.url : state.kind === "error" ? state.url : undefined;
   const rowsLabel = rowCount && (rowCount.truncated ? "1,000+ rows" : `${rowCount.count.toLocaleString("en-US")} ${rowCount.count === 1 ? "row" : "rows"}`);

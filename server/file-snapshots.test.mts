@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { promises as fs } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test, type TestContext } from "node:test";
+import { mock, test, type TestContext } from "node:test";
 import { createFileSnapshots } from "./file-snapshots.mts";
 import { createFileSnapshotRoutes } from "./routes/files.mts";
 
@@ -118,6 +119,49 @@ test("total storage cap evicts oldest snapshots and prunes their blobs", async (
   assert.ok(await snapshots.read(third.snapshot.id), "newest blob kept");
   const filesOnDisk = await readdir(path.join(store, "files"));
   assert.equal(filesOnDisk.length, 2);
+});
+
+test("a damaged index is set aside instead of refusing every snapshot from then on", async (t) => {
+  const { workspace, store, snapshots } = await setup(t);
+  await mkdir(store, { recursive: true });
+  await writeFile(path.join(store, "index.json"), "{ not json");
+  await writeFile(path.join(workspace, "library", "report.md"), "Version one\n");
+  const result = await snapshots.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId: "m1", path: "library/report.md" });
+  assert.equal(result.kind, "ready");
+  assert.ok((await readdir(store)).some((name) => name.startsWith("index.json.corrupt-")), "the damaged index is kept for inspection");
+});
+
+test("an eviction prune never deletes a blob another snapshot has written but not yet indexed", async (t) => {
+  const { workspace, snapshots } = await setup(t, { maxTotalBytes: 25 });
+  const write = (name: string, text: string) => writeFile(path.join(workspace, "library", name), text);
+  const take = (itemId: string, name: string) => snapshots.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId, path: `library/${name}` });
+  await write("old.txt", "oooooooooo");
+  assert.equal((await take("m0", "old.txt")).kind, "ready");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await write("mid.txt", "mmmmmmmmmm");
+  assert.equal((await take("m1", "mid.txt")).kind, "ready");
+  await write("late.txt", "llllllllll");
+  await write("new.txt", "nnnnnnnnnn");
+
+  // Hold "late" just after its blob lands, while "new" pushes the store over budget and prunes.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let landed!: () => void;
+  const blobLanded = new Promise<void>((resolve) => { landed = resolve; });
+  const rename = fs.rename.bind(fs);
+  let holdOnce = true;
+  mock.method(fs, "rename", async (from: string, to: string) => {
+    await rename(from, to);
+    if (holdOnce && path.basename(path.dirname(to)) === "files") { holdOnce = false; landed(); await held; }
+  });
+  t.after(() => mock.restoreAll());
+  const late = take("m2", "late.txt");
+  await blobLanded;
+  assert.equal((await take("m3", "new.txt")).kind, "ready");
+  release();
+  const lateResult = await late;
+  assert.equal(lateResult.kind, "ready");
+  assert.ok(await snapshots.read(lateResult.snapshot.id), "the in-flight blob survived the other snapshot's prune");
 });
 
 test("rejects paths outside the workspace, symlinks out of bounds, missing scope ids, and oversized files", async (t) => {

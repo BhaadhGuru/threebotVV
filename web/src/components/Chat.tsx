@@ -545,7 +545,9 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
 export function BotBubble({ text, at, threadId, itemId, runId, onReply, onCite, streaming = false }: { text: string; at?: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; streaming?: boolean }) {
   // Agents often write several short paragraphs; they read best as stacked bubbles.
   const workspace = useContext(WorkspaceFileContext);
-  const bubbleWorkspace = useMemo(() => (workspace && itemId ? { ...workspace, itemId } : workspace), [workspace, itemId]);
+  // Files linked here open as this message saw them. A message still streaming shows the live file: the Bot
+  // may still be writing it, and the snapshot is taken once the message is complete.
+  const bubbleWorkspace = useMemo(() => (workspace && itemId && !streaming ? { ...workspace, itemId } : workspace), [workspace, itemId, streaming]);
   // A bubble that is only a file link is drawn by the file stack below, with its card, player or thumbnail.
   const parts = splitBubbles(text).filter((part) => !workspace || !soloMarkdownLink(part, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)));
   const stackPaths = useMemo(() => workspace ? new Set(messageFileLinks(text, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)).map((link) => link.path)) : null, [text, workspace]);
