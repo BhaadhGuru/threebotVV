@@ -24,7 +24,9 @@ function waveBars(name: string): number[] {
 
 /** A sound shared in a Bot message: one play button, a seek bar that wraps on narrow bubbles, no autoplay. */
 export function AudioFileCard({ link }: { link: MessageFileLink }) {
-  const url = useWorkspaceAssetUrl(link.path);
+  const [attempt, setAttempt] = useState(0);
+  // Retry signs a fresh URL: the one that failed may simply have expired.
+  const url = useWorkspaceAssetUrl(link.path, attempt);
   const size = useFileSize(link.path, url);
   const audio = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
@@ -32,7 +34,6 @@ export function AudioFileCard({ link }: { link: MessageFileLink }) {
   const [seconds, setSeconds] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
-  const [attempt, setAttempt] = useState(0);
   const name = linkName(link);
   const bars = useMemo(() => waveBars(name), [name]);
   const progress = seconds ? Math.min(1, elapsed / seconds) : 0;
@@ -88,14 +89,14 @@ export function AudioFileCard({ link }: { link: MessageFileLink }) {
         <div data-audio-controls className="mt-1 flex min-w-0 flex-wrap items-center gap-2 text-muted">
           <span className="flex h-11 shrink-0 items-center overflow-hidden rounded-full bg-file-card-pill">
             <button type="button" onClick={toggle} aria-label={playing ? `Pause ${name}` : canPlay ? `Play ${name}` : `Loading ${name}`} disabled={!canPlay}
-              className="grid size-11 place-items-center focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">
+              className="grid size-11 place-items-center focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:opacity-50">
               {playing ? <Pause size={17} fill="currentColor" /> : canPlay ? <Play size={17} fill="currentColor" className="ml-0.5" /> : <span aria-hidden="true" className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />}
             </button>
             <button type="button" onClick={cycleRate} aria-label="Playback speed" title="Playback speed" disabled={!canPlay}
-              className="h-11 w-11 border-l-[0.5px] border-file-card-bg text-[13px] tabular-nums focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">{rate}×</button>
+              className="h-11 w-11 border-l-[0.5px] border-file-card-bg text-[13px] tabular-nums focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:opacity-50">{rate}×</button>
           </span>
           <span className="relative h-11 min-w-[96px] flex-1 basis-32">
-            <span className="pointer-events-none absolute inset-x-0 top-1/2 flex h-5 -translate-y-1/2 items-center gap-[3px] overflow-hidden" aria-hidden="true">
+            <span className="pointer-events-none absolute inset-x-0 top-1/2 flex h-5 -translate-y-1/2 items-center justify-between overflow-hidden" aria-hidden="true">
               {bars.map((height, index) => (
                 <span key={index} className={`w-[2px] shrink-0 rounded-full ${index / WAVE_BARS < progress ? "bg-current" : "bg-file-card-wave"}`} style={{ height }} />
               ))}
@@ -114,6 +115,11 @@ export function AudioFileCard({ link }: { link: MessageFileLink }) {
             const duration = event.currentTarget.duration;
             setSeconds(Number.isFinite(duration) && duration > 0 ? duration : null);
             setPhase("ready");
+          }}
+          // Streams and some encodings learn their length after metadata.
+          onDurationChange={(event) => {
+            const duration = event.currentTarget.duration;
+            if (Number.isFinite(duration) && duration > 0) setSeconds(duration);
           }}
           onTimeUpdate={(event) => setElapsed(event.currentTarget.currentTime)}
           onPlay={() => setPlaying(true)}

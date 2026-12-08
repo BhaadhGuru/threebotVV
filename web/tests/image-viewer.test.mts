@@ -262,6 +262,21 @@ test("changing the workspace file never probes its previous signed URL as the ne
   assert.deepEqual(probe.mock.calls.map((call) => call.arguments[0]).filter((url) => String(url).startsWith("/t3/assets/")), ["/t3/assets/signed-1", "/t3/assets/signed-2"]);
 });
 
+test("nothing zooms while the picture is still loading, so the arrows keep moving through the gallery", async () => {
+  await render(message());
+  let release: (value: { relativeUrl: string }) => void;
+  t3.call = () => new Promise((resolve) => { release = resolve; });
+  await click("Open image: Weekly chart");
+  assert.ok(viewer().querySelector(".image-viewer-note[role=status]"), "still loading");
+  assert.equal(button("Zoom in").disabled, true);
+  const count = () => viewer().querySelector(".image-viewer-count").textContent;
+  assert.equal(count(), "2 / 3");
+  await key("+");
+  await key("ArrowRight");
+  assert.equal(count(), "3 / 3", "the arrow changed image instead of panning a zoom");
+  release({ relativeUrl: "/assets/late" });
+});
+
 test("zoom buttons and + - 0 keys zoom around the centre, and arrows pan instead of changing image while zoomed", async () => {
   await render(message());
   await click("Open image: Weekly chart");

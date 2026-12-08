@@ -130,3 +130,21 @@ test("an unknown duration keeps playback usable without a seek bar, and a decode
   assert.ok(!card().querySelector('[role="alert"]'), "Retry leaves the error state");
   assert.ok(button("Play voice.mp3"));
 });
+
+test("Retry signs the sound again, and a duration learned after metadata makes it seekable", async () => {
+  let signed = 0;
+  t3.call = async (tag) => { assert.equal(tag, "assets.createUrl"); signed++; return { relativeUrl: `/assets/voice.mp3?v=${signed}` }; };
+  await render(h(WorkspaceFileContext, { value: workspace }, h(MessageFileStack, { text })));
+  await withDuration(Number.POSITIVE_INFINITY);
+  const range = () => card().querySelector<HTMLInputElement>("input[type=range]");
+  assert.equal(range().disabled, true);
+  Object.defineProperty(audio(), "duration", { configurable: true, value: 42 });
+  await act(async () => { audio().dispatchEvent(new window.Event("durationchange")); await flush(); });
+  assert.equal(range().disabled, false, "a stream that learns its length can seek");
+
+  assert.equal(signed, 1);
+  await act(async () => { audio().dispatchEvent(new window.Event("error")); await flush(); });
+  await click([...card().querySelectorAll("button")].find((element) => element.textContent === "Retry"));
+  assert.equal(signed, 2, "an expired URL is not reused");
+  assert.match(audio().getAttribute("src"), /v=2$/);
+});

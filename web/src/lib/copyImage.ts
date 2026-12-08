@@ -22,30 +22,52 @@ function checkAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw abortError(signal);
 }
 
-async function pngBytes(blob: Blob, signal?: AbortSignal): Promise<Blob> {
-  if (blob.type === "image/png") return blob;
+type Drawable = { source: CanvasImageSource; width: number; height: number; release: () => void };
+
+/** Decode for the canvas. Chromium's createImageBitmap rejects SVG, so SVG (and anything it refuses) goes through an <img>. */
+async function decode(blob: Blob): Promise<Drawable> {
   const createBitmap = globalThis.createImageBitmap;
-  if (typeof createBitmap !== "function" || typeof document === "undefined") {
+  if (blob.type !== "image/svg+xml" && typeof createBitmap === "function") {
+    try {
+      const bitmap = await createBitmap(blob);
+      return { source: bitmap, width: bitmap.width, height: bitmap.height, release: () => bitmap.close?.() };
+    } catch { /* try the image element below */ }
+  }
+  if (typeof Image !== "function" || typeof URL.createObjectURL !== "function") {
     throw new CopyImageError("This browser can't copy this image format.", "unsupported");
   }
-  let bitmap: ImageBitmap;
-  try { bitmap = await createBitmap(blob); }
-  catch { throw new CopyImageError("This image couldn't be prepared for the clipboard.", "decode"); }
+  const url = URL.createObjectURL(blob);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    // An SVG without its own size draws at the default replaced-element size.
+    return { source: image, width: image.naturalWidth || 300, height: image.naturalHeight || 150, release: () => URL.revokeObjectURL(url) };
+  } catch {
+    URL.revokeObjectURL(url);
+    throw new CopyImageError("This image couldn't be prepared for the clipboard.", "decode");
+  }
+}
+
+async function pngBytes(blob: Blob, signal?: AbortSignal): Promise<Blob> {
+  if (blob.type === "image/png") return blob;
+  if (typeof document === "undefined") throw new CopyImageError("This browser can't copy this image format.", "unsupported");
+  const picture = await decode(blob);
   try {
     checkAborted(signal);
     const canvas = document.createElement("canvas");
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
+    canvas.width = picture.width;
+    canvas.height = picture.height;
     const context = canvas.getContext("2d");
     if (!context) throw new CopyImageError("This image couldn't be prepared for the clipboard.", "decode");
-    context.drawImage(bitmap, 0, 0);
+    context.drawImage(picture.source, 0, 0, picture.width, picture.height);
     const png = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((value) => value ? resolve(value) : reject(new CopyImageError("This image couldn't be prepared for the clipboard.", "decode")), "image/png");
     });
     checkAborted(signal);
     return png;
   } finally {
-    bitmap.close?.();
+    picture.release();
   }
 }
 

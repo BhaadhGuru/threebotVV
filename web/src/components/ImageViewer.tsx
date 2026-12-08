@@ -206,6 +206,7 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
   }, [zoomAt]);
   const resetZoom = useCallback(() => setView(REST), []);
 
+  const ready = state.kind === "ready";
   // Zoom and pan from the keyboard. Arrow keys keep moving through the gallery at fit size; once zoomed
   // they pan the picture instead, so the image never changes under a keyboard user who is inspecting it.
   useEffect(() => {
@@ -213,6 +214,8 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
     const onKey = (event: KeyboardEvent) => {
       if (!top() || event.altKey || event.ctrlKey || event.metaKey) return;
       const from = viewRef.current;
+      // Nothing to zoom while the picture loads or failed; arrows still move through the gallery.
+      if (!ready && ["+", "=", "-", "_", "0"].includes(event.key)) return;
       if (event.key === "+" || event.key === "=") { event.preventDefault(); zoomIn(); return; }
       if (event.key === "-" || event.key === "_") { event.preventDefault(); zoomOut(); return; }
       if (event.key === "0") { event.preventDefault(); resetZoom(); return; }
@@ -229,7 +232,7 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [clamp, go, resetZoom, zoomIn, zoomOut]);
+  }, [clamp, go, ready, resetZoom, zoomIn, zoomOut]);
 
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<{ kind: "drag"; x: number; y: number; from: View; moved: boolean; onImage: boolean } | { kind: "pinch"; distance: number; mid: { x: number; y: number }; from: View } | null>(null);
@@ -337,8 +340,8 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
       <div className="image-viewer-bar">
         <span className="image-viewer-count" aria-live="polite">{many ? `${index + 1} / ${images.length}` : ""}</span>
         <div role="group" aria-label="Zoom" className="image-viewer-group">
-          <button type="button" className="image-viewer-button" onClick={zoomOut} aria-label="Zoom out" title="Zoom out ( - )" disabled={view.scale <= 1}><Minus size={18} aria-hidden="true" /></button>
-          <button type="button" className="image-viewer-button" onClick={zoomIn} aria-label="Zoom in" title="Zoom in ( + )" disabled={view.scale >= MAX_SCALE}><Plus size={18} aria-hidden="true" /></button>
+          <button type="button" className="image-viewer-button" onClick={zoomOut} aria-label="Zoom out" title="Zoom out ( - )" disabled={!ready || view.scale <= 1}><Minus size={18} aria-hidden="true" /></button>
+          <button type="button" className="image-viewer-button" onClick={zoomIn} aria-label="Zoom in" title="Zoom in ( + )" disabled={!ready || view.scale >= MAX_SCALE}><Plus size={18} aria-hidden="true" /></button>
           <button type="button" className="image-viewer-button" onClick={resetZoom} aria-label="Reset zoom" title="Reset zoom ( 0 )" disabled={view.scale <= 1 && view.x === 0 && view.y === 0}><RotateCcw size={17} aria-hidden="true" /></button>
         </div>
         <button type="button" className="image-viewer-button" onClick={() => void copyShown()} aria-label="Copy image" title="Copy image" disabled={state.kind !== "ready" || copyState === "copying"}><Copy size={18} aria-hidden="true" /></button>
