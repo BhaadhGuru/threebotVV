@@ -2,22 +2,12 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
-import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, test } from 'node:test';
 import { WebSocket } from 'ws';
 import { exposureConfig, landingPath } from './exposure.mts';
-
-const freePort = async () => {
-  const socket = net.createServer();
-  socket.listen(0, '127.0.0.1');
-  await once(socket, 'listening');
-  const { port } = socket.address() as net.AddressInfo;
-  await new Promise((resolve) => socket.close(resolve));
-  return port;
-};
 
 // Fixture directories and an unreachable T3 only. Nothing real is read or changed.
 async function startGateway(env: Record<string, string>) {
@@ -27,20 +17,22 @@ async function startGateway(env: Record<string, string>) {
   await writeFile(path.join(root, 'dist/index.html'), 'APP SHELL');
   await writeFile(path.join(root, 'dist/welcome/index.html'), 'LANDING');
   await writeFile(path.join(root, 'dist/welcome/img/ball.webp'), 'BALL');
-  const port = await freePort(), tailnet = await freePort();
+  // Port 0 for both: the gateway binds free ports itself and prints them, so no other test can take one
+  // between a choice here and the bind.
   const child = spawn(process.execPath, [fileURLToPath(new URL('./gateway.mts', import.meta.url))], {
     env: {
-      PATH: process.env.PATH, HOME: root, CODEX_HOME: path.join(root, 'codex'), HOST: '127.0.0.1', PORT: String(port),
+      PATH: process.env.PATH, HOME: root, CODEX_HOME: path.join(root, 'codex'), HOST: '127.0.0.1', PORT: '0',
       BOTS_ROOT: path.join(root, 'bots'), STATIC_DIR: path.join(root, 'dist'), T3_URL: 'http://127.0.0.1:1', T3_TOKEN: 'fixture-only',
       BOT_MCP_TOKEN: 'fixture-only', BOT_PASSWORD: '', VAULT_FILE: path.join(root, 'vault.enc'), VAULT_KEY_FILE: path.join(root, 'vault-key'),
       CF_ACCESS_TEAM_DOMAIN: 'fixture.invalid', CF_ACCESS_AUD: 'fixture', CF_ACCESS_EMAILS: 'me@example.com',
-      TAILNET_PORT: String(tailnet), TAILNET_USERS: 'me@example.com', ...env,
+      TAILNET_PORT: '0', TAILNET_USERS: 'me@example.com', ...env,
     }, stdio: ['ignore', 'pipe', 'ignore'],
   });
-  await new Promise<void>((resolve, reject) => {
+  const { port, tailnet } = await new Promise<{ port: number; tailnet: number }>((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('fixture gateway did not start')), 8000);
     let seen = '';
-    child.stdout.on('data', (data) => { seen += data; if (seen.includes('bot gateway on') && seen.includes('tailnet listener')) { clearTimeout(timeout); resolve(); } });
+    child.stdout.on('data', (data) => { seen += data; const main = /bot gateway on http:\/\/[^:]+:(\d+) /.exec(seen), tail = /tailnet listener on [^:]+:(\d+)\r?\n/.exec(seen);
+      if (main && tail) { clearTimeout(timeout); resolve({ port: Number(main[1]), tailnet: Number(tail[1]) }); } });
     child.once('exit', (code) => reject(new Error(`gateway exited ${code}`)));
   });
   return { port, tailnet, stop: async () => { child.removeAllListeners('exit'); child.kill(); await once(child, 'exit').catch(() => {}); await rm(root, { recursive: true, force: true }); } };

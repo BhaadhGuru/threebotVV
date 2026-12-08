@@ -397,7 +397,8 @@ const verifyAccess = createAccessVerifier({
 
 const originPolicy = { allowed: allowedOrigins(), allowLoopback: !verifyAccess && !secondaryProfile };
 const exposure = exposureConfig();
-const envTailnet = exposure.tailnetPort > 0;
+// TAILNET_PORT=0 with TAILNET_USERS takes any free port, as PORT=0 does; the startup line prints it.
+const envTailnet = exposure.tailnetPort > 0 || (process.env.TAILNET_PORT === "0" && exposure.tailnetUsers.size > 0);
 const version = currentVersion();
 const checkUpdates = createUpdateChecker({
   version,
@@ -422,8 +423,8 @@ async function openTailnet(port: number, users: string[]) {
   listener.on("upgrade", (req, socket, head) => server.emit("upgrade", req, socket, head));
   await new Promise<void>((resolve, reject) => { listener.once("error", reject); listener.listen(port, "127.0.0.1", resolve); });
   tailnetServer = listener;
-  exposure.tailnetPort = port;
-  console.log(`tailnet listener on 127.0.0.1:${port}`);
+  exposure.tailnetPort = (listener.address() as AddressInfo).port;
+  console.log(`tailnet listener on 127.0.0.1:${exposure.tailnetPort}`);
 }
 async function closeTailnet() {
   const listener = tailnetServer, port = exposure.tailnetPort;
