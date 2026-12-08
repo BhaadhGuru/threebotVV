@@ -1,5 +1,3 @@
-import { PETDEX_SHEET_ROWS } from "../../../shared/petdex-sheet.mts";
-
 /** A GET from Petdex, a third party: no referrer or cookies, and the whole download (headers, then the body `read` takes) gets `ms`. `cancel` lets the caller drop a download it no longer wants. */
 export async function petdexGet<T>(url: string, ms: number, read: (response: Response) => Promise<T>, cancel = new AbortController(), init: RequestInit = {}) {
   const timer = setTimeout(() => cancel.abort(), ms);
@@ -19,27 +17,59 @@ export function petdexSlug(text: string) {
   return SLUG.test(slug) ? slug : null;
 }
 
-let manifest: Promise<Map<string, string>> | null = null;
+/** One pet as Petdex's list describes it: who made it and under what licence travel with it to the picker. */
+export type PetdexPet = { slug: string; name: string; by: string | null; licence: string | null; sheet: string };
 
-/** Petdex's pet list as slug → sheet URL, fetched once per page load. */
+const LICENCES: Record<string, string> = { "cc0": "CC0", "cc-by": "CC BY", "cc-by-sa": "CC BY-SA", "cc-by-nc": "CC BY-NC", "all-rights-reserved": "All rights reserved" };
+const text = (value: unknown, max = 80) => typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null;
+
+/** A pet's licence as Petdex lists it (`license`, or `licence`), by its short name when Petdex uses one of its own ids. */
+export function petdexLicence(pet: { license?: unknown; licence?: unknown }) {
+  const value = text(pet.license ?? pet.licence, 40);
+  return value ? LICENCES[value.toLowerCase()] ?? value : null;
+}
+
+let manifest: Promise<Map<string, PetdexPet>> | null = null;
+
+/** Petdex's pet list by slug, fetched once per page load (and again after a failure). Only sheets on assets.petdex.dev are trusted. */
 export function petdexManifest() {
   if (!manifest) manifest = petdexGet("https://petdex.dev/api/manifest", 30_000, response => response.json())
     .then(data => {
-      if (!Array.isArray(data.pets)) throw Error("Invalid Petdex manifest");
-      const sheets = new Map<string, string>();
-      for (const pet of data.pets) if (pet && typeof pet.slug === "string" && SLUG.test(pet.slug) && typeof pet.spritesheetUrl === "string" && pet.spritesheetUrl.startsWith("https://assets.petdex.dev/")) sheets.set(pet.slug, pet.spritesheetUrl);
-      return sheets;
+      if (!Array.isArray(data?.pets)) throw Error("Invalid Petdex manifest");
+      const pets = new Map<string, PetdexPet>();
+      for (const pet of data.pets) if (pet && typeof pet.slug === "string" && SLUG.test(pet.slug) && typeof pet.spritesheetUrl === "string" && pet.spritesheetUrl.startsWith("https://assets.petdex.dev/")) {
+        pets.set(pet.slug, { slug: pet.slug, name: text(pet.displayName) ?? pet.slug, by: text(pet.submittedBy), licence: petdexLicence(pet), sheet: pet.spritesheetUrl });
+      }
+      return pets;
     }).catch(error => { manifest = null; throw error; });
   return manifest;
 }
 
-/** A pet's sheet URL. A miss on a list fetched earlier may be a pet published since, so it fetches the list again once. */
-export async function petdexSheetUrl(slug: string) {
+/** Drops the cached list, as a new page load would (the tests' clean slate). */
+export function forgetPetdexManifest() { manifest = null; }
+
+/** A pet from the list. A miss on a list fetched earlier may be a pet published since, so it fetches the list again once. */
+export async function petdexPet(slug: string) {
   const cached = manifest;
-  const url = (await petdexManifest()).get(slug);
-  if (url || !cached) return url;
+  const pet = (await petdexManifest()).get(slug);
+  if (pet || !cached) return pet;
   manifest = null;
   return (await petdexManifest()).get(slug);
+}
+
+/** A pet's sheet URL; see petdexPet. */
+export const petdexSheetUrl = async (slug: string) => (await petdexPet(slug))?.sheet;
+
+/** The pets matching what was typed in the picker: a pasted pet link is that pet, anything else matches name, slug or creator. */
+export function petdexSearch(pets: Iterable<PetdexPet>, query: string, limit = 40) {
+  const words = query.trim().toLowerCase();
+  const slug = words.includes("petdex.dev/") ? petdexSlug(words) : null;
+  const found: PetdexPet[] = [];
+  for (const pet of pets) {
+    if (found.length >= limit) break;
+    if (slug ? pet.slug === slug : !words || pet.slug.includes(words) || pet.name.toLowerCase().includes(words) || !!pet.by?.toLowerCase().includes(words)) found.push(pet);
+  }
+  return found;
 }
 
 /** Rows in a live sheet. Petdex labels sheets 1 or 2 but not reliably, so read the pixels: 192 × 208 frames, 8 across, 9 or 11 down. */
@@ -50,16 +80,4 @@ export function petdexRows(width: number, height: number): number {
   return rows;
 }
 
-/** Which row of the saved sheet (see shared/petdex-sheet.mts) plays for a state. */
-export const petdexSheetRow = (state: string) => PETDEX_SHEET_ROWS.indexOf(petdexStateRow(state));
-
-/** Rows in Petdex's stable 8x9 activity atlas, selected for Threebot avatar states. */
-export function petdexStateRow(state: string): number {
-  if (["failed", "angry", "alerting", "notifying", "scared", "sad"].includes(state)) return 5;
-  if (["waiting", "listening", "confused", "surprised", "shy"].includes(state)) return 6;
-  if (["happy", "excited", "celebrate", "laughing", "proud", "playful"].includes(state)) return 3;
-  if (["thinking", "searching", "curious", "suspicious", "writing"].includes(state)) return 8;
-  if (["working", "sending", "receiving", "uploading", "dictating", "spawning", "progress"].includes(state)) return 7;
-  if (["orbit", "bouncing", "dragging", "waking"].includes(state)) return 4;
-  return 0;
-}
+export { petdexSheetRow, petdexStateRow } from "./petdexRows";

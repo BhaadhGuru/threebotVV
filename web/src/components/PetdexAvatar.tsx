@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
 import type { AvatarState } from "../lib/character";
-import { petdexSheetRow } from "../lib/petdex";
+import { petdexSheetRow } from "../lib/petdexRows";
 import { PETDEX_SHEET_ROWS } from "../../../shared/petdex-sheet.mts";
 
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)");

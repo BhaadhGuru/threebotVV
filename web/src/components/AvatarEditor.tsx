@@ -10,7 +10,7 @@ import { avatarMaterial, type AvatarMaterialName } from "../../../shared/avatar-
 import { ColorPicker } from "./ColorPicker";
 import { importDefinition, isLegacyDefinition, isObjectShape, loadLegacyValidator, OBJECT_AVATARS, objectShape, safeDefinition } from "../lib/objectAvatars";
 import type { Drawing, DrawingOption } from "../lib/avatarDrawing";
-import { petdexGet, petdexRows, petdexSheetUrl, petdexSlug } from "../lib/petdex";
+import { petdexGet, petdexManifest, petdexPet, petdexRows, petdexSearch, petdexSlug, type PetdexPet } from "../lib/petdex";
 import { PETDEX_COLUMNS, PETDEX_FRAME, PETDEX_SHEET_HEIGHT, PETDEX_SHEET_ROWS, PETDEX_SHEET_WIDTH } from "../../../shared/petdex-sheet.mts";
 import "./avatar-editor.css";
 
@@ -180,13 +180,22 @@ function Busy({ label }: { label?: string }) {
 }
 
 // `version` is the editor's own counter: Reset and leaving bump it, which drops a pick still downloading. `setWork` keeps Done from closing over it and names what is loading.
+// Opening this tab is what asks Petdex for its pet list (see PRIVACY.md); nothing else in Threebot contacts Petdex.
 function PetdexPicker({ disabled, version, resets, setWork, onUse }: { disabled: boolean; version: { current: number }; resets: number; setWork: (work: Work | null) => void; onUse: (still: string, sheet: string) => void }) {
   const [link, setLink] = useState("");
   const [error, setError] = useState("");
+  const [pets, setPets] = useState<Map<string, PetdexPet> | null>(null);
+  const [listFailed, setListFailed] = useState(false);
+  const [picked, setPicked] = useState<PetdexPet | null>(null);
   const download = useRef<AbortController | null>(null);
   // Leaving the tab bumps `version` (dropping the pick) and stops the sheet still downloading; Reset starts the box over.
   useEffect(() => () => download.current?.abort(), []);
-  useEffect(() => { download.current?.abort(); setLink(""); setError(""); }, [resets]);
+  useEffect(() => { download.current?.abort(); setLink(""); setError(""); setPicked(null); }, [resets]);
+  useEffect(() => {
+    let live = true;
+    petdexManifest().then(list => { if (live) setPets(list); }, () => { if (live) setListFailed(true); });
+    return () => { live = false; };
+  }, []);
   const use = async (text: string) => {
     const token = ++version.current; // a new submission, even a bad one, replaces the pick before it
     download.current?.abort();
@@ -197,10 +206,10 @@ function PetdexPicker({ disabled, version, resets, setWork, onUse }: { disabled:
     const cancel = download.current = new AbortController();
     let bitmap: ImageBitmap | undefined;
     try {
-      const sheetUrl = await petdexSheetUrl(slug);
+      const pet = await petdexPet(slug);
       if (stale()) return;
-      if (!sheetUrl) { setError(`Petdex has no pet called "${slug}".`); return; }
-      const blob = await petdexGet(sheetUrl, 30_000, response => response.blob(), cancel, { redirect: "error" });
+      if (!pet) { setError(`Petdex has no pet called "${slug}".`); return; }
+      const blob = await petdexGet(pet.sheet, 30_000, response => response.blob(), cancel, { redirect: "error" });
       if (blob.size > MAX_IMAGE_BYTES || stale()) throw Error();
       bitmap = await createImageBitmap(blob);
       if (stale()) return;
@@ -232,19 +241,36 @@ function PetdexPicker({ disabled, version, resets, setWork, onUse }: { disabled:
         let frames = PETDEX_COLUMNS; while (frames > 1 && !drawn(source, frames - 1)) frames--;
         for (let column = 0; column < PETDEX_COLUMNS; column++) draw(sheet.context, source, Math.floor(column * frames / PETDEX_COLUMNS), column * PETDEX_FRAME, index * PETDEX_FRAME, PETDEX_FRAME);
       });
+      setPicked(pet);
       onUse(still.canvas.toDataURL("image/png"), sheet.canvas.toDataURL("image/png"));
     } catch { if (!stale()) setError("Couldn't load that pet. Check your connection and try again."); }
     finally { bitmap?.close(); if (token === version.current) setWork(null); }
   };
-  return <div className="avatar-upload">
+  const results = pets ? petdexSearch(pets.values(), link) : [];
+  return <div className="avatar-upload avatar-petdex">
     <p className="avatar-section-title !mt-0">Choose a Petdex pet</p>
-    <p><a href="https://petdex.dev" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">Browse Petdex <ExternalLink size={13} aria-hidden="true" /></a>, open a pet and paste its link here.</p>
-    <form className="avatar-pet-link" onSubmit={event => { event.preventDefault(); void use(link); }}>
-      <input aria-label="Petdex pet link" disabled={disabled} className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-transparent px-3 text-[16px] outline-none focus:border-line-strong" value={link} onChange={event => setLink(event.target.value)} onPaste={event => { const text = event.clipboardData.getData("text"); if (!disabled && petdexSlug(text) && !Array.from(event.clipboardData.files).some(file => file.type.startsWith("image/"))) { event.preventDefault(); event.stopPropagation(); setLink(text); void use(text); } }} placeholder="petdex.dev/pets/boba" spellCheck={false} autoComplete="off" />
+    <p>Pets from <a href="https://petdex.dev" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">Petdex <ExternalLink size={13} aria-hidden="true" /></a>, made by its community. Search, or paste a pet's link.</p>
+    <form className="avatar-pet-link" onSubmit={event => { event.preventDefault(); void use(results.length === 1 && !petdexSlug(link) ? results[0].slug : link); }}>
+      <input aria-label="Search Petdex or paste a pet link" disabled={disabled} className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-transparent px-3 text-[16px] outline-none focus:border-line-strong" value={link} onChange={event => setLink(event.target.value)} onPaste={event => { const text = event.clipboardData.getData("text"); if (!disabled && text.includes("petdex.dev/") && petdexSlug(text) && !Array.from(event.clipboardData.files).some(file => file.type.startsWith("image/"))) { event.preventDefault(); event.stopPropagation(); setLink(text); void use(text); } }} placeholder="Search pets, or petdex.dev/pets/boba" spellCheck={false} autoComplete="off" />
       <Pill type="submit" disabled={disabled || !link.trim()}>Use pet</Pill>
     </form>
     {error && <p role="alert" className="avatar-editor-error">{error}</p>}
+    {picked && <p className="avatar-petdex-credit" data-petdex-credit><PetdexCredit pet={picked} prefix="Using" /></p>}
+    {listFailed && !pets ? <p className="avatar-petdex-note">Couldn't load the Petdex gallery. You can still paste a pet's link.</p>
+      : !pets ? <p className="avatar-petdex-note">Loading Petdex…</p>
+      : results.length === 0 ? <p className="avatar-petdex-note">No pets match “{link.trim()}”.</p>
+      : <ul className="avatar-petdex-list" aria-label="Petdex pets">{results.map(pet => <li key={pet.slug}>
+          <button type="button" disabled={disabled} aria-pressed={picked?.slug === pet.slug} onClick={() => void use(pet.slug)}><PetdexCredit pet={pet} /></button>
+        </li>)}</ul>}
   </div>;
+}
+
+/** A pet's name with its credit and licence, as Petdex's list gives them. */
+function PetdexCredit({ pet, prefix }: { pet: PetdexPet; prefix?: string }) {
+  return <>
+    <span className="avatar-petdex-name">{prefix ? `${prefix} ${pet.name}` : pet.name}</span>
+    <span className="avatar-petdex-meta">{pet.by ? `by ${pet.by}` : "creator not listed"} · {pet.licence ? `Licence: ${pet.licence}` : "Licence not listed on Petdex"}</span>
+  </>;
 }
 
 function AvatarImport({ color, disabled, onImport }: { color: string; disabled: boolean; onImport: (draft: AvatarDraft) => void }) {

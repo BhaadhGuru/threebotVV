@@ -17,7 +17,7 @@ const bundle = await buildOnce({
 });
 const entry = entryChunk(bundle);
 assert.ok(entry, "test bundle has an entry point");
-const { petdexGet, petdexRows, petdexSlug, petdexSheetUrl, petdexStateRow, petdexSheetRow } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
+const { petdexGet, petdexRows, petdexSlug, petdexSheetUrl, petdexStateRow, petdexSheetRow, petdexPet, petdexSearch, petdexLicence, forgetPetdexManifest } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
 
 test("Petdex atlas rows map bot activity onto the documented states", () => {
   assert.equal(petdexRows(1536, 1872), 9);
@@ -76,4 +76,25 @@ test("a Petdex download is cookie- and referrer-free, and its time limit covers 
     await assert.rejects(petdexGet("https://petdex.dev/x", 50, response => response.text(), failed));
     assert.equal(failed.signal.aborted, true, "an error response's body isn't left downloading");
   } finally { globalThis.fetch = realFetch; }
+});
+
+test("each pet keeps its name, creator and licence from Petdex's list, and search finds a pet by name, slug, creator or pasted link", async () => {
+  forgetPetdexManifest();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ pets: [
+    { slug: "boba", displayName: "Boba", submittedBy: "Ada", license: "cc-by-sa", spritesheetUrl: "https://assets.petdex.dev/pets/boba/sprite.webp" },
+    { slug: "nukey", displayName: "  ", submittedBy: 7, licence: "Custom terms", spritesheetUrl: "https://assets.petdex.dev/pets/nukey/sprite.webp" },
+  ] })) as typeof fetch;
+  try {
+    const boba = await petdexPet("boba");
+    assert.deepEqual(boba, { slug: "boba", name: "Boba", by: "Ada", licence: "CC BY-SA", sheet: "https://assets.petdex.dev/pets/boba/sprite.webp" });
+    assert.deepEqual(await petdexPet("nukey"), { slug: "nukey", name: "nukey", by: null, licence: "Custom terms", sheet: "https://assets.petdex.dev/pets/nukey/sprite.webp" }, "a missing name falls back to the slug, and a credit that isn't text is dropped");
+    const pets = [boba, await petdexPet("nukey")];
+    assert.deepEqual(petdexSearch(pets, "").map(pet => pet.slug), ["boba", "nukey"]);
+    assert.deepEqual(petdexSearch(pets, "ADA").map(pet => pet.slug), ["boba"]);
+    assert.deepEqual(petdexSearch(pets, "nuk").map(pet => pet.slug), ["nukey"]);
+    assert.deepEqual(petdexSearch(pets, "https://petdex.dev/pets/nukey").map(pet => pet.slug), ["nukey"], "a pasted link is exactly that pet");
+    assert.deepEqual(petdexSearch(pets, "", 1).map(pet => pet.slug), ["boba"], "results are capped");
+    assert.equal(petdexLicence({}), null); assert.equal(petdexLicence({ license: "cc0" }), "CC0"); assert.equal(petdexLicence({ license: "all-rights-reserved" }), "All rights reserved");
+  } finally { globalThis.fetch = realFetch; forgetPetdexManifest(); }
 });

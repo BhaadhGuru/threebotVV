@@ -254,3 +254,13 @@
   /* Eleven swatches and the custom one: one row of twelve. */
   .avatar-editor-sheet .avatar-picker .avatar-colors { grid-template-columns: repeat(12, minmax(0, 1fr)); }
 }
+
+/* The Petdex tab: a text list of pets, each with its credit and licence (no thumbnails: each one would be a 2 MB sheet). */
+.avatar-petdex { text-align: left; }
+.avatar-petdex-note { margin-top: 12px; font-size: 13px; }
+.avatar-petdex-credit { display: flex; flex-direction: column; margin-top: 10px; padding: 8px 12px; border-radius: 12px; background: var(--bg-hover); }
+.avatar-petdex-list { display: flex; flex-direction: column; gap: 2px; margin: 10px 0 0; padding: 0; list-style: none; }
+.avatar-petdex-list button { display: flex; width: 100%; flex-direction: column; align-items: flex-start; padding: 8px 12px; border-radius: 12px; text-align: left; }
+.avatar-petdex-list button:hover:not(:disabled), .avatar-petdex-list button[aria-pressed="true"] { background: var(--bg-hover); }
+.avatar-petdex-name { color: var(--fg); font-size: 14px; }
+.avatar-petdex-meta { color: var(--fg-muted); font-size: 12.5px; }

@@ -45,7 +45,8 @@ const bundle = await buildOnce({
       export { Avatar } from ${JSON.stringify(`${src}components/Avatar.tsx`)};
       export { Modal } from ${JSON.stringify(`${src}components/ui.tsx`)};
       export { keepFullscreen } from ${JSON.stringify(`${src}lib/fullscreen.ts`)};
-      export { useApp } from ${JSON.stringify(`${src}store.ts`)};` : undefined,
+      export { useApp } from ${JSON.stringify(`${src}store.ts`)};
+      export { forgetPetdexManifest } from ${JSON.stringify(`${src}lib/petdex.ts`)};` : undefined,
     transform: (code, id) => isModule(id, `${src}components/Details.tsx`) ? { code: `${code}\nexport { AvatarDialog };`, map: null } : undefined }],
   ssr: { noExternal: true }, build: { ssr: "virtual:settings-tests", write: false },
 });
@@ -54,11 +55,11 @@ assert.ok(entry);
 const testDir = await mkdtemp(join(tmpdir(), "bot-settings-tests-"));
 const testEntry = join(testDir, "components.mjs");
 await writeFile(testEntry, entry.code);
-const { parseVaultCsv, parseCsv, createElement: h, act, useState, createRoot, SettingsDialog, SkillsDialog, t3, AvatarPicker, NewBotDialog, RenameBotDialog, AvatarEditorDialog, AvatarDialog, Avatar, Modal, useApp, createCharacter, AvatarPlayer, Sidebar, keepFullscreen } = await import(pathToFileURL(testEntry).href);
+const { parseVaultCsv, parseCsv, createElement: h, act, useState, createRoot, SettingsDialog, SkillsDialog, t3, AvatarPicker, NewBotDialog, RenameBotDialog, AvatarEditorDialog, AvatarDialog, Avatar, Modal, useApp, createCharacter, AvatarPlayer, Sidebar, keepFullscreen, forgetPetdexManifest } = await import(pathToFileURL(testEntry).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(testDir, { recursive: true }); });
 let root, host, requests, settings, handleRequest;
 beforeEach(() => {
-  requests = [];
+  requests = []; forgetPetdexManifest();
   settings = { userName: "Person", theme: "system", accent: "bot", timezone: "", autoReview: true, rules: { alwaysAsk: ["Ask before buying"], allowWithoutAsking: [] }, sections: [], defaultModel: null };
   handleRequest = async (url, init) => {
     if (url === "https://petdex.dev/api/manifest") return Response.json({ pets: [{ slug: "boba", displayName: "Boba", submittedBy: "Petdex", spritesheetUrl: "https://assets.petdex.dev/pets/boba/sprite.webp", spriteVersionNumber: 1 }, { slug: "nukey", displayName: "Nukey", submittedBy: "Petdex", spritesheetUrl: "https://assets.petdex.dev/pets/nukey/sprite.webp", spriteVersionNumber: 1 }] });
@@ -647,7 +648,8 @@ test("profile avatar choices stay local until Done, while Cancel and Escape disc
 test("a Petdex pet that can't load says so and leaves the link to correct and retry", async () => {
   await render(h(AvatarEditorDialog, { initial: { shape: "ball", color: "teal" }, onSave: async () => {}, onClose() {} }));
   await click(button("Petdex"));
-  assert.equal(requests.filter(request => String(request.url).includes("petdex.dev")).length, 0, "opening the tab asks Petdex for nothing");
+  await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+  assert.deepEqual(requests.filter(request => String(request.url).includes("petdex.dev")).map(request => [request.url, request.credentials, request.referrerPolicy]), [["https://petdex.dev/api/manifest", "omit", "no-referrer"]], "opening the tab asks Petdex for its pet list only, without cookies or referrer");
   await usePet("boba");
   assert.match(document.body.textContent, /Couldn't load that pet/); assert.equal(linkBox().value, "https://petdex.dev/pets/boba"); assert.equal(button("Use pet").disabled, false);
   await input(linkBox(), "https://example.com/pets/boba"); await click(button("Use pet"));
@@ -676,7 +678,7 @@ const openPetdex = async (onSave) => {
   await render(h(AvatarEditorDialog, { initial: { shape: "ball", color: "teal" }, onSave, onClose() {} }));
   await click(button("Petdex")); await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
 };
-const linkBox = () => document.querySelector<HTMLInputElement>('input[aria-label="Petdex pet link"]')!;
+const linkBox = () => document.querySelector<HTMLInputElement>('input[aria-label="Search Petdex or paste a pet link"]')!;
 // Paste a pet's link and press Use; resolves once the pick has settled.
 const usePet = async (slug) => { await input(linkBox(), `https://petdex.dev/pets/${slug}`); await click(button("Use pet")); await act(async () => new Promise(resolve => setTimeout(resolve, 0))); };
 const startPet = async (slug) => { await input(linkBox(), `https://petdex.dev/pets/${slug}`); await click(button("Use pet")); };
@@ -800,7 +802,34 @@ test("pasting into the Petdex box only takes a pet link, and never an image", as
   assert.equal(status(), "");
   await pasteInto(linkBox(), "https://petdex.dev/pets/nukey", [new window.File(["x"], "a.png", { type: "image/png" })]);
   assert.equal(linkBox().value, "", "a copied picture's text isn't taken as a pet");
-  assert.equal(requests.filter(request => String(request.url).includes("petdex.dev")).length, 0, "and asks Petdex for nothing");
+  assert.deepEqual(requests.filter(request => String(request.url).includes("petdex.dev")).map(request => request.url), ["https://petdex.dev/api/manifest"], "and asks Petdex for no sheet");
+});
+
+test("the Petdex tab lists pets from Petdex's list with each one's credit and licence, and picking one shows its credit", async t => {
+  stubSheet(t); const saved = [];
+  handleRequest = (inner => async (url, init) => url === "https://petdex.dev/api/manifest" ? Response.json({ pets: [
+    { slug: "boba", displayName: "Boba", submittedBy: "Ada", license: "cc-by", spritesheetUrl: "https://assets.petdex.dev/pets/boba/sprite.webp" },
+    { slug: "nukey", displayName: "Nukey", submittedBy: "Grace", spritesheetUrl: "https://assets.petdex.dev/pets/nukey/sprite.webp" },
+    { slug: "evil", displayName: "Evil", submittedBy: "Mallory", spritesheetUrl: "https://evil.example/sprite.webp" },
+  ] }) : url.includes("boba") ? new Response("sheet") : inner(url, init))(handleRequest);
+  await openPetdex(async draft => { saved.push(draft); });
+  const list = () => document.querySelector('ul[aria-label="Petdex pets"]');
+  assert.deepEqual([...list().querySelectorAll("button")].map(item => item.textContent), ["Bobaby Ada · Licence: CC BY", "Nukeyby Grace · Licence not listed on Petdex"], "pets with a sheet off assets.petdex.dev aren't offered");
+  await input(linkBox(), "grace");
+  assert.deepEqual([...list().querySelectorAll("button")].map(item => item.querySelector(".avatar-petdex-name").textContent), ["Nukey"], "search matches the creator too");
+  await input(linkBox(), "");
+  await click([...list().querySelectorAll("button")].find(item => item.textContent.startsWith("Boba"))); await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+  assert.equal(document.querySelector("[data-petdex-credit]").textContent, "Using Bobaby Ada · Licence: CC BY");
+  assert.equal([...list().querySelectorAll("button")].find(item => item.textContent.startsWith("Boba")).getAttribute("aria-pressed"), "true");
+  await click(button("Done"));
+  assert.equal(saved[0].avatarPetdex, "data:image/png;base64,768x672");
+  assert.deepEqual(requests.filter(request => String(request.url).includes("petdex.dev")).map(request => request.url), ["https://petdex.dev/api/manifest", "https://assets.petdex.dev/pets/boba/sprite.webp"], "the list once, then the picked pet's sheet");
+});
+
+test("the Petdex tab still takes a pasted link when Petdex's list can't load", async () => {
+  handleRequest = (inner => async (url, init) => url === "https://petdex.dev/api/manifest" ? new Response("", { status: 503 }) : inner(url, init))(handleRequest);
+  await openPetdex(async () => {});
+  assert.match(document.body.textContent, /Couldn't load the Petdex gallery\. You can still paste a pet's link\./);
 });
 
 test("a sheet in a layout Threebot can't use says so, not that the connection failed", async t => {
