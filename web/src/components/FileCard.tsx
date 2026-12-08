@@ -47,7 +47,8 @@ export function FileGlyph({ kind }: { kind: FileGlyphKind }) {
 }
 
 /** The signed URL of a workspace file, for HEAD probes and playback. */
-export function useWorkspaceAssetUrl(path: string | undefined): string | null {
+/** A signed URL for a workspace file. A new `attempt` signs again: signed URLs expire in minutes. */
+export function useWorkspaceAssetUrl(path: string | undefined, attempt = 0): string | null {
   const threadId = useContext(WorkspaceFileContext)?.threadId ?? null;
   const [signed, setSigned] = useState<{ threadId: string; path: string; url: string } | null>(null);
   useEffect(() => {
@@ -58,7 +59,7 @@ export function useWorkspaceAssetUrl(path: string | undefined): string | null {
       .then((url) => { if (live) setSigned({ threadId, path, url }); })
       .catch(() => {});
     return () => { live = false; };
-  }, [threadId, path]);
+  }, [threadId, path, attempt]);
   return signed?.threadId === threadId && signed.path === path ? signed.url : null;
 }
 

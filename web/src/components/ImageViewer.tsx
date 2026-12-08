@@ -1,13 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, ChevronRight, Download, ExternalLink, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Minus, Plus, RotateCcw, X } from "lucide-react";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { assetKey, localAssetUrl, promptly } from "../lib/assetCopies";
+import { copyImage, CopyImageError } from "../lib/copyImage";
 import type { LibraryResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
 import "./ImageViewer.css";
 
-/** One image the viewer can show: a signed T3 resource (signed afresh on view and on Open/Download) or a remote https URL. */
+/** One image the viewer can show: a signed T3 resource or a remote https URL. */
 export type ViewerImage = { key: string; alt: string; resource?: LibraryResource; download?: LibraryResource; src?: string; name?: string };
 
 type Gallery = { register: (element: HTMLElement, image: ViewerImage) => () => void; open: (element: HTMLElement) => void };
@@ -73,7 +74,9 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<View>(REST);
   const [gesturing, setGesturing] = useState(false);
-  const [actionError, setActionError] = useState(false);
+  const [actionError, setActionError] = useState<"unavailable" | "failed" | null>(null);
+  const [copyState, setCopyState] = useState<"idle" | "copying" | "copied" | "error">("idle");
+  const [copyError, setCopyError] = useState<string | null>(null);
   const panel = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const picture = useRef<HTMLImageElement>(null);
@@ -81,6 +84,9 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
   viewRef.current = view;
   const close = useRef(onClose);
   close.current = onClose;
+  const copyToken = useRef(0);
+  const copyAbort = useRef<AbortController | null>(null);
+  const copyTimer = useRef<number | undefined>(undefined);
   const many = images.length > 1;
 
   // Back closes the viewer: it pushes one entry and closes when that entry is popped. Closing any other way pops it.
@@ -109,9 +115,16 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
     setIndex((value) => (value + step + images.length) % images.length);
   }, [many, images.length]);
 
-  useEffect(() => { setView(REST); setActionError(false); }, [index]);
+  useEffect(() => {
+    setView(REST); setActionError(null); setCopyState("idle"); setCopyError(null);
+    // A copy still fetching the previous picture must not reach the clipboard after this switch.
+    copyAbort.current?.abort(); copyAbort.current = null;
+    copyToken.current++;
+    if (copyTimer.current !== undefined) { window.clearTimeout(copyTimer.current); copyTimer.current = undefined; }
+  }, [index]);
+  useEffect(() => () => { copyAbort.current?.abort(); if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current); }, []);
 
-  // Sign the shown image afresh: signed URLs expire, and the inline copy may be old.
+  // Signed T3 URLs expire in minutes, so every open (and every retry) asks for a fresh one.
   const resourceKey = JSON.stringify(image.resource ?? null);
   useEffect(() => {
     if (!image.resource) { setState(image.src ? { kind: "ready", url: image.src } : { kind: "error" }); return; }
@@ -120,12 +133,17 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
     const resource = image.resource;
     promptly(() => signedUrl(resource, scopeThreadId))
       // Offline, the picture this device kept is drawn instead; opening or downloading the original still signs.
-      .catch(async (error) => { const key = assetKey(resource as unknown as Record<string, unknown>, scopeThreadId ?? undefined); const copy = key ? await localAssetUrl(key) : null; if (copy) return copy; throw error; })
-      .then((url) => { if (live) setState({ kind: "ready", url }); }).catch(() => { if (live) setState({ kind: "error" }); });
+      .catch(async (error) => {
+        const key = assetKey(resource as unknown as Record<string, unknown>, scopeThreadId ?? undefined);
+        const copy = key ? await localAssetUrl(key) : null;
+        if (copy) return copy; throw error;
+      })
+      .then((url) => { if (live) setState({ kind: "ready", url }); })
+      .catch(() => { if (live) setState({ kind: "error" }); });
     return () => { live = false; };
   }, [resourceKey, image.src, attempt, scopeThreadId]);
 
-  // Focus, Escape, arrows and a Tab trap, only while this is the top dialog.
+  // Focus, Escape and a Tab trap, only while this is the top dialog. Arrow keys are handled with zoom below.
   useEffect(() => {
     const previous = document.activeElement;
     panel.current?.querySelector<HTMLElement>("[data-viewer-close]")?.focus();
@@ -133,7 +151,6 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
     const onKey = (event: KeyboardEvent) => {
       if (!top()) return;
       if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); requestClose(); }
-      else if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); go(event.key === "ArrowLeft" ? -1 : 1); }
       else if (event.key === "Tab") {
         const list = Array.from(panel.current?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? []);
         const first = list[0]; const last = list.at(-1);
@@ -144,7 +161,7 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
     };
     window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("keydown", onKey); if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true }); };
-  }, [go, requestClose]);
+  }, [requestClose]);
 
   /** Keep the zoomed image covering the stage instead of sliding away. */
   const clamp = useCallback((next: View): View => {
@@ -176,6 +193,46 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
     element.addEventListener("wheel", onWheel, { passive: false });
     return () => element.removeEventListener("wheel", onWheel);
   }, [zoomAt]);
+
+  const zoomIn = useCallback(() => {
+    const box = stage.current?.getBoundingClientRect();
+    const from = viewRef.current;
+    setView(zoomAt(from, from.scale * 1.5, box ? box.left + box.width / 2 : Number.NaN, box ? box.top + box.height / 2 : Number.NaN));
+  }, [zoomAt]);
+  const zoomOut = useCallback(() => {
+    const box = stage.current?.getBoundingClientRect();
+    const from = viewRef.current;
+    setView(zoomAt(from, from.scale / 1.5, box ? box.left + box.width / 2 : Number.NaN, box ? box.top + box.height / 2 : Number.NaN));
+  }, [zoomAt]);
+  const resetZoom = useCallback(() => setView(REST), []);
+
+  const ready = state.kind === "ready";
+  // Zoom and pan from the keyboard. Arrow keys keep moving through the gallery at fit size; once zoomed
+  // they pan the picture instead, so the image never changes under a keyboard user who is inspecting it.
+  useEffect(() => {
+    const top = () => Array.from(document.querySelectorAll("[data-bot-modal]")).at(-1) === panel.current;
+    const onKey = (event: KeyboardEvent) => {
+      if (!top() || event.altKey || event.ctrlKey || event.metaKey) return;
+      const from = viewRef.current;
+      // Nothing to zoom while the picture loads or failed; arrows still move through the gallery.
+      if (!ready && ["+", "=", "-", "_", "0"].includes(event.key)) return;
+      if (event.key === "+" || event.key === "=") { event.preventDefault(); zoomIn(); return; }
+      if (event.key === "-" || event.key === "_") { event.preventDefault(); zoomOut(); return; }
+      if (event.key === "0") { event.preventDefault(); resetZoom(); return; }
+      if (!event.key.startsWith("Arrow")) return;
+      if (from.scale > 1) {
+        event.preventDefault();
+        const step = 40;
+        const x = from.x + (event.key === "ArrowLeft" ? step : event.key === "ArrowRight" ? -step : 0);
+        const y = from.y + (event.key === "ArrowUp" ? step : event.key === "ArrowDown" ? -step : 0);
+        setView(clamp({ scale: from.scale, x, y }));
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault(); go(event.key === "ArrowLeft" ? -1 : 1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [clamp, go, ready, resetZoom, zoomIn, zoomOut]);
 
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<{ kind: "drag"; x: number; y: number; from: View; moved: boolean; onImage: boolean } | { kind: "pinch"; distance: number; mid: { x: number; y: number }; from: View } | null>(null);
@@ -236,7 +293,7 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
 
   /** Open or download with a URL signed now: the one on screen may have expired. */
   const act = async (mode: "open" | "download") => {
-    setActionError(false);
+    setActionError(null);
     if (!image.resource) { if (image.src) window.open(image.src, "_blank", "noopener,noreferrer"); return; }
     // Open the tab inside the click so pop-up blockers allow it, then point it at the fresh URL.
     const tab = mode === "open" ? window.open("", "_blank") : null;
@@ -252,7 +309,28 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
       try { link.click(); } finally { link.remove(); }
     } catch {
       tab?.close();
-      setActionError(true);
+      setActionError("failed");
+    }
+  };
+
+  /** Copy the picture itself, and ignore a result that arrives after the viewer moved to another image. */
+  const copyShown = async () => {
+    if (state.kind !== "ready" || copyState === "copying") return;
+    copyAbort.current?.abort();
+    if (copyTimer.current !== undefined) { window.clearTimeout(copyTimer.current); copyTimer.current = undefined; }
+    const controller = new AbortController();
+    copyAbort.current = controller;
+    const token = ++copyToken.current;
+    setCopyState("copying"); setCopyError(null);
+    try {
+      await copyImage(state.url, { signal: controller.signal });
+      if (token !== copyToken.current) return;
+      setCopyState("copied");
+      copyTimer.current = window.setTimeout(() => { if (token === copyToken.current) setCopyState("idle"); }, 2500);
+    } catch (error) {
+      if (token !== copyToken.current || controller.signal.aborted || (error as Error)?.name === "AbortError") return;
+      setCopyState("error");
+      setCopyError(error instanceof CopyImageError ? error.message : "Couldn't copy the image.");
     }
   };
 
@@ -261,10 +339,19 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
     <div ref={panel} data-bot-modal role="dialog" aria-modal="true" aria-label={`Image viewer: ${label}`} tabIndex={-1} className="image-viewer">
       <div className="image-viewer-bar">
         <span className="image-viewer-count" aria-live="polite">{many ? `${index + 1} / ${images.length}` : ""}</span>
+        <div role="group" aria-label="Zoom" className="image-viewer-group">
+          <button type="button" className="image-viewer-button" onClick={zoomOut} aria-label="Zoom out" title="Zoom out ( - )" disabled={!ready || view.scale <= 1}><Minus size={18} aria-hidden="true" /></button>
+          <button type="button" className="image-viewer-button" onClick={zoomIn} aria-label="Zoom in" title="Zoom in ( + )" disabled={!ready || view.scale >= MAX_SCALE}><Plus size={18} aria-hidden="true" /></button>
+          <button type="button" className="image-viewer-button" onClick={resetZoom} aria-label="Reset zoom" title="Reset zoom ( 0 )" disabled={view.scale <= 1 && view.x === 0 && view.y === 0}><RotateCcw size={17} aria-hidden="true" /></button>
+        </div>
+        <button type="button" className="image-viewer-button" onClick={() => void copyShown()} aria-label="Copy image" title="Copy image" disabled={state.kind !== "ready" || copyState === "copying"}><Copy size={18} aria-hidden="true" /></button>
         <button type="button" className="image-viewer-button" onClick={() => void act("open")} aria-label="Open original" title="Open original"><ExternalLink size={18} aria-hidden="true" /></button>
         {image.resource && <button type="button" className="image-viewer-button" onClick={() => void act("download")} aria-label="Download" title="Download"><Download size={18} aria-hidden="true" /></button>}
         <button type="button" data-viewer-close className="image-viewer-button" onClick={requestClose} aria-label="Close" title="Close"><X size={20} aria-hidden="true" /></button>
       </div>
+      {(copyState !== "idle" || copyError) && <p className="image-viewer-status" data-copy={copyState} role={copyState === "error" ? "alert" : "status"}>
+        {copyState === "copying" ? "Copying image…" : copyState === "copied" ? "Image copied" : copyError ?? "Couldn't copy the image."}
+      </p>}
       <div ref={stage} className="image-viewer-stage" data-zoomed={view.scale > 1 ? "" : undefined} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
         {state.kind === "loading" && <p role="status" className="image-viewer-note">Loading image…</p>}
         {state.kind === "error" && <div role="alert" className="image-viewer-note"><p>Couldn't open this image. It may be unavailable or access may have expired.</p><button type="button" className="image-viewer-retry" onClick={() => setAttempt((value) => value + 1)}>Retry</button></div>}
