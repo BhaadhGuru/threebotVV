@@ -30,14 +30,14 @@ const bundle = await buildOnce({
       export { BotThreadsCard } from ${JSON.stringify(`${src}components/BotThreads.tsx`)};
       export { botThreadRows } from ${JSON.stringify(`${src}lib/botThreads.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
-      export { readThreadGroupsSetting, subscribeShell } from ${JSON.stringify(`${src}store/threadsSlice.ts`)};
+      export { readThreadGroupsSetting, subscribeShell, syncRemoteShells } from ${JSON.stringify(`${src}store/threadsSlice.ts`)};
       export { t3, environmentT3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined }],
   ssr: { noExternal: true }, build: { ssr: "virtual:thread-groups", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const dir = await mkdtemp(join(tmpdir(), "bot-thread-groups-"));
 const file = join(dir, "entry.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, WorkPage, WorkRows, BotThreadsCard, botThreadRows, useApp, readThreadGroupsSetting, subscribeShell, t3, environmentT3 } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, WorkPage, WorkRows, BotThreadsCard, botThreadRows, useApp, readThreadGroupsSetting, subscribeShell, syncRemoteShells, t3, environmentT3 } = await import(pathToFileURL(file).href);
 after(async () => { for (const c of channels) { c.port1.close(); c.port2.close(); } await window.happyDOM.close(); await rm(dir, { recursive: true, force: true }); });
 
 const at = new Date().toISOString();
@@ -54,8 +54,9 @@ const done = { status: "completed", latestRunId: "r", latestRunCompletedAt: at }
 const threads = () => ({
   main: shell("main", { group: G }),
   docs: shell("docs", { ...running, projectId: "p-beta", title: "Write the notes", group: G }),
-  [studioKey("ios")]: shell(studioKey("ios"), { ...done, environmentId: STUDIO, title: "Check the iOS build", modelSelection: { instanceId: "fixture", model: "fixture-sonnet" }, group: G }),
-  [atticKey("backup")]: shell(atticKey("backup"), { ...running, environmentId: ATTIC, title: "Back up the attic", group: G }),
+  // As syncRemoteShells stores a remote machine's shell: under a scoped key, with that machine's own id.
+  [studioKey("ios")]: shell("ios", { ...done, environmentId: STUDIO, title: "Check the iOS build", modelSelection: { instanceId: "fixture", model: "fixture-sonnet" }, group: G }),
+  [atticKey("backup")]: shell("backup", { ...running, environmentId: ATTIC, title: "Back up the attic", group: G }),
   "beta-main": shell("beta-main", { projectId: "p-beta", title: "Beta", group: G }),
   launched: shell("launched", { ...running, title: "Ungrouped launch" }),
 });
@@ -122,6 +123,9 @@ test("with Thread groups off, or on an older T3 Code, the card is as before", as
 });
 
 test("rename changes every member on its own machine, checked against the group it had", async () => {
+  // The studio had Thread groups off during an earlier rename, so its member still has the old name.
+  const old = { id: G.id, name: "Old checks" };
+  useApp.setState((s) => ({ threads: { ...s.threads, [studioKey("ios")]: { ...s.threads[studioKey("ios")], group: old } } }));
   await renderCard();
   await click(button(`Group actions for ${G.name}`));
   await click(menuItem("Rename group"));
@@ -137,7 +141,7 @@ test("rename changes every member on its own machine, checked against the group 
   assert.deepEqual(dispatched("thread.group.set").sort((a, b) => a.threadId.localeCompare(b.threadId)), [
     { environmentId: "local", threadId: "beta-main", group: renamed, expectedGroup: G },
     { environmentId: "local", threadId: "docs", group: renamed, expectedGroup: G },
-    { environmentId: STUDIO, threadId: "ios", group: renamed, expectedGroup: G },
+    { environmentId: STUDIO, threadId: "ios", group: renamed, expectedGroup: old },
     { environmentId: "local", threadId: "main", group: renamed, expectedGroup: G },
   ], "the off machine's thread is left alone");
   assert.equal(host.querySelector("input[aria-label='Group name']"), null, "the form closes");
@@ -170,6 +174,29 @@ test("settle and remove act on the threads under the heading", async () => {
   await click(button(`Group actions for ${G.name}`));
   await click(menuItem("Settle group"));
   assert.match(useApp.getState().toast, /^Studio refused it \(Unknown command thread\.settle\)\. 1 of 2 threads stayed open\.$/);
+});
+
+test("Remove from group is offered when the heading lists one thread of a larger group", async () => {
+  // Only the Bot's own conversation and one launch are grouped: the card lists the launch alone.
+  useApp.setState((s) => ({ threads: { ...s.threads, [studioKey("ios")]: { ...s.threads[studioKey("ios")], group: null }, "beta-main": { ...s.threads["beta-main"], group: null } } }));
+  await renderCard();
+  await click(button(`Group actions for ${G.name}`));
+  await click(menuItem("Remove from group"));
+  await click(menuItem("Write the notes"));
+  assert.deepEqual(dispatched("thread.group.set"), [{ environmentId: "local", threadId: "docs", group: null, expectedGroup: G }]);
+});
+
+test("a remote group member stays after this machine's shell snapshot", async () => {
+  syncRemoteShells(useApp.getState().machines);
+  let push;
+  t3.stream = (tag, _payload, onChunk) => { if (tag === "orchestration.subscribeShell") push = onChunk; return { cancel() {}, done: new Promise(() => {}), live: () => true }; };
+  subscribeShell();
+  const local = threads();
+  await act(async () => push({ kind: "snapshot", snapshot: { projects: [], threads: [local.main, local.docs, local.launched] } }));
+  assert.ok(useApp.getState().threads[studioKey("ios")], "the studio's live shell keeps its thread");
+  syncRemoteShells([]);
+  await act(async () => push({ kind: "snapshot", snapshot: { projects: [], threads: [local.main, local.docs, local.launched] } }));
+  assert.equal(useApp.getState().threads[studioKey("ios")], undefined, "a machine no longer streamed is dropped as before");
 });
 
 test("Work groups rows that share a group in each section, with per-row differences and the same actions", async () => {

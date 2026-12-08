@@ -28,7 +28,8 @@ export function ThreadGroupHeading({ group, rows, settle }: { group: ThreadGroup
   const items: MenuItem[] = [
     { label: "Rename group", onSelect: () => setRenaming(true) },
     ...(settle.length ? [{ label: "Settle group", detail: `${settle.length} thread${settle.length === 1 ? "" : "s"}`, onSelect: () => void run(() => settleThreads(settle)) }] : []),
-    ...(rows.length > 1 ? [{ label: "Remove from group", items: rows.map((row) => ({ label: row.title, onSelect: () => void run(() => moveThreads([row.key], group, null)) })) }] : []),
+    // Against the whole group: a heading may list one of several members (the Bot's own conversation isn't listed).
+    ...(rows.length && groupMembers(group.id).length > 1 ? [{ label: "Remove from group", items: rows.map((row) => ({ label: row.title, onSelect: () => void run(() => moveThreads([row.key], group, null)) })) }] : []),
     "divider",
     { label: "Ungroup", danger: true, onSelect: () => void run(() => moveThreads(groupMembers(group.id), group, null)) },
   ];

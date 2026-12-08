@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { botReferenceKey, loadThreadFamily, selectThread, useApp } from "../store";
-import { botMainKey, botThreadRows, t3AppLink, type BotThreadRow } from "../lib/botThreads";
+import { botMainThreadKey, botThreadRows, t3AppLink, type BotThreadRow } from "../lib/botThreads";
 import { timeAgo } from "../lib/projects";
 import { groupedList, placeDifferences, placeOf, type ThreadPlace } from "../lib/threadGroups";
 import type { Bot, ThreadGroup } from "../lib/types";
@@ -24,7 +24,7 @@ export function BotThreadsCard({ bot }: { bot: Bot }) {
   const machines = useApp((s) => s.threadGroups);
   // Idle subagent children only reach the store through the family read.
   useEffect(() => { if (main) void loadThreadFamily(main); }, [main]);
-  const mains = useMemo(() => new Set(Object.values(bots).flatMap((other) => [other.mainThreadId, botMainKey(other)].filter((key): key is string => !!key))), [bots]);
+  const mains = useMemo(() => new Set(Object.values(bots).flatMap((other) => [other.mainThreadId, botMainThreadKey(other)].filter((key): key is string => !!key))), [bots]);
   const rows = useMemo(() => botThreadRows(bot, threads, Object.values(data?.items ?? {}), data?.subagents, { machines, mains }), [bot, threads, data?.items, data?.subagents, machines, mains]);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -42,7 +42,7 @@ export function BotThreadsCard({ bot }: { bot: Bot }) {
     <h3 className="px-2.5 pt-2 pb-1 text-[12.5px] text-muted">Threads this Bot opened</h3>
     {groupedList(rows, (row) => row.threadGroup).map((entry) => entry.kind === "row"
       ? <BotThreadLink key={entry.row.key} bot={bot} row={entry.row} now={now} href={href(entry.row)} />
-      : <BotThreadGroup key={`group:${entry.group.id}`} bot={bot} group={entry.group} rows={entry.rows} home={placeOf(threads[botMainKey(bot)!])} now={now} href={href} />)}
+      : <BotThreadGroup key={`group:${entry.group.id}`} bot={bot} group={entry.group} rows={entry.rows} home={placeOf(threads[botMainThreadKey(bot)!])} now={now} href={href} />)}
   </section>;
 }
 

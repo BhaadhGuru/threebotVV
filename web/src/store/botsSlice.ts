@@ -1,5 +1,6 @@
 import { isCustomColor } from "../../../shared/avatar-color.mts";
 import { api } from "../lib/api";
+import { botMainThreadKey } from "../lib/botThreads";
 import { loadLegacyValidator } from "../lib/objectAvatars";
 import { DRAWING_OPTIONS, drawingModel, drawingPrompt, drawingResult, drawingTitle, fixPrompt, type DrawingOption } from "../lib/avatarDrawing";
 import { rememberColor } from "../lib/recentColors";
@@ -182,11 +183,7 @@ export async function deleteTask(id: string) {
 
 // ---------- selectors ----------
 /** The active thread key for a Bot, scoped to its active environment when hosted on another machine. */
-export function botMainThreadKey(bot: Pick<Bot, "mainThreadId" | "environmentId" | "activeEnvironmentId">): string | null {
-  if (!bot.mainThreadId) return null;
-  const env = bot.activeEnvironmentId ?? bot.environmentId;
-  return env && env !== "local" ? threadKey({ environmentId: env, threadId: bot.mainThreadId }) : bot.mainThreadId;
-}
+export { botMainThreadKey };
 
 export function botProject(bot: Bot, s = get()) {
   if (!bot.projectId) return undefined;

@@ -30,9 +30,10 @@ export function launchedThreads(items: TurnItem[]): { threadId: string; environm
 const STATUS = { needs: "waiting", working: "running", Completed: "done", Failed: "failed", Cancelled: "stopped" } as const;
 
 /** The store key of the Bot's main thread, on the machine it is active on. */
-export function botMainKey(bot: Bot) {
-  const home = bot.activeEnvironmentId ?? bot.environmentId;
-  return bot.mainThreadId && home && home !== "local" ? threadKey({ environmentId: home, threadId: bot.mainThreadId }) : bot.mainThreadId;
+export function botMainThreadKey(bot: Pick<Bot, "mainThreadId" | "environmentId" | "activeEnvironmentId">): string | null {
+  if (!bot.mainThreadId) return null;
+  const env = bot.activeEnvironmentId ?? bot.environmentId;
+  return env && env !== "local" ? threadKey({ environmentId: env, threadId: bot.mainThreadId }) : bot.mainThreadId;
 }
 
 /**
@@ -43,29 +44,30 @@ export function botMainKey(bot: Bot) {
 export function botThreadRows(bot: Bot, threads: Record<string, ThreadShell>, items: TurnItem[], subagents: Record<string, Subagent> = {}, groups: BotThreadGroups = { machines: {}, mains: new Set() }): BotThreadRow[] {
   const main = bot.mainThreadId;
   if (!main) return [];
-  const mainKey = botMainKey(bot)!;
+  const mainKey = botMainThreadKey(bot)!;
   const group = threadGroupOf(threads[mainKey], groups.machines);
   const agents = new Map(Object.values(subagents).flatMap((agent) => agent.childThreadId ? [[agent.childThreadId, agent] as const] : []));
+  // By store key: a remote machine's shell keeps its own thread id, so only the key says where it runs.
   const shells = new Map<string, ThreadShell>();
-  for (const thread of Object.values(threads)) if (thread.lineage?.parentThreadId === main || thread.delegatedFrom?.threadId === main) shells.set(thread.id, thread);
+  for (const [key, thread] of Object.entries(threads)) if (thread.lineage?.parentThreadId === main || thread.delegatedFrom?.threadId === main) shells.set(key, thread);
   for (const { threadId, environmentId } of launchedThreads(items)) {
-    const thread = threads[threadId] ?? (environmentId ? threads[threadKey({ environmentId, threadId })] : undefined);
-    if (thread) shells.set(thread.id, thread);
+    const key = threads[threadId] ? threadId : environmentId ? threadKey({ environmentId, threadId }) : undefined;
+    if (key && threads[key]) shells.set(key, threads[key]);
   }
   if (group) {
     for (const [key, thread] of Object.entries(threads)) {
-      if (key !== mainKey && !groups.mains.has(key) && threadGroupOf(thread, groups.machines)?.id === group.id) shells.set(thread.id, thread);
+      if (!groups.mains.has(key) && threadGroupOf(thread, groups.machines)?.id === group.id) shells.set(key, thread);
     }
   }
   // ponytail: launches older than the loaded history are missed; server/bot-map.mts senderThreadId if that matters.
-  return [...shells.values()]
-    .filter((t) => t.id !== main && t.id !== mainKey && !isSideChat(t) && !isWorkflowStep(t) && !t.archivedAt && !(t.settledOverride === "settled" || (t.settledOverride !== "active" && t.settledAt)))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .flatMap((t) => {
+  return [...shells]
+    .filter(([key, t]) => key !== main && key !== mainKey && !isSideChat(t) && !isWorkflowStep(t) && !t.archivedAt && !(t.settledOverride === "settled" || (t.settledOverride !== "active" && t.settledAt)))
+    .sort(([, a], [, b]) => a.createdAt.localeCompare(b.createdAt))
+    .flatMap(([key, t]) => {
       const state = workState(t, agents.get(t.id));
       if (!state) return [];
       const threadGroup = group && threadGroupOf(t, groups.machines)?.id === group.id ? group : null;
-      return [{ key: t.id, threadId: threadTarget(t.id).threadId, environmentId: t.environmentId ?? null, title: t.title || "Thread", status: STATUS[state.group === "done" || state.status === "Failed" ? state.status : state.group], at: state.at, threadGroup, place: placeOf(t) }];
+      return [{ key, threadId: threadTarget(key).threadId, environmentId: t.environmentId ?? null, title: t.title || "Thread", status: STATUS[state.group === "done" || state.status === "Failed" ? state.status : state.group], at: state.at, threadGroup, place: placeOf(t) }];
     });
 }
 

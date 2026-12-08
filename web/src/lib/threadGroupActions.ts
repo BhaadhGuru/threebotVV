@@ -39,14 +39,17 @@ const setGroup = (key: string, group: ThreadGroup | null, expectedGroup: ThreadG
  */
 export async function moveThreads(keys: string[], from: ThreadGroup, to: ThreadGroup | null) {
   if (to && (to.id !== from.id || !validGroupName(to.name))) throw new Error("A group name is one line of up to 80 characters.");
-  const results = await Promise.allSettled(keys.map((key) => setGroup(key, to, from)));
+  // Each thread is checked against the group it has: a machine that had groups off during a rename keeps the old name.
+  const { threads, threadGroups } = get();
+  const had = keys.map((key) => threadGroupOf(threads[key], threadGroups) ?? from);
+  const results = await Promise.allSettled(keys.map((key, index) => setGroup(key, to, had[index])));
   const failed = keys.flatMap((key, index) => {
     const result = results[index];
     return result.status === "rejected" ? [{ key, error: result.reason as unknown }] : [];
   });
   if (!failed.length) return;
-  const changed = keys.filter((_, index) => results[index].status === "fulfilled");
-  const undone = await Promise.allSettled(changed.map((key) => setGroup(key, from, to)));
+  const changed = keys.flatMap((_, index) => results[index].status === "fulfilled" ? [index] : []);
+  const undone = await Promise.allSettled(changed.map((index) => setGroup(keys[index], had[index], to)));
   // A machine that turned the setting off reads as ungrouped from now on, as in T3 Code.
   for (const { key, error } of failed) {
     const machine = threadTarget(key).environmentId ?? "local";

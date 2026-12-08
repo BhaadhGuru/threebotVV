@@ -137,7 +137,8 @@ export function subscribeShell() {
       }
       set((s) => ({
         projects: { ...s.projects, ...Object.fromEntries(snap.projects.map((p: ProjectShell) => [p.id, p])) },
-        threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id]) => storeShared.familyThreadIds.has(id) || mainThreadIds(s).has(id))), ...s.archivedThreads, ...Object.fromEntries(listedThreads(snap.threads as ThreadShell[]).map((t) => [t.id, t])) },
+        // This machine's snapshot says nothing about another machine's threads: a live remote shell stream's stay.
+        threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id]) => remoteShellSubs.has(threadTarget(id).environmentId ?? "") || storeShared.familyThreadIds.has(id) || mainThreadIds(s).has(id))), ...s.archivedThreads, ...Object.fromEntries(listedThreads(snap.threads as ThreadShell[]).map((t) => [t.id, t])) },
       }));
       schedulePreviews();
       closeAnsweredNotifications();
