@@ -250,7 +250,7 @@ function PetdexPicker({ disabled, version, resets, setWork, onUse }: { disabled:
   return <div className="avatar-upload avatar-petdex">
     <p className="avatar-section-title !mt-0">Choose a Petdex pet</p>
     <p>Pets from <a href="https://petdex.dev" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">Petdex <ExternalLink size={13} aria-hidden="true" /></a>, made by its community. Search, or paste a pet's link.</p>
-    <form className="avatar-pet-link" onSubmit={event => { event.preventDefault(); void use(results.length === 1 && !petdexSlug(link) ? results[0].slug : link); }}>
+    <form className="avatar-pet-link" onSubmit={event => { event.preventDefault(); void use(results.length === 1 && !link.includes("petdex.dev/") && !pets?.has(petdexSlug(link) ?? "") ? results[0].slug : link); }}>
       <input aria-label="Search Petdex or paste a pet link" disabled={disabled} className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-transparent px-3 text-[16px] outline-none focus:border-line-strong" value={link} onChange={event => setLink(event.target.value)} onPaste={event => { const text = event.clipboardData.getData("text"); if (!disabled && text.includes("petdex.dev/") && petdexSlug(text) && !Array.from(event.clipboardData.files).some(file => file.type.startsWith("image/"))) { event.preventDefault(); event.stopPropagation(); setLink(text); void use(text); } }} placeholder="Search pets, or petdex.dev/pets/boba" spellCheck={false} autoComplete="off" />
       <Pill type="submit" disabled={disabled || !link.trim()}>Use pet</Pill>
     </form>

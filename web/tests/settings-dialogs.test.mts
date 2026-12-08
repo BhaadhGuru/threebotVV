@@ -817,13 +817,17 @@ test("the Petdex tab lists pets from Petdex's list with each one's credit and li
   assert.deepEqual([...list().querySelectorAll("button")].map(item => item.textContent), ["Bobaby Ada · Licence: CC BY", "Nukeyby Grace · Licence not listed on Petdex"], "pets with a sheet off assets.petdex.dev aren't offered");
   await input(linkBox(), "grace");
   assert.deepEqual([...list().querySelectorAll("button")].map(item => item.querySelector(".avatar-petdex-name").textContent), ["Nukey"], "search matches the creator too");
+  await click(button("Use pet")); await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+  assert.doesNotMatch(document.body.textContent, /no pet called/, "submitting a search with one match uses that pet, even when the words look like a slug");
+  assert.ok(requests.some(request => request.url === "https://assets.petdex.dev/pets/nukey/sprite.webp"));
+  requests.length = 0;
   await input(linkBox(), "");
   await click([...list().querySelectorAll("button")].find(item => item.textContent.startsWith("Boba"))); await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
   assert.equal(document.querySelector("[data-petdex-credit]").textContent, "Using Bobaby Ada · Licence: CC BY");
   assert.equal([...list().querySelectorAll("button")].find(item => item.textContent.startsWith("Boba")).getAttribute("aria-pressed"), "true");
   await click(button("Done"));
   assert.equal(saved[0].avatarPetdex, "data:image/png;base64,768x672");
-  assert.deepEqual(requests.filter(request => String(request.url).includes("petdex.dev")).map(request => request.url), ["https://petdex.dev/api/manifest", "https://assets.petdex.dev/pets/boba/sprite.webp"], "the list once, then the picked pet's sheet");
+  assert.deepEqual(requests.filter(request => String(request.url).includes("petdex.dev")).map(request => request.url), ["https://assets.petdex.dev/pets/boba/sprite.webp"], "then the picked pet's sheet, without fetching the list again");
 });
 
 test("the Petdex tab still takes a pasted link when Petdex's list can't load", async () => {
@@ -1197,6 +1201,34 @@ test("New Bot opens collapsed, and More options still saves every field and impo
   assert.equal(posted[0].instructions, "## What this Bot does\nReview diffs\n\n## What this Bot doesn't do\nNever merge\n\n## How this Bot talks\nShort\n");
   assert.equal(posted[0].shape, "star");
   assert.equal(posted[0].color, "blue", "the imported color is kept");
+});
+
+test("New Bot drops a picked Petdex pet when a shape is chosen under More options, so Create sends no orphaned sheet", async (t) => {
+  stubSheet(t);
+  useApp.setState({ bots: { existing: { slug: "existing", name: "Existing", shape: "sphere", color: "teal", createdAt: "2026-01-01", mainThreadId: null } } });
+  t.mock.method(t3, "dispatch", async () => ({}));
+  const posted = [];
+  const inner = handleRequest;
+  handleRequest = async (url, init) => {
+    if (url === "/api/bots" && init.method === "POST") { const body = JSON.parse(init.body); posted.push(body); return Response.json({ slug: "made", createdAt: "2026-01-02", mainThreadId: "thread-made", ...body }); }
+    if (url === "/api/bots") return Response.json({ bots: [] });
+    return inner(url, init);
+  };
+  await render(h(NewBotDialog));
+  await input(labeled("Name your Bot"), "Pet Bot");
+  await click(labeled("Edit Bot avatar"));
+  await click(button("Petdex")); await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+  await usePet("nukey");
+  await click(button("Done")); await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+  assert.ok(document.querySelector('[aria-label="Edit Bot avatar"] .petdex-avatar, [aria-label="Edit Bot avatar"] img'), "the pet is the draft avatar");
+  await click(document.querySelector(".new-bot-more-toggle"));
+  await click(document.querySelector('.new-bot-sheet .avatar-shapes button[data-shape="star"]'));
+  assert.equal(document.querySelector('[aria-label="Edit Bot avatar"] .petdex-avatar'), null, "the preview is the shape, not the pet");
+  await click(button("Create"));
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].shape, "star");
+  assert.equal(posted[0].avatarImage ?? null, null);
+  assert.equal(posted[0].avatarPetdex ?? null, null, "no sheet without its still");
 });
 
 test("New Bot offers a host machine only with another online direct machine, and sends its environmentId", async (t) => {

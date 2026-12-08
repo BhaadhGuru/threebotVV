@@ -17,7 +17,7 @@ const bundle = await buildOnce({
 });
 const entry = entryChunk(bundle);
 assert.ok(entry, "test bundle has an entry point");
-const { petdexGet, petdexRows, petdexSlug, petdexSheetUrl, petdexStateRow, petdexSheetRow, petdexPet, petdexSearch, petdexLicence, forgetPetdexManifest } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
+const { petdexGet, petdexRows, petdexSlug, petdexStateRow, petdexSheetRow, petdexPet, petdexSearch, petdexLicence, forgetPetdexManifest } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
 
 test("Petdex atlas rows map bot activity onto the documented states", () => {
   assert.equal(petdexRows(1536, 1872), 9);
@@ -38,22 +38,24 @@ test("a Petdex pet link gives its slug, and nothing else is a pet", () => {
   for (const link of ["", "   ", "https://example.com/pets/boba", "https://petdex.dev.evil.com/pets/boba", "https://evil.com/https://petdex.dev/pets/boba", "https://user@petdex.dev/pets/boba", "https://petdex.dev:8443/pets/boba", "http://petdex.dev/pets/boba", "https://petdex.dev/", "https://petdex.dev/pets", "https://petdex.dev/pets/", "https://petdex.dev/pets/boba/extra", "https://petdex.dev/fr/pets/boba", "https://petdex.dev/pets/BOBA", "https://petdex.dev/pets/-boba", "https://petdex.dev/pets/bo%2Fba", "https://assets.petdex.dev/pets/boba/sprite.webp", "https:petdex.dev/pets/boba", "https://petdex.dev/foo/../pets/boba", "https:///petdex.dev/pets/boba", "https://petdex.dev//pets/boba", "javascript:alert(1)", "BOBA", "bo ba", "a".repeat(65)]) assert.equal(petdexSlug(link), null, link);
 });
 
+const sheetOf = async (slug: string) => (await petdexPet(slug))?.sheet;
+
 test("the pet list is fetched once, refetched after a failure or a miss, and only trusts Petdex sheets", async () => {
   const sheet = (slug: string) => `https://assets.petdex.dev/pets/${slug}/sprite.webp`;
   let pets: unknown[] = []; let fail = true; const requests: string[] = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (url: string) => { requests.push(url); return fail ? new Response("", { status: 503 }) : Response.json({ pets }); }) as typeof fetch;
   try {
-    await assert.rejects(petdexSheetUrl("boba"));
+    await assert.rejects(sheetOf("boba"));
     fail = false; pets = [{ slug: "boba", spritesheetUrl: sheet("boba") }, { slug: "evil", spritesheetUrl: "https://evil.example/sprite.webp" }, { slug: "Bad Slug", spritesheetUrl: sheet("bad") }, { slug: "nameless", spritesheetUrl: sheet("nameless") }];
-    assert.equal(await petdexSheetUrl("boba"), sheet("boba"));
+    assert.equal(await sheetOf("boba"), sheet("boba"));
     assert.equal(requests.length, 2, "a failed list is fetched again");
-    assert.equal(await petdexSheetUrl("nameless"), sheet("nameless"), "only slug and sheet matter");
+    assert.equal(await sheetOf("nameless"), sheet("nameless"), "only slug and sheet matter");
     assert.equal(requests.length, 2, "a hit does not fetch again");
-    for (const slug of ["evil", "bad-slug", "ghost"]) assert.equal(await petdexSheetUrl(slug), undefined, slug);
+    for (const slug of ["evil", "bad-slug", "ghost"]) assert.equal(await sheetOf(slug), undefined, slug);
     assert.equal(requests.length, 5, "a miss fetches the list again, once");
     pets = [...pets, { slug: "newcomer", spritesheetUrl: sheet("newcomer") }];
-    assert.equal(await petdexSheetUrl("newcomer"), sheet("newcomer"), "a pet published since is found");
+    assert.equal(await sheetOf("newcomer"), sheet("newcomer"), "a pet published since is found");
   } finally { globalThis.fetch = realFetch; }
 });
 

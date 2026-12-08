@@ -57,9 +57,6 @@ export async function petdexPet(slug: string) {
   return (await petdexManifest()).get(slug);
 }
 
-/** A pet's sheet URL; see petdexPet. */
-export const petdexSheetUrl = async (slug: string) => (await petdexPet(slug))?.sheet;
-
 /** The pets matching what was typed in the picker: a pasted pet link is that pet, anything else matches name, slug or creator. */
 export function petdexSearch(pets: Iterable<PetdexPet>, query: string, limit = 40) {
   const words = query.trim().toLowerCase();
