@@ -6,6 +6,7 @@ import { findRequest, questionAnswerMessageId, requestStatus } from "./runtimeRe
 import { parseReply, type ReplyQuote } from "./reply";
 import { startsDay } from "./messageTime";
 import type { McpSignInNotice } from "./mcp";
+import { KNOWN_ITEM_TYPES, askedHere, cardState, compactionLine, isUnknownRequest, notificationLine } from "./t3Cards";
 
 // Turns T3 turn items into chat entries: bubbles, cards and
 // a few centered event lines. Raw tool activity stays hidden.
@@ -28,9 +29,17 @@ export type Entry =
   | { kind: "file"; id: string; path: string; item: TurnItem }
   | { kind: "image"; id: string; item: TurnItem; index: number }
   | { kind: "page"; id: string; attachmentId: string; artifactPath?: string; title: string; heights: [number, number][]; height: number }
-  | { kind: "error"; id: string; message: string }
+  | { kind: "error"; id: string; message: string; detail?: string; link?: { href: string; label: string } }
+  /** T3's link, move and feedback cards, and any newer `*_request` this client hands off to T3 Code. */
+  | { kind: "card"; id: string; item: TurnItem }
+  /** A centered marker for T3's timeline items: a created thread, a fork, a context handoff, a compaction, a notice. */
+  | { kind: "timeline"; id: string; at?: string; icon: TimelineIcon; text: string; strong?: string; detail?: string; truncated?: boolean; tone?: "danger"; open?: { threadId: string; label: string } }
+  /** An item newer than this client: never dropped silently, it says what it is and opens in T3 Code. */
+  | { kind: "unknown"; id: string; at?: string; item: TurnItem }
   | { kind: "model-switch"; id: string; at: string; text: string }
   | { kind: "automated"; id: string; at: string; fromBot: Bot | null; message: AutomatedMessage };
+
+export type TimelineIcon = "thread" | "fork" | "handoff" | "compaction" | "notice";
 
 /** The thread a report came from: `environmentId` is set when it ran on another machine. */
 export type ReportSender = { threadId: string; environmentId: string | null };
@@ -49,6 +58,8 @@ type Ctx = {
   routineReports?: { id: string; at: string; title: string; summary: string; threadId: string | null; state: "finished" | "passed" | "failed" | "stopped" | "waiting" | "running" | "unavailable"; bot: string }[];
   /** A local thread's title, for reports from threads that aren't Bots. */
   threadTitle?: (threadId: string) => string | undefined;
+  /** The T3 thread shown (no machine prefix): a card from another thread (a fork's inherited one) is answered there. */
+  threadId?: string;
 };
 
 const SENDER_PREFIX = /^From ([^:\n]{1,60}):\s*/;
@@ -149,6 +160,7 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   const memoryRuns = new Set<string>();
   const filesSeen = new Set<string>();
   const fillsSeen = new Set<string>();
+  const unknownSeen = new Set<string>();
   let peerIds = new Set<string>();
 
   function addPeer(peer: Bot, id: string, messageId: string, direction: "sent" | "received", runId: string | null, at?: string) {
@@ -167,6 +179,8 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
     switch (i.type) {
       case "user_message": {
         if (answeredMessages.has(i.messageId)) break;
+        // T3 Code's own `/compact` before the prompt cache expires: its compaction item marks it.
+        if (typeof i.idleCompaction === "string") break;
         if (!i.text && !(i.attachments?.length > 0)) break;
         const at = i.startedAt ?? i.updatedAt;
         const switched = ctx.modelSwitches?.get(i.messageId);
@@ -232,8 +246,48 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         // T3 Code's notice that an agent session needs an MCP server signed in.
         if (typeof i.mcpSignIn?.server === "string" && typeof i.providerThreadId === "string") {
           out.push({ kind: "mcp-sign-in", id: i.id, notice: { threadId: i.threadId, providerThreadId: i.providerThreadId, server: i.mcpSignIn.server, at: i.startedAt ?? i.updatedAt, itemId: i.id } });
+        } else if (typeof i.message === "string" && i.message.trim()) {
+          // T3 shows every notice in its work log; one without a level predates levels and is a warning.
+          out.push({ kind: "timeline", id: i.id, at: i.startedAt ?? i.updatedAt, icon: "notice", text: i.message.trim(), ...(i.level === "error" ? { tone: "danger" as const } : {}) });
         }
         break;
+      case "link_request":
+      case "handoff_request":
+      case "feedback_request":
+        out.push({ kind: "card", id: i.id, item: i });
+        break;
+      case "thread_created":
+        if (typeof i.targetThreadId === "string" && i.targetThreadId) {
+          out.push({ kind: "timeline", id: i.id, at: i.startedAt ?? i.updatedAt, icon: "thread", text: "Created thread", ...(i.title ? { strong: String(i.title) } : {}), open: { threadId: i.targetThreadId, label: "Open chat" } });
+        }
+        break;
+      case "fork": {
+        const fromRun = i.source?.type === "run" && typeof i.source.threadId === "string";
+        const related = fromRun ? i.source.threadId : typeof i.targetThreadId === "string" ? i.targetThreadId : null;
+        out.push({ kind: "timeline", id: i.id, at: i.startedAt ?? i.updatedAt, icon: "fork", text: fromRun ? "Forked from conversation" : "Conversation fork",
+          ...(related ? { open: { threadId: related, label: fromRun ? "Open source conversation" : "Open fork" } } : {}) });
+        break;
+      }
+      case "handoff": {
+        // A context handoff between harnesses or models in this thread, not a move to another machine.
+        const from = [...new Set((Array.isArray(i.fromModelSelections) ? i.fromModelSelections : []).map((selection: any) => selection?.model).filter((model: unknown) => typeof model === "string" && model))];
+        const to = typeof i.toModel === "string" && i.toModel ? i.toModel : null;
+        const pending = i.status === "pending" || i.status === "running" || i.status === "waiting";
+        out.push({ kind: "timeline", id: i.id, at: i.startedAt ?? i.updatedAt, icon: "handoff", text: i.status === "failed" ? "Context handoff failed" : pending ? "Context handoff pending" : "Context handoff",
+          ...(to ? { detail: from.length ? `${from.join(", ")} → ${to}` : `→ ${to}` } : {}), ...(i.status === "failed" ? { tone: "danger" as const } : {}) });
+        break;
+      }
+      case "compaction": {
+        const line = compactionLine(i);
+        out.push({ kind: "timeline", id: i.id, at: i.startedAt ?? i.updatedAt, icon: "compaction", ...line });
+        break;
+      }
+      case "notification": {
+        const line = notificationLine(i);
+        out.push({ kind: "timeline", id: i.id, at: i.startedAt ?? i.updatedAt, icon: "notice", text: line.text,
+          ...(line.outcome ? { strong: line.outcome } : {}), ...(line.detail ? { detail: line.detail, truncated: line.truncated } : {}), ...(i.outcome === "failed" ? { tone: "danger" as const } : {}) });
+        break;
+      }
       case "subagent":
         out.push({ kind: "subagent", id: i.id, item: i });
         break;
@@ -242,7 +296,7 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         out.push({ kind: "plan", id: i.id, item: i });
         break;
       case "error":
-        if (i.failure?.message) out.push({ kind: "error", id: i.id, message: i.failure.message });
+        if (i.failure?.message) out.push({ kind: "error", id: i.id, message: i.failure.message, ...errorExtras(i) });
         break;
       case "run_interrupt_result":
         out.push({ kind: "event", id: i.id, icon: "stop", text: "Stopped" });
@@ -318,8 +372,23 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         }
         break;
       }
-      default:
+      // Kept internal, as T3 Code keeps them: checkpoints fold into its diff view, the rest into its work log.
+      case "checkpoint": case "reasoning": case "command_execution": case "file_search": case "web_search": case "run_interrupt_request":
         break;
+      default: {
+        if (typeof i.type !== "string") break;
+        if (isUnknownRequest(i.type)) {
+          out.push({ kind: "card", id: i.id, item: i });
+          break;
+        }
+        if (KNOWN_ITEM_TYPES.has(i.type) || typeof i.type !== "string") break;
+        // One line per new kind and run: a newer T3 Code may write many of a kind this client doesn't know.
+        const key = `${i.type}:${i.runId ?? ""}`;
+        if (unknownSeen.has(key)) break;
+        unknownSeen.add(key);
+        out.push({ kind: "unknown", id: i.id, at: i.startedAt ?? i.updatedAt, item: i });
+        break;
+      }
     }
   }
   // A run that showed a page inline doesn't also need a card for the copy it saved to the Library.
@@ -348,9 +417,21 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   }
   for (const event of timed.slice(nextEvent)) append(event);
   for (const event of events) if (!Number.isFinite(Date.parse(event.at))) append(event);
-  // A Bot can keep posting after it asks; an open question stays last so the user can find it.
-  const open = (e: Entry) => e.kind === "question" && requestStatus(e.item, e.request) === "pending";
+  // A Bot can keep posting after it asks; an open question or card stays last so the user can find it.
+  const open = (e: Entry) => (e.kind === "question" && requestStatus(e.item, e.request) === "pending")
+    || (e.kind === "card" && (!ctx.threadId || askedHere(e.item, ctx.threadId)) && cardState(e.item).kind === "pending");
   return [...timeline.filter((e) => !open(e)), ...timeline.filter(open)];
+}
+
+/** What T3's provider failure adds: a retry in progress, when a usage limit resets, Google's verification page. */
+function errorExtras(i: TurnItem): { detail?: string; link?: { href: string; label: string } } {
+  const parts: string[] = [];
+  const retry = i.retry;
+  if (retry && typeof retry.attempt === "number") parts.push(typeof retry.maxAttempts === "number" ? `Retrying (attempt ${retry.attempt} of ${retry.maxAttempts})` : `Retrying (attempt ${retry.attempt})`);
+  const reset = typeof i.failure?.resetAt === "string" ? new Date(i.failure.resetAt) : null;
+  if (reset && Number.isFinite(reset.getTime())) parts.push(`Resets ${reset.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}`);
+  const url = typeof i.failure?.verificationUrl === "string" && /^https:\/\/accounts\.google\.com\//.test(i.failure.verificationUrl) ? i.failure.verificationUrl : null;
+  return { ...(parts.length ? { detail: parts.join(" · ") } : {}), ...(url ? { link: { href: url, label: "Verify your Google account" } } : {}) };
 }
 
 /** A tool's output as text, whatever shape the runtime stored it in (escaped JSON included). */

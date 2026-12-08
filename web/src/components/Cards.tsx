@@ -110,11 +110,11 @@ export function AutomatedCard({ entry }: { entry: Extract<Entry, { kind: "automa
   </div>;
 }
 
-function CardShell({ children, className }: { children: React.ReactNode; className?: string }) {
+export function CardShell({ children, className }: { children: React.ReactNode; className?: string }) {
   return <div className={clsx("fade-up my-1.5 w-full max-w-[560px] rounded-[18px] bg-card p-1.5", className)}>{children}</div>;
 }
 
-function CardHeader({ icon, title, status }: { icon: React.ReactNode; title: string; status?: React.ReactNode }) {
+export function CardHeader({ icon, title, status }: { icon: React.ReactNode; title: string; status?: React.ReactNode }) {
   return (
     <div className="flex h-8 items-center gap-2 px-2.5 text-[13px]">
       <span className="text-muted">{icon}</span>
@@ -127,7 +127,7 @@ function CardHeader({ icon, title, status }: { icon: React.ReactNode; title: str
 // A fulfilled RPC acknowledges submission. Only server snapshots resolve cards.
 // The ref also guards multiple events before React commits disabled controls.
 type ResponseState = "idle" | "submitting" | "submitted" | "error";
-function useRequestResponse(pending: boolean) {
+export function useRequestResponse(pending: boolean) {
   const [state, setState] = useState<ResponseState>("idle");
   const locked = useRef(false);
   const canRespond = useRef(pending);
@@ -149,7 +149,7 @@ function useRequestResponse(pending: boolean) {
   return { state, send, disabled: !pending || state === "submitting" || state === "submitted" };
 }
 
-function ResponseFeedback({ pending, state }: { pending: boolean; state: ResponseState }) {
+export function ResponseFeedback({ pending, state }: { pending: boolean; state: ResponseState }) {
   if (!pending || state === "idle") return null;
   return <div role={state === "error" ? "alert" : "status"} className={clsx("px-2.5 pt-2 pb-1 text-[12.5px]", state === "error" ? "text-danger" : "text-muted")}>
     {state === "error" ? "Couldn't send your response. Try again." : state === "submitting" ? "Sending response…" : "Response sent. Waiting for confirmation…"}
@@ -555,8 +555,12 @@ export function ToolImage({ entry, threadId, botName }: { entry: Extract<Entry, 
   );
 }
 
-export function ErrorLine({ message }: { message: string }) {
-  return <div className="fade-up my-1 max-w-[560px] rounded-2xl border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-[13px] text-danger">{message}</div>;
+export function ErrorLine({ message, detail, link }: { message: string; detail?: string; link?: { href: string; label: string } }) {
+  return <div className="fade-up my-1 max-w-[560px] rounded-2xl border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-[13px] text-danger [overflow-wrap:anywhere]">
+    {message}
+    {detail && <div className="mt-1 text-[12.5px] text-muted">{detail}</div>}
+    {link && <a href={link.href} target="_blank" rel="noopener noreferrer" className="mt-1.5 inline-flex items-center gap-1 text-[12.5px] font-medium text-fg underline">{link.label}<ExternalLink size={12} /></a>}
+  </div>;
 }
 
 export function useBotsByThread() {

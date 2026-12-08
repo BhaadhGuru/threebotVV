@@ -28,7 +28,7 @@ export type FixtureRequest = {
 };
 export interface FixtureThread {
   id: string; projectId: string; title: string; status: string; activeRunId: string | null; latestRunId: string | null;
-  modelSelection: FixtureModel; runtimeMode: string; pendingRuntimeRequest: { id: string; kind: string; blocking: boolean } | null;
+  modelSelection: FixtureModel; runtimeMode: string; pendingRuntimeRequest: { id: string; kind: string; blocking: boolean; userOnly?: boolean } | null;
   latestVisibleMessage: null; latestRunCompletedAt: string | null; latestUserMessageAt: string;
   lineage: { parentThreadId: string | null; relationshipToParent: string | null; rootThreadId: string; sideChat?: boolean };
   archivedAt: string | null; settledOverride: string | null; settledAt: string | null; unsettledAt: string | null;
@@ -37,6 +37,8 @@ export interface FixtureThread {
   /** T3 Code 0.1.16+ Thread groups: shells carry it whatever the machine's setting is; clients hide it while off. */
   group?: FixtureThreadGroup | null;
   delegatedFrom?: { environmentId: string; threadId: string };
+  /** T3 Code's move to another machine (t3_thread_handoff), as its shell reports it. */
+  handoff?: { state: string; handoffId: string; environmentId: string; label: string; threadId?: string; lastError?: string } | null;
   pullRequests?: { host: string; repository: string; number: number; url: string; source: string; snapshot: { state: string; title: string }; watch: null }[];
 }
 export type FixtureRun = {
@@ -405,7 +407,14 @@ export function seedThreadGroupPeer(peer: ThreadGroupPeer, base: FixtureThread, 
   return { projects: [project], threads };
 }
 
-export const LATEST_T3_IDS = { childApproval: 'fixture-child-approval', stuckRun: 'fixture-run-stuck', once: 'fixture-routine-once', blocked: 'fixture-routine-blocked', signInSecret: 'fixture-secret-signin' };
+export const LATEST_T3_IDS = { childApproval: 'fixture-child-approval', stuckRun: 'fixture-run-stuck', once: 'fixture-routine-once', blocked: 'fixture-routine-blocked', signInSecret: 'fixture-secret-signin',
+  cardsThread: 'thread-t3-cards', moveThread: 'thread-t3-move', link: 'fixture-link-request', feedback: 'fixture-feedback-request', future: 'fixture-future-request', move: 'fixture-move-request' };
+/** Machines a link card can use as they are (`peerLinks.list`) and the ones a move card offers (`threadHandoff.options`). */
+export const LATEST_T3_LINKS = [{ environmentId: 'fixture-build-box', label: 'Sample build box', status: 'reachable', access: 'auto', urls: [], linkedAt: '2026-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z', lastReachedAt: null, lastError: null }];
+export const LATEST_T3_MOVES = [
+  { environmentId: 'fixture-studio', label: 'Sample studio', projectId: 'project-studio', reason: null },
+  { environmentId: 'fixture-attic', label: 'Sample attic', projectId: null, reason: 'Thread moves are turned off there' },
+];
 export function seedLatestT3({ threads, items, runs, projects, model, stamp }: {
   threads: FixtureThread[]; items: Map<string, FixtureItem[]>; runs: Map<string, FixtureRun[]>; projects: FixtureProject[]; model: FixtureModel; stamp: string;
 }) {
@@ -477,6 +486,52 @@ export function seedLatestT3({ threads, items, runs, projects, model, stamp }: {
   items.get(notes.id)!.push(base(notes.id, 'user_message', { messageId: 'fixture-notes-message', text: 'Write generic release notes.', createdBy: 'agent', creationSource: 'mcp', attachments: [] }));
   runs.set(notes.id, [{ id: 'fixture-notes-run', ordinal: 1, status: 'running', requestedAt: recent, startedAt: recent, completedAt: null, modelSelection: model }]);
   requests.set(notes.id, []);
+  // T3 Code's link, move and feedback cards (pingdotgg/t3code orchestrationV2.ts), its timeline items, a
+  // request newer than Threebot and an item it doesn't know. T3's shell flags only the link card.
+  const side = (id: string, title: string, extra: Partial<FixtureThread> = {}): FixtureThread => ({ ...alpha, id, title, pullRequests: undefined, group: null,
+    // Forks of Alpha's chat, so they are Alpha's work.
+    lineage: { parentThreadId: alpha.id, relationshipToParent: 'fork', rootThreadId: alpha.id }, status: 'completed', activityRunStatus: null, activeRunId: null,
+    latestRunId: `${id}-run`, latestRunStartedAt: recent, latestRunCompletedAt: recent, pendingRuntimeRequest: null, createdAt: recent, updatedAt: recent, ...extra });
+  const cardsThread = side(LATEST_T3_IDS.cardsThread, 'Sample T3 cards', { pendingRuntimeRequest: { id: LATEST_T3_IDS.link, kind: 'user_input', blocking: true, userOnly: true } });
+  const moveThread = side(LATEST_T3_IDS.moveThread, 'Sample move request');
+  for (const thread of [cardsThread, moveThread]) { threads.push(thread); items.set(thread.id, []); requests.set(thread.id, []);
+    runs.set(thread.id, [{ id: `${thread.id}-run`, ordinal: 1, status: 'completed', requestedAt: recent, startedAt: recent, completedAt: recent, modelSelection: model }]); }
+  const add = (threadId: string, type: string, extra: Partial<FixtureItem>) => { const item = base(threadId, type, { runId: `${threadId}-run`, startedAt: recent, completedAt: recent, updatedAt: recent, ...extra }); items.get(threadId)!.push(item); return item; };
+  const trace = (text: boolean) => ({ turns: 2, textTurns: text ? 1 : 0, truncated: false, entries: [{ turn: 1, type: 'tool', tool: 't3_thread_read', outcome: 'error', durationMs: 1200 }, { turn: 2, type: 'user', length: 24, ...(text ? { text: 'Check the sample build.' } : {}) }] });
+  const report = { kind: 'bug', subject: 't3_thread_read', expected: 'The sample thread', actual: 'A synthetic error', workaround: 'Read it again', trace: trace(false) };
+  const pending = { status: 'waiting', completedAt: null };
+  const c = cardsThread.id;
+  add(c, 'user_message', { messageId: 'fixture-cards-ask', text: 'Check the sample build on another machine.', createdBy: 'user', creationSource: 'web', attachments: [] });
+  add(c, 'thread_created', { title: 'Sample child review', targetThreadId: 'thread-alpha-child', targetRunId: null, targetProviderInstanceId: 'fixture', targetModel: model.model });
+  add(c, 'fork', { source: { type: 'run', threadId: alpha.id, runId: 'fixture-alpha-run' }, targetThreadId: c });
+  add(c, 'handoff', { fromModelSelections: [{ instanceId: 'fixture', model: 'fixture-opus' }], toModel: 'fixture-sol', strategy: 'full_thread_summary' });
+  add(c, 'compaction', { driver: 'fixture', beforeTokenCount: 182000, afterTokenCount: 12400 });
+  add(c, 'notification', { source: { kind: 'background_task' }, outcome: 'completed', summary: 'Sample background build finished', detail: `${'Synthetic build log line. '.repeat(12)}\nLast line.`, detailTruncated: true });
+  add(c, 'checkpoint', { checkpointId: 'fixture-checkpoint', scopeId: 'fixture', files: [] });
+  add(c, 'link_request', { id: 'fixture-link-done', reason: 'Synthetic: use the sample laptop.', linkStatus: 'linked', linkedEnvironmentId: 'fixture-laptop', linkedLabel: 'Sample laptop', linkedAccess: 'read-only' });
+  add(c, 'handoff_request', { id: 'fixture-move-declined', environmentId: 'fixture-studio', label: 'Sample studio', handoffStatus: 'declined' });
+  add(c, 'feedback_request', { id: 'fixture-feedback-sent', preview: report, feedbackStatus: 'sent' });
+  add(c, 'system_notice', { message: 'Synthetic: the sample sandbox restarted.', level: 'warning' });
+  add(c, 'image_generation', { title: 'Generated a sample image' });
+  add(c, 'assistant_message', { messageId: 'fixture-cards-reply', text: 'I need a machine, a yes on this report, and a meeting time.', streaming: false, attachments: [] });
+  const linkCard = add(c, 'link_request', { id: LATEST_T3_IDS.link, ...pending, reason: 'Synthetic: run the sample tests on the build box.', hint: 'build box', requestedAccess: 'auto', linkStatus: 'pending' });
+  const feedbackCard = add(c, 'feedback_request', { id: LATEST_T3_IDS.feedback, ...pending, preview: report, conversationTrace: trace(true), feedbackStatus: 'pending' });
+  add(c, 'calendar_request', { id: LATEST_T3_IDS.future, ...pending, title: 'Pick a sample meeting time', reason: 'Synthetic: a request kind newer than this Threebot.' });
+  const m = moveThread.id;
+  add(m, 'user_message', { messageId: 'fixture-move-ask', text: 'Finish the sample release on the studio.', createdBy: 'user', creationSource: 'web', attachments: [] });
+  add(m, 'assistant_message', { messageId: 'fixture-move-reply', text: 'The studio has the signing keys. Shall I move there?', streaming: false, attachments: [] });
+  const moveCard = add(m, 'handoff_request', { id: LATEST_T3_IDS.move, ...pending, environmentId: 'fixture-studio', label: 'Sample studio', continuationPrompt: 'Finish the sample release.', handoffStatus: 'pending' });
+  const cardCall = (tag: string, payload: any, item: FixtureItem, field: string) => {
+    if (payload?.threadId !== item.threadId || payload.turnItemId !== item.id) return 'Unknown fixture card.';
+    if (item[field] !== 'pending') return 'This request was already answered.';
+    calls.push({ tag, threadId: payload.threadId, turnItemId: payload.turnItemId, answer: payload.answer ?? null, environmentId: payload.environmentId ?? null, projectId: payload.projectId ?? null, includeConversation: payload.includeConversation ?? null });
+    const at = new Date().toISOString();
+    Object.assign(item, { status: 'completed', completedAt: at, updatedAt: at });
+    const thread = threads.find((t) => t.id === item.threadId)!;
+    if (thread.pendingRuntimeRequest?.id === item.id) thread.pendingRuntimeRequest = null;
+    thread.updatedAt = at;
+    return null;
+  };
   const calls: Record<string, unknown>[] = [];
   return {
     requests, tasks, usage, serverVersion: '0.1.8-nightly.20261106.4275',
@@ -494,7 +549,8 @@ export function seedLatestT3({ threads, items, runs, projects, model, stamp }: {
     voiceStatus: { supported: true, state: 'ready', modelId: 'fixture/speech', model: 'Fixture speech (no model)', size: 0, supportsStreaming: false, supportsTranslation: false,
       languages: ['en', 'es'], supportsLanguageDetection: false, acceleration: 'auto', modelUnloadTimeout: 'min_5', gpuDevices: [] },
     transcribe: fixtureTranscribe,
-    inspect: () => ({ fixtureOnly: true, scenario: 'latest-t3', liveDelivery: false, request: request.status, decision: request.decision ?? null, run: run.status, gammaArchived: !!projects.find((p) => p.id === 'project-gamma')!.archivedAt, tasks: tasks.map(({ id, enabled, threadMode }) => ({ id, enabled, threadMode })), calls }),
+    inspect: () => ({ fixtureOnly: true, scenario: 'latest-t3', liveDelivery: false, request: request.status, decision: request.decision ?? null, run: run.status, gammaArchived: !!projects.find((p) => p.id === 'project-gamma')!.archivedAt, tasks: tasks.map(({ id, enabled, threadMode }) => ({ id, enabled, threadMode })), calls,
+      cards: { link: linkCard.linkStatus, feedback: feedbackCard.feedbackStatus, move: moveCard.handoffStatus } }),
     armFailure: () => false,
     respond(tag: string, payload: any): FixtureResponse | null {
       if (tag === 'orchestration.dispatchCommand' && payload?.type === 'runtime-request.respond' && payload.requestId === request.id) {
@@ -505,6 +561,43 @@ export function seedLatestT3({ threads, items, runs, projects, model, stamp }: {
         child.pendingRuntimeRequest = null;
         calls.push({ tag, threadId: payload.threadId, decision: payload.decision });
         return { ok: true };
+      }
+      // T3 serves peerLinks.list here whether or not this machine advertises peerLinks to Threebot's gateway.
+      if (tag === 'peerLinks.list') return { value: { links: LATEST_T3_LINKS } };
+      if (tag === 'peerLinks.answerRequest') {
+        const answer = payload?.answer;
+        const known = LATEST_T3_LINKS.find((link) => link.environmentId === answer?.environmentId);
+        if (answer?.type === 'use-existing' && !known) return { error: 'Unknown fixture link.' };
+        if (answer?.type === 'link' && (!answer.urls?.[0] || !answer.pairingCode)) return { error: 'A link needs an address and a pairing code.' };
+        if (!['use-existing', 'link', 'decline'].includes(answer?.type)) return { error: 'Unknown link answer.' };
+        const error = cardCall(tag, { ...payload, answer: answer.type }, linkCard, 'linkStatus');
+        if (error) return { error };
+        if (answer.type === 'decline') linkCard.linkStatus = 'declined';
+        else Object.assign(linkCard, { linkStatus: 'linked', linkedEnvironmentId: known?.environmentId ?? 'fixture-new-link', linkedLabel: known?.label ?? new URL(answer.urls[0]).host, linkedAccess: known?.access ?? answer.access });
+        return { ok: true, value: {} };
+      }
+      if (tag === 'threadHandoff.options') {
+        if (payload?.threadId !== moveCard.threadId) return { value: { options: [] } };
+        return { value: { options: LATEST_T3_MOVES } };
+      }
+      if (tag === 'threadHandoff.start' || tag === 'threadHandoff.cancel') {
+        const target = LATEST_T3_MOVES.find((option) => option.environmentId === payload?.environmentId);
+        if (tag === 'threadHandoff.start' && (!target || target.reason)) return { error: 'That machine cannot take this thread.' };
+        const error = cardCall(tag, payload, moveCard, 'handoffStatus');
+        if (error) return { error };
+        if (tag === 'threadHandoff.cancel') moveCard.handoffStatus = 'declined';
+        else {
+          Object.assign(moveCard, { handoffStatus: 'accepted', acceptedEnvironmentId: target!.environmentId, acceptedLabel: target!.label });
+          moveThread.handoff = { state: 'departed', handoffId: 'fixture-move', environmentId: target!.environmentId, label: target!.label, threadId: 'thread-moved' };
+        }
+        return { ok: true, value: tag === 'threadHandoff.start' ? { handoffId: 'fixture-move' } : {} };
+      }
+      if (tag === 'agentFeedback.answerRequest') {
+        if (!['send', 'decline'].includes(payload?.answer)) return { error: 'Unknown feedback answer.' };
+        const error = cardCall(tag, payload, feedbackCard, 'feedbackStatus');
+        if (error) return { error };
+        feedbackCard.feedbackStatus = payload.answer === 'send' ? 'sent' : 'declined';
+        return { ok: true, value: {} };
       }
       if (tag === 'server.getUsageSummary') {
         calls.push({ tag, sinceDay: payload?.sinceDay, untilDay: payload?.untilDay });

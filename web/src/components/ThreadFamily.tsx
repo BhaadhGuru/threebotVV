@@ -10,6 +10,7 @@ import { agentStatus, localAncestors, sameTaskBot, subagentStatus, subagentTarge
 import type { Bot, TurnItem } from "../lib/types";
 import { useWorkCommand } from "../lib/runtimeApi";
 import { WorkFeedback } from "./QueuedWork";
+import { shellWithCard } from "../lib/t3Cards";
 
 // Claude's placeholder when a subagent's report went to the parent as a message. Not a result.
 const HANDBACK_NOTE = /^This agent's report was delivered to you as a message\b/;
@@ -19,7 +20,7 @@ export const SubagentRow = memo(function SubagentRow({ bot, parentThreadId, item
   const agent = update && update.updatedAt >= item.updatedAt ? { ...item, ...update } : item;
   const target = subagentTarget(agent);
   const childTitle = useApp(s => target?.kind === "local" ? s.threads[target.threadId]?.title : undefined);
-  const status = useApp(s => agentStatus({ thread: target?.kind === "local" ? s.threads[target.threadId] : undefined, fallback: agent.status, updatedAt: agent.updatedAt }));
+  const status = useApp(s => agentStatus({ thread: target?.kind === "local" ? shellWithCard(s, target.threadId) : undefined, fallback: agent.status, updatedAt: agent.updatedAt }));
   const threads = useApp.getState().threads;
   const archived = useApp(s => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId);
   const action = useWorkCommand(`${agent.id}:${agent.status}:${agent.updatedAt}`);

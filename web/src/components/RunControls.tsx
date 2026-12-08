@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Square } from "lucide-react";
 import { forceStopThread, selectThread, useApp, watchThread } from "../store";
 import { ApprovalCard, QuestionCard, SecretCard } from "./Cards";
+import { RequestCard } from "./T3Cards";
+import { cardState } from "../lib/t3Cards";
 import { IconButton, Pill } from "./ui";
 import { buildEntries, isActiveRun, type Entry } from "../lib/transcript";
 import { requestStatus, secretStatus } from "../lib/runtimeRequests";
@@ -55,9 +57,13 @@ export function PendingThreadCards({ bot, threadId, requestId }: { bot: Bot; thr
   const data = useApp((s) => s.threadData[threadId]);
   const cards = useMemo(() => {
     if (!data?.loaded || data.stale) return [];
-    return buildEntries(Object.values(data.items), { bot, botsByThread: new Map(), tasks: [], requests: data.requests }).flatMap((entry) => {
+    return buildEntries(Object.values(data.items), { bot, botsByThread: new Map(), tasks: [], requests: data.requests, threadId: threadTarget(threadId).threadId }).flatMap((entry) => {
       if (entry.kind === "secret" && entry.item.id === requestId && secretStatus(entry.item) === "pending") {
         return [<SecretCard key={entry.id} entry={entry} threadId={threadId} />];
+      }
+      // T3's link, move and feedback cards (and newer requests): the shell names them by their item id.
+      if (entry.kind === "card" && entry.item.id === requestId && cardState(entry.item, entry.item.threadId === threadTarget(threadId).threadId).kind === "pending") {
+        return [<RequestCard key={entry.id} entry={entry} threadId={threadId} />];
       }
       if ((entry.kind !== "approval" && entry.kind !== "question") || (entry.request?.id ?? entry.item.requestId) !== requestId || requestStatus(entry.item, entry.request) !== "pending") return [];
       return [entry.kind === "approval" ? <ApprovalCard key={entry.id} entry={entry} threadId={threadId} /> : <QuestionCard key={entry.id} entry={entry} threadId={threadId} />];

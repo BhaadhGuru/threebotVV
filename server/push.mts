@@ -339,7 +339,7 @@ type ShellThread = {
 };
 
 /** The newest visible item of a thread, as the app's own preview reports it. */
-export type PushPreview = { role: string; text: string; at: string | null; routine?: { taskId: string; runId: string }; pass?: true };
+export type PushPreview = { role: string; text: string; at: string | null; routine?: { taskId: string; runId: string }; pass?: true; pendingCard?: { id: string; type: string } };
 
 /** What the gateway's task subscription says about a routine, as far as alerts read it. */
 type RoutineTask = { id: string; title: string; projectId?: string | null; threadId?: string | null; threadMode?: string | null; lastRunAt?: string | null; lastRunStatus?: string | null };
@@ -516,11 +516,14 @@ export function createPushNotifier({
     if (owner && bound.some((task) => task.threadId === owner.mainThreadId)) return true;
     for (const task of bound) {
       const record = await routines.alerts(task.id).catch(() => null);
-      if (effectiveAlerts(record, "own").finished) return true;
+      const own = effectiveAlerts(record, "own");
+      // A run that ends on a T3 move or feedback card waits on the user: a waiting alert reads the finish too.
+      if (own.finished || own.waiting) return true;
     }
     for (const task of routineTasks.filter((task) => taskMode(task) === "new_thread" && task.projectId === thread.projectId)) {
       const record = await routines.alerts(task.id).catch(() => null);
-      if (effectiveAlerts(record, "new").finished) return true;
+      const fresh = effectiveAlerts(record, "new");
+      if (fresh.finished || fresh.waiting) return true;
     }
     return !!owner;
   }
@@ -555,6 +558,12 @@ export function createPushNotifier({
       ? await preview(thread.id, thread.updatedAt ?? null).catch(() => null)
       : null;
     const routine = await routineFor(thread, value?.routine ?? null);
+    // A run that ended on a T3 move or feedback card waits on the user, though T3's shell doesn't say so.
+    const card = kind === "finished" ? value?.pendingCard ?? null : null;
+    if (card) {
+      kind = "waiting";
+      thread = { ...thread, pendingRuntimeRequest: { id: card.id, kind: "user_input", blocking: false } };
+    } else if (kind === "finished" && sideChat(thread)) return;
     if (routine) {
       if (!routine.alerts[kind]) return;
       // A quiet pass has no body worth a notice: the routine's history keeps the run.
@@ -678,7 +687,8 @@ export function createPushNotifier({
     const nowStatus = next.activityRunStatus ?? next.status;
     if (!before.pendingRuntimeRequest && next.pendingRuntimeRequest) {
       inOrder(next.id, () => notify(next, "waiting"));
-    } else if (!sideChat(next) && wasActive && nowStatus === "completed" && !next.pendingRuntimeRequest) {
+    } else if (wasActive && nowStatus === "completed" && !next.pendingRuntimeRequest) {
+      // A side chat speaks only if it ended on a card (notify checks).
       inOrder(next.id, () => notify(next, "finished"));
     } else if (!sideChat(next) && wasActive && nowStatus === "failed") {
       inOrder(next.id, () => notifyFailed(next));

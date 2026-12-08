@@ -1,9 +1,10 @@
 import { buildEntries, type Entry } from "./transcript";
 import { requestStatus, secretStatus } from "./runtimeRequests";
+import { cardState, keyThreadId } from "./t3Cards";
 import type { MemberView, RoomView } from "./rooms";
 import type { Bot, RuntimeRequest, TurnItem } from "./types";
 
-export type RoomCardEntry = Extract<Entry, { kind: "approval" } | { kind: "question" } | { kind: "secret" }>;
+export type RoomCardEntry = Extract<Entry, { kind: "approval" } | { kind: "question" } | { kind: "secret" } | { kind: "card" }>;
 export type RoomCard = {
   kind: "card";
   id: string;
@@ -45,14 +46,16 @@ export function roomCards(
       requests: data.requests ?? {},
     });
     for (const entry of entries) {
-      if (entry.kind !== "approval" && entry.kind !== "question" && entry.kind !== "secret") continue;
+      if (entry.kind !== "approval" && entry.kind !== "question" && entry.kind !== "secret" && entry.kind !== "card") continue;
       if (knownRuns) {
         const runId = entry.item.runId;
         if (!runId || !knownRuns.has(runId)) continue;
       }
       const pending = entry.kind === "secret"
         ? secretStatus(entry.item) === "pending"
-        : requestStatus(entry.item, entry.request) === "pending";
+        : entry.kind === "card"
+          ? entry.item.threadId === keyThreadId(threadId) && cardState(entry.item).kind === "pending"
+          : requestStatus(entry.item, entry.request) === "pending";
       if (!pending) continue;
       cards.push({
         kind: "card",

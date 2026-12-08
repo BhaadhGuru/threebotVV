@@ -75,7 +75,9 @@ export type CodingMachine = { environmentId: string; label: string };
 export type CodingWork = { preferred: CodingMachine | null; fallback: CodingMachine | null };
 
 /** The roster line for a conversation, which T3's shell stream leaves empty. */
-export type ThreadPreview = { kind: "text" | "attachment" | "question" | "sent"; role: "user" | "assistant"; text: string; at: string | null; routine?: { taskId: string; runId: string }; routineOrigin?: { taskId: string; runId: string }; remoteWork?: { kind: "active" } | { kind: "done"; at: string }; pass?: true };
+export type ThreadPreview = { kind: "text" | "attachment" | "question" | "sent"; role: "user" | "assistant"; text: string; at: string | null; routine?: { taskId: string; runId: string }; routineOrigin?: { taskId: string; runId: string }; remoteWork?: { kind: "active" } | { kind: "done"; at: string }; pass?: true;
+  /** A T3 move or feedback card (or a newer request) still waiting on the user in this thread. */
+  pendingCard?: { id: string; type: string } };
 
 export type ThreadMeta = { reactions: Record<string, string[]>; voiceCalls: { at: string; seconds: number }[] };
 
@@ -140,7 +142,10 @@ export type ThreadShell = {
   runtimeMode: string;
   /** Optional: older shells omit it. */
   interactionMode?: string;
-  pendingRuntimeRequest: { id: string; kind: string; blocking: boolean } | null;
+  /** `userOnly` (newer T3 Code): a secret or link card only the user can answer. */
+  pendingRuntimeRequest: { id: string; kind: string; blocking: boolean; userOnly?: boolean } | null;
+  /** T3 Code's move of this thread to a linked machine (pending, departing, departed or failed). */
+  handoff?: unknown;
   latestVisibleMessage: { id: string; role: string; text: string; updatedAt: string } | null;
   latestUserMessageAt: string | null;
   lineage: { parentThreadId: string | null; relationshipToParent: string | null; rootThreadId: string; sideChat?: boolean; workflowStep?: boolean };

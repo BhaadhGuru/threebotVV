@@ -8,6 +8,7 @@ import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
 import { WatchdogNotice } from "./WatchdogNotice";
 import { ApprovalCard, AutomatedCard, DateSep, ErrorLine, EventLine, FileCard, MessageTime, PageCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ToolImage, useBotsByThread } from "./Cards";
 import { McpSignInCard } from "./McpSignInCard";
+import { RequestCard, TimelineLine, UnknownItemLine } from "./T3Cards";
 import { DevServerPill, runningServers, useDevServers } from "./DevServers";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
 import { workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
@@ -58,6 +59,7 @@ import { UserMessageText } from "./UserMessageText";
 import { useChatScroll } from "../lib/chatScroll";
 import { requestEntryId } from "../lib/runtimeRequests";
 import "../mobile-chat.css";
+import { shellWithCard } from "../lib/t3Cards";
 
 // Overlays most chats never open load on first use, outside the startup code.
 const loadVoiceDock = () => import("./VoiceDock");
@@ -92,7 +94,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   useEffect(() => (threadId ? watchThread(threadId) : undefined), [threadId]);
   const data = useApp((s) => (threadId ? s.threadData[threadId] : undefined));
   const offline = useApp((s) => s.offline);
-  const shell = useApp((s) => (threadId ? s.threads[threadId] : undefined));
+  const shell = useApp((s) => shellWithCard(s, threadId));
   const threads = useApp((s) => s.threads);
   const identity = threadId ? threadIdentity(bot, threadId, threads) : bot;
   const isChild = !!threadId && threadId !== bot.mainThreadId && threadId !== botMainThreadKey(bot);
@@ -187,12 +189,12 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   // A new time zone, locale or day changes rows' labels without changing an entry, so it starts afresh.
   const previousEntries = useRef<{ calendar: string; entries: Entry[] }>({ calendar, entries: [] });
   const entries = useMemo(() => {
-    const built = buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle });
+    const built = buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle, threadId: threadId ? threadTarget(threadId).threadId : undefined });
     const previous = previousEntries.current;
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
     return next;
-  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar]);
+  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId]);
   const activeRun = runs.filter(run => isActiveRun(run) && run.status !== "queued").sort((a, b) => b.ordinal - a.ordinal)[0];
   // A stale paint is history: it cannot say a run is going on right now.
   const working = Boolean(activeRun) && !shell?.pendingRuntimeRequest && data?.stale !== true;
@@ -538,7 +540,13 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
     case "page":
       return <PageCard entry={entry} threadId={threadId} onAsk={onAsk ? (text) => onAsk(entry.title, text, entry.artifactPath ?? `attachment:${entry.attachmentId}`) : undefined} />;
     case "error":
-      return <ErrorLine message={entry.message} />;
+      return <ErrorLine message={entry.message} detail={entry.detail} link={entry.link} />;
+    case "card":
+      return <RequestCard entry={entry} threadId={threadId} />;
+    case "timeline":
+      return <TimelineLine entry={entry} bot={bot} threadId={threadId} />;
+    case "unknown":
+      return <UnknownItemLine entry={entry} threadId={threadId} />;
   }
 });
 

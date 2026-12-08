@@ -46,6 +46,8 @@ export function Sidebar({ wide = false }: { wide?: boolean }) {
   const previews = useApp((s) => s.previews);
   // A routine's quiet pass clears the ink dot once the notifier records it.
   useApp((s) => s.quietRuns);
+  // A T3 card waiting in a loaded main thread lights its Bot's dot too (one string, so streaming doesn't re-render).
+  useApp((s) => Object.values(s.bots).map((bot) => mainThread(bot, s)?.pendingRuntimeRequest?.id ?? "").join("\n"));
   const selected = useApp((s) => s.page === "work" ? null : s.selected);
   const settings = useApp((s) => s.settings);
   const compact = useApp((s) => s.sidebarCompact);

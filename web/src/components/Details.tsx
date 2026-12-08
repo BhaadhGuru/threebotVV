@@ -31,6 +31,7 @@ import { pushDeviceStatus, type PushDeviceStatus } from "../lib/push";
 import "./routines.css";
 import { anyAlert, effectiveAlerts, routineOwner, routinePlace, taskForBot } from "../lib/routineAlerts";
 import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, copyWebhookUrl, displayTimezone, moveRoutineToChat, removeRoutine, routineDate, routineDestination, routineHistory, scheduleText, setRoutineModel, testRoutine, threadMode } from "../lib/routines";
+import { shellWithCard } from "../lib/t3Cards";
 export { scheduleText } from "../lib/routines";
 
 /**
@@ -450,7 +451,7 @@ function RoutineRow({ task, onOpen }: { task: ScheduledTask; onOpen: () => void 
   const stale = useApp((s) => s.routineRunsStale[task.id] === true);
   // The conversation that produced the verified run wins over a task that was just moved to
   // another thread: a waiting run A must still be visible while task.threadId already points at B.
-  const thread = useApp((s) => { const id = runRef?.threadId ?? task.threadId; return id ? s.threads[id] : undefined; });
+  const thread = useApp((s) => shellWithCard(s, runRef?.threadId ?? task.threadId));
   // Only the run we observed for this routine counts: a manual turn in the same conversation has
   // its own latestRunId and must not be labelled as routine attention or failure.
   const currentRun = !stale && !!runRef && !!thread?.latestRunId && thread.latestRunId === runRef.runId;

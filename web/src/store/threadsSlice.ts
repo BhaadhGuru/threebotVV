@@ -18,6 +18,8 @@ import {
 import { threadGroupsSetting } from "../lib/threadGroups";
 import { forgetRecords, readView, ROOM_VIEW_BYTES, writeView } from "../lib/threadCache";
 import { agentStatus, isProjectEnrichment } from "../lib/threadFamily";
+import { t3AppLink } from "../lib/botThreads";
+import { handoffOptions, linkAnswerPayload, pendingCardFor, setLiveThreads, shellWithCard, withPendingCard, linkFailureMessage, type HandoffOption, type LinkAnswer, type PeerLink } from "../lib/t3Cards";
 import type { Bot, Machine, ProjectShell, Run, RuntimeRequest, ScheduledTask, Subagent, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
 import { get, set, storeShared, useApp, type Attachment, type ThreadData } from "./context";
 import { botMainThreadKey, botReferenceKey, isSnoozed, previewForThread, refreshPreviews, schedulePreviews } from "./botsSlice";
@@ -258,7 +260,8 @@ function terminalInterested(thread: ThreadShell, failed: boolean): boolean {
   if (bound) {
     const place = routinePlace(bound.task, bound.bot);
     const alerts = effectiveAlerts(state.routineAlerts[bound.task.id], place);
-    return failed ? alerts.failed : place === "chat" || alerts.finished;
+    // A run that ends on a T3 card waits on the user: a waiting alert needs the finish looked at too.
+    return failed ? alerts.failed : place === "chat" || alerts.finished || alerts.waiting;
   }
   const owner = botByThread(thread);
   const chatTasks = owner ? state.tasks.filter((task) => task.threadId === owner.mainThreadId) : [];
@@ -304,12 +307,17 @@ async function waitingNotification(thread: ThreadShell) {
   return notify(owner, isSideChat(thread) ? "A side chat is waiting for you" : "Waiting for you", "waiting", thread.id, thread.pendingRuntimeRequest?.id);
 }
 
+// Runs that ended on a T3 card only a one-off preview saw (a thread not open here): their notice stays
+// until that thread runs again, since nothing else here can tell the card was answered.
+const cardWaits = new Map<string, string | null>();
+const waitsOnCard = (id: string) => { const thread = get().threads[id]; return !!thread && cardWaits.has(id) && cardWaits.get(id) === (thread.latestRunId ?? null) && !thread.activeRunId; };
+
 function closeAnsweredNotifications() {
   const waits = (thread?: ThreadShell) => !!thread?.pendingRuntimeRequest && !thread.archivedAt;
   void closeNotifications((tag, body) => {
     const { threads, bots } = get();
     const id = waitingThread(tag);
-    if (id !== null) return !!threads[id] && !waits(threads[id]);
+    if (id !== null) return !!threads[id] && !waits(shellWithCard(get(), id)) && !waitsOnCard(id);
     const bot = Object.values(bots).find((b) => b.slug === tag);
     if (!bot || !LEGACY_WAITING.has(body)) return false;
     return !Object.values(threads).some((thread) => waits(thread) && (thread.id === bot.mainThreadId || (isSideChat(thread) && thread.lineage.parentThreadId === bot.mainThreadId)));
@@ -327,6 +335,12 @@ export async function completionNotification(completed: ThreadShell) {
   const fresh = preview?.role === "assistant" && preview.at && (!runStarted || preview.at >= runStarted);
   const current = get().threads[completed.id];
   if (current && current.latestRunId !== completed.latestRunId) return;
+  // The run ended on a T3 move or feedback card: that waits on the user, as an approval would.
+  const card = !failed ? pendingCardFor(get(), completed.id) ?? preview?.pendingCard ?? null : null;
+  if (card && !current?.pendingRuntimeRequest) {
+    cardWaits.set(completed.id, completed.latestRunId ?? null);
+    return waitingNotification(withPendingCard(completed, card));
+  }
   if (routine) {
     // Record the quiet run before any alert switch: a muted routine still must not mark the Bot unread.
     const quiet = !failed && fresh && preview?.pass === true;
@@ -350,7 +364,7 @@ async function notify(bot: Bot, body: string, kind: "finished" | "waiting", thre
 }
 
 async function notifyRoutine(bot: Bot, task: ScheduledTask, kind: "finished" | "waiting" | "failed", threadId: string, body: string) {
-  const target = kind === "waiting" ? notificationTarget(bot.slug, "waiting", threadId, get().threads[threadId]?.pendingRuntimeRequest?.id) : { tag: routineTag(task.id), url: appRouteUrl({ bot: bot.slug, ...threadRoute(threadId) }) };
+  const target = kind === "waiting" ? notificationTarget(bot.slug, "waiting", threadId, shellWithCard(get(), threadId)?.pendingRuntimeRequest?.id) : { tag: routineTag(task.id), url: appRouteUrl({ bot: bot.slug, ...threadRoute(threadId) }) };
   return showNotice(bot, threadId, kind, `${bot.name} · ${task.title}`, body, target);
 }
 
@@ -363,8 +377,8 @@ async function showNotice(bot: Bot, threadId: string, kind: "finished" | "waitin
     timestamp: Date.now(),
   });
   const stale = () => {
-    const thread = get().threads[threadId];
-    return kind === "waiting" && (!thread?.pendingRuntimeRequest || !!thread.archivedAt);
+    const thread = shellWithCard(get(), threadId);
+    return kind === "waiting" && ((!thread?.pendingRuntimeRequest && !waitsOnCard(threadId)) || !!thread?.archivedAt);
   };
   const registration = await navigator.serviceWorker?.getRegistration();
   if (registration) {
@@ -643,6 +657,8 @@ export function watchThread(threadId: string, bounded = true) {
 // Hovering or touching a Bot opens its conversation stream early, so the click finds it painted.
 // The early subscription is held briefly; an opened chat takes its own reference meanwhile.
 export const PREFETCH_HOLD_MS = 15_000;
+// A thread's loaded items say what waits only while its stream is open; after that, the gateway's preview does.
+setLiveThreads((key) => threadSubs.has(key));
 
 /** Warm a Bot's main conversation before it is opened. Returns whether a prefetch started. */
 export function prefetchBotThread(bot: Pick<Bot, "mainThreadId" | "environmentId" | "activeEnvironmentId">): boolean {
@@ -688,7 +704,7 @@ export function resubscribeThreads() {
 }
 
 export function conversationStatus(threadId: string, s = get()) {
-  const thread = s.threads[threadId];
+  const thread = shellWithCard(s, threadId);
   const parent = thread?.lineage.parentThreadId;
   const data = parent ? s.threadData[parent] : undefined;
   const agent = [...Object.values(data?.items ?? {}), ...Object.values(data?.subagents ?? {})]
@@ -847,6 +863,55 @@ export async function dismissQuestion(threadId: string, requestId: string) {
 export async function answerSecret(threadId: string, turnItemId: string, answer: string | Record<string, string> | null) {
   liveOnly(threadId);
   await threadClient(threadId).call("secrets.answerRequest", { threadId: threadTarget(threadId).threadId, turnItemId, answer: answer === null ? { type: "decline" } : typeof answer === "string" ? { type: "save", secret: answer } : { type: "save", values: answer } });
+}
+
+// ---------- T3's link, move and feedback cards: each answered with T3 Code's own RPC ----------
+
+/** The thread environment's links (`peerLinks.list`): machines a link card can answer with as they are. */
+export async function threadPeerLinks(threadId: string): Promise<PeerLink[]> {
+  const result = await threadClient(threadId).call<{ links?: unknown }>("peerLinks.list", {});
+  return Array.isArray(result?.links) ? result.links.flatMap((link: any) => typeof link?.environmentId === "string" && typeof link.label === "string"
+    ? [{ environmentId: link.environmentId, label: link.label, ...(typeof link.status === "string" ? { status: link.status } : {}), ...(typeof link.access === "string" ? { access: link.access } : {}) }] : []) : [];
+}
+
+/** `peerLinks.answerRequest`. The pairing code never leaves this call: errors are reworded before they show. */
+export async function answerLinkRequest(threadId: string, turnItemId: string, answer: LinkAnswer) {
+  liveOnly(threadId);
+  const payload = linkAnswerPayload(threadTarget(threadId).threadId, turnItemId, answer);
+  if (!payload) throw new Error("Enter the machine's address and a pairing code from it.");
+  try { await threadClient(threadId).call("peerLinks.answerRequest", payload); }
+  catch (error) { throw new Error(linkFailureMessage(error)); }
+}
+
+/** `threadHandoff.options`: the linked machines that could take this thread, and why the others can't. */
+export async function threadHandoffOptions(threadId: string): Promise<HandoffOption[]> {
+  return handoffOptions(await threadClient(threadId).call("threadHandoff.options", { threadId: threadTarget(threadId).threadId }));
+}
+
+/** `threadHandoff.start` with the card's id accepts the agent's request and moves the thread. */
+export async function acceptHandoffRequest(threadId: string, turnItemId: string, environmentId: string, projectId?: string | null) {
+  liveOnly(threadId);
+  await threadClient(threadId).call("threadHandoff.start", { threadId: threadTarget(threadId).threadId, environmentId, ...(projectId ? { projectId } : {}), turnItemId });
+}
+
+/** `threadHandoff.cancel` with the card's id declines the request. */
+export async function declineHandoffRequest(threadId: string, turnItemId: string) {
+  liveOnly(threadId);
+  await threadClient(threadId).call("threadHandoff.cancel", { threadId: threadTarget(threadId).threadId, turnItemId });
+}
+
+/** `agentFeedback.answerRequest`: send exactly the shown report, or don't. */
+export async function answerFeedbackRequest(threadId: string, turnItemId: string, answer: "send" | "decline", includeConversation = false) {
+  liveOnly(threadId);
+  await threadClient(threadId).call("agentFeedback.answerRequest", { threadId: threadTarget(threadId).threadId, turnItemId, answer, ...(answer === "send" && includeConversation ? { includeConversation: true } : {}) });
+}
+
+/** Where "Open in T3 Code" goes for a thread: T3's own page for it, through the gateway's thread link. */
+export function t3ThreadHref(threadId: string): string | null {
+  const target = threadTarget(threadId);
+  const environmentId = target.environmentId ?? get().machines?.find((machine) => machine.local)?.environmentId;
+  // T3's own app link, as the Bot's thread list uses: the gateway's thread link only knows linked machines.
+  return environmentId ? t3AppLink(environmentId, target.threadId, typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches) : null;
 }
 
 export async function assetUrl(resource: Record<string, unknown>, environmentId?: string) {

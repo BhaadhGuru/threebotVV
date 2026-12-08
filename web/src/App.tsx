@@ -132,12 +132,14 @@ function useTitleBadge() {
   const threads = useApp((s) => s.threads);
   const previews = useApp((s) => s.previews);
   const quietRuns = useApp((s) => s.quietRuns);
+  // mainThread() reads a card waiting in loaded items too: one string, so streaming doesn't re-run this.
+  const cards = useApp((s) => Object.values(s.bots).map((bot) => mainThread(bot, s)?.pendingRuntimeRequest?.id ?? "").join("\n"));
   useEffect(() => {
     const n = Object.values(bots).filter((b) => !b.hidden && ["unread", "waiting"].includes(botStatus(b))).length;
     document.title = n ? `(${n}) Threebot` : "Threebot";
     // The PWA icon badge is for what needs a person (amber) only: unread replies and routine noise stay out.
     syncAppBadge(appBadgeCount(Object.values(bots).filter((bot) => !bot.hidden).map((bot) => threadDot(mainThread(bot)))));
-  }, [bots, threads, previews, quietRuns]);
+  }, [bots, threads, previews, quietRuns, cards]);
 }
 
 function WorkScope({ open, children }: { open: boolean; children: ReactNode }) {

@@ -34,8 +34,11 @@ export function findRequest(reqs: Record<string, RuntimeRequest>, requestId: unk
   return reqs[requestId] ?? Object.values(reqs).find((r) => r.id.endsWith(requestId) || requestId.endsWith(r.id));
 }
 
-/** The chat entry of the card a request link names (an approval, question or secret), once it is loaded. */
+/** The chat entry of the card a request link names (an approval, question, secret or T3 card), once it is loaded. */
 export function requestEntryId(entries: readonly Entry[], requestId: string): string | null {
+  // Secret and link cards are named by their item id: T3 puts that in the shell's pending request.
+  const own = entries.findLast((entry) => (entry.kind === "secret" || entry.kind === "card") && entry.item.id === requestId)?.id;
+  if (own) return own;
   const card = (same: (id: string) => boolean) => entries.findLast((entry) => (entry.kind === "approval" || entry.kind === "question" || entry.kind === "secret")
     && [entry.item.requestId, "request" in entry ? entry.request?.id : undefined].some((id) => typeof id === "string" && id !== "" && same(id)))?.id;
   // An exact id first; then one with or without its provider prefix, as findRequest allows.

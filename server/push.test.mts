@@ -782,3 +782,34 @@ test("a dispatch failure stays quiet without the per-routine opt-in or an owner"
   assert.deepEqual(noOwner.sent, [], "an adopted project with one Bot is not ownership");
   noOwner.notifier.stop();
 });
+
+test("a run that ends on a T3 move or feedback card pushes as waiting, on that card", async () => {
+  let next: PushPreview | null = null;
+  const { notifier, finish } = await notifierWith(async () => next);
+  const run = { latestRunStartedAt: "2026-11-10T09:59:00.000Z" };
+  next = { role: "assistant", text: "Shall I move?", at: "2026-11-10T09:59:30.000Z", pendingCard: { id: "handoff-1", type: "handoff_request" } };
+  assert.deepEqual(await finish("main", "completed", run), ["Waiting for you"]);
+  // A failed run says it failed, whatever card it left.
+  next = { role: "assistant", text: "Shall I move?", at: "2026-11-10T09:59:30.000Z", pendingCard: { id: "handoff-1", type: "handoff_request" } };
+  assert.notDeepEqual(await finish("main", "failed", run), ["Waiting for you"]);
+  next = { role: "assistant", text: "Done.", at: "2026-11-10T09:59:30.000Z" };
+  assert.deepEqual(await finish("main", "completed", run), ["Done."]);
+  // A side chat that ends on a card speaks; one that just finishes stays quiet.
+  const side = { ...run, lineage: { rootThreadId: "main", parentThreadId: "main", sideChat: true } };
+  next = { role: "assistant", text: "Report?", at: "2026-11-10T09:59:30.000Z", pendingCard: { id: "feedback-1", type: "feedback_request" } };
+  assert.deepEqual(await finish("side", "completed", side), ["A side chat is waiting for you"]);
+  next = { role: "assistant", text: "Done.", at: "2026-11-10T09:59:30.000Z" };
+  assert.deepEqual(await finish("side", "completed", side), []);
+  notifier.stop();
+});
+
+test("a routine with only its waiting alert on still hears about a run that ended on a card", async () => {
+  const { notifier, finish } = await routineNotifier({
+    tasks: routineTasks,
+    records: { "task-own": { alerts: { waiting: true } } },
+    preview: async () => ({ role: "assistant", text: "Shall I move?", at: "2026-11-10T09:59:30.000Z", routine: { taskId: "task-own", runId: "run-own" }, pendingCard: { id: "handoff-1", type: "handoff_request" } }),
+  });
+  const waiting = await finish("own", "completed");
+  assert.deepEqual([waiting?.title, waiting?.kind, waiting?.tag], ["Alpha · Own check", "waiting", "waiting:alpha:own"]);
+  notifier.stop();
+});

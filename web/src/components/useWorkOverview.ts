@@ -6,6 +6,7 @@ import type { Machine, Subagent, ThreadShell } from "../lib/types";
 import { placeOf, threadGroupOf } from "../lib/threadGroups";
 import { botGroups, compareWork, recentWork, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
 import { isWorkflowStep } from "../lib/workflowSteps";
+import { pendingCardFor, withPendingCard } from "../lib/t3Cards";
 import { loadThreadFamily, useApp, watchThread } from "../store";
 import { scopedShell } from "../store/threadsSlice";
 import { useLinkedWorkRequests } from "./useLinkedWorkRequests";
@@ -76,6 +77,7 @@ export function useWorkOverview(open: boolean): WorkRow[] {
   const bots = useApp((s) => s.bots);
   const local = useApp((s) => s.threads);
   const data = useApp((s) => s.threadData);
+  const previews = useApp((s) => s.previews);
   const tasks = useApp((s) => s.tasks);
   const records = useApp((s) => s.routineAlerts);
   const connection = useApp((s) => s.connection);
@@ -220,7 +222,8 @@ export function useWorkOverview(open: boolean): WorkRow[] {
     // A remote transcript projection is not a shell. Its live status comes from the paired feed.
     const shell = thread?.environmentId ? remote[id] : thread;
     if (!shell && !agent?.remoteChild) continue;
-    const state = workState(shell, agent);
+    // T3's move and feedback cards wait on the user without a pending request on the shell.
+    const state = workState(withPendingCard(shell, shell ? pendingCardFor({ threadData: data, previews }, id) : null), agent);
     if (!state) continue;
     const bot = ownerOf(id);
     if (!bot) continue;

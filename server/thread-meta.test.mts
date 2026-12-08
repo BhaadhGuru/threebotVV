@@ -115,3 +115,14 @@ test("a preview marks a quiet pass from the full reply, not its flattened text",
   assert.equal(pass("Nightly checks:\n- lint (pass)"), false);
   assert.equal(pass(`${"Checked everything. ".repeat(20)}(pass)`), true, "a reply longer than the preview");
 });
+
+test("a preview carries the card still waiting on the user, asked in this thread", () => {
+  const card = (ordinal: number, type: string, fields: Partial<TurnItem>) => message(ordinal, type, { id: `${type}-${ordinal}`, threadId: "thread-1", ...fields });
+  const preview = (threadId: string, ...items: TurnItem[]) => latestPreview({ turnItems: [message(9, "assistant_message", { text: "Reply" }), ...items] }, () => null, threadId)?.pendingCard;
+  assert.deepEqual(preview("thread-1", card(1, "handoff_request", { handoffStatus: "pending" })), { id: "handoff_request-1", type: "handoff_request" });
+  assert.deepEqual(preview("thread-1", card(1, "feedback_request", { feedbackStatus: "pending" }), card(2, "link_request", { linkStatus: "linked" })), { id: "feedback_request-1", type: "feedback_request" });
+  assert.deepEqual(preview("thread-1", card(1, "calendar_request", { status: "waiting" })), { id: "calendar_request-1", type: "calendar_request" }, "a newer request still waits");
+  assert.equal(preview("thread-1", card(1, "handoff_request", { handoffStatus: "declined" })), undefined);
+  assert.equal(preview("thread-2", card(1, "handoff_request", { handoffStatus: "pending" })), undefined, "a fork's inherited card is answered where it was asked");
+  assert.equal(preview("thread-1", card(1, "user_input_request", { status: "waiting" })), undefined, "T3's shell already flags its own requests");
+});
