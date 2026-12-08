@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { promises as fs } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { mock, test, type TestContext } from "node:test";
@@ -125,11 +125,71 @@ test("a damaged index is set aside instead of refusing every snapshot from then 
   const { workspace, store, snapshots } = await setup(t);
   await mkdir(store, { recursive: true });
   await writeFile(path.join(store, "index.json"), "{ not json");
+  await mkdir(path.join(store, "files"), { recursive: true });
+  const orphan = path.join(store, "files", "f".repeat(64));
+  await writeFile(orphan, "bytes only the damaged index knew");
   await writeFile(path.join(workspace, "library", "report.md"), "Version one\n");
   const result = await snapshots.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId: "m1", path: "library/report.md" });
   assert.equal(result.kind, "ready");
   assert.ok((await readdir(store)).some((name) => name.startsWith("index.json.corrupt-")), "the damaged index is kept for inspection");
+  assert.ok(!(await readdir(path.join(store, "files"))).includes("f".repeat(64)), "its orphaned blobs no longer take space");
 });
+
+test("cold concurrent captures share one index, so neither message loses its snapshot", async (t) => {
+  const { workspace, store, snapshots } = await setup(t);
+  await writeFile(path.join(workspace, "library", "a.txt"), "aaa");
+  await writeFile(path.join(workspace, "library", "b.txt"), "bbb");
+  const results = await Promise.all([
+    snapshots.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId: "m1", path: "library/a.txt" }),
+    snapshots.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId: "m1", path: "library/b.txt" }),
+  ]);
+  assert.deepEqual(results.map((result) => result.kind), ["ready", "ready"]);
+  const saved = JSON.parse(await readFile(path.join(store, "index.json"), "utf8"));
+  assert.equal(Object.keys(saved.entries).length, 2, "both captures are on disk");
+});
+
+test("an evicted message says unavailable instead of snapshotting today's file as its history", async (t) => {
+  const { workspace, store, snapshots } = await setup(t, { maxTotalBytes: 15 });
+  const file = path.join(workspace, "library", "report.md");
+  const take = (itemId: string) => snapshots.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId, path: "library/report.md" });
+  await writeFile(file, "version one");
+  assert.equal((await take("m1")).kind, "ready");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await writeFile(file, "version two");
+  assert.equal((await take("m2")).kind, "ready", "m2 pushes m1 out of the budget");
+  assert.equal((await take("m1")).kind, "unavailable", "m1 never shows version two");
+  const reloaded = createFileSnapshots({ root: store, workspaces: async () => [workspace], maxTotalBytes: 15 });
+  assert.equal((await reloaded.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId: "m1", path: "library/report.md" })).kind, "unavailable", "and still not after a restart");
+});
+
+test("a failed index write does not fail every later snapshot", async (t) => {
+  const { workspace, snapshots } = await setup(t);
+  await writeFile(path.join(workspace, "library", "a.txt"), "aaa");
+  await writeFile(path.join(workspace, "library", "b.txt"), "bbb");
+  const writeFileReal = fs.writeFile.bind(fs);
+  let failOnce = true;
+  mock.method(fs, "writeFile", async (file: string, ...rest: unknown[]) => {
+    if (failOnce && String(file).includes("index.json")) { failOnce = false; throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); }
+    return (writeFileReal as (...args: unknown[]) => Promise<void>)(file, ...rest);
+  });
+  t.after(() => mock.restoreAll());
+  await assert.rejects(snapshots.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId: "m1", path: "library/a.txt" }));
+  assert.equal((await snapshots.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId: "m2", path: "library/b.txt" })).kind, "ready");
+});
+
+test("deleting a Bot clears its snapshots even after its folder moved to the trash under a symlinked data folder", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "threebot-snapshots-link-"));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  await mkdir(path.join(root, "real", "example", "library"), { recursive: true });
+  await symlink(path.join(root, "real"), path.join(root, "bots"), process.platform === "win32" ? "junction" : "dir");
+  const workspace = path.join(root, "bots", "example");
+  await writeFile(path.join(workspace, "library", "a.txt"), "aaa");
+  const snapshots = createFileSnapshots({ root: path.join(root, "store"), workspaces: async () => [workspace] });
+  assert.equal((await snapshots.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId: "m1", path: "library/a.txt" })).kind, "ready");
+  await rename(path.join(root, "real", "example"), path.join(root, "real", "trashed"));
+  assert.equal(await snapshots.deleteByWorkspace(workspace), 1);
+});
+
 
 test("an eviction prune never deletes a blob another snapshot has written but not yet indexed", async (t) => {
   const { workspace, snapshots } = await setup(t, { maxTotalBytes: 25 });
@@ -218,6 +278,9 @@ test("HTTP routes serve snapshots with range support and delete by threadId", as
   assert.equal(ranged.status, 206);
   assert.equal(ranged.headers.get("content-range"), "bytes 2-5/10");
   assert.equal(await ranged.text(), "2345");
+  assert.equal(ranged.headers.get("cache-control"), "private, max-age=31536000, immutable", "workspace bytes never go to a shared cache");
+  const head = await fetch(`${base}${snapshot.url}`, { method: "HEAD" });
+  assert.equal(head.status, 200);
 
   const cleared = await fetch(`${base}/api/file-snapshots?threadId=t1`, { method: "DELETE" });
   assert.equal(cleared.status, 200);

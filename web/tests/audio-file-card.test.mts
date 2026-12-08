@@ -191,3 +191,34 @@ test("a sound whose snapshot is gone says so instead of loading forever", async 
   assert.match(card().querySelector('[role="status"]').textContent, /no longer available/);
   assert.equal(button("Loading voice.mp3"), undefined, "no endless spinner");
 });
+
+test("a finished message captures every file it links, folded ones too, without signing live copies", async () => {
+  const posts: string[] = [];
+  let signed = 0;
+  t3.call = async () => { signed++; return { relativeUrl: "/assets/live" }; };
+  mock.restoreAll();
+  resetFileSnapshots();
+  mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+    if (String(url) === "/api/file-snapshots" && init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as Record<string, string>;
+      posts.push(body.path);
+      const id = String(posts.length).padStart(64, "0");
+      return new Response(JSON.stringify({ snapshot: { id, name: body.path.split("/").at(-1), size: 10, mimeType: "application/pdf", sha256: id, url: `/api/file-snapshots/${id}/x.pdf` } }), { status: 200 });
+    }
+    return new Response(null, { status: 200 });
+  });
+  const many = Array.from({ length: 6 }, (_, index) => `[shot-${index}.png](library/shot-${index}.png)`).join("\n\n");
+  await render(h(WorkspaceFileContext, { value: workspace }, h(BotBubble, { text: many, threadId: "main", itemId: "m9" })));
+  assert.ok([...document.querySelectorAll("button")].some((element) => /more files/.test(element.getAttribute("aria-label") ?? "")), "some files are folded away");
+  assert.deepEqual([...new Set(posts)].sort(), Array.from({ length: 6 }, (_, index) => `library/shot-${index}.png`).sort());
+  assert.equal(signed, 0, "cards in a finished message never sign the live file");
+
+  // A document card loads once it is seen; the render where it becomes visible must not sign either.
+  const observer = Object.getOwnPropertyDescriptor(globalThis, "IntersectionObserver");
+  Reflect.deleteProperty(globalThis, "IntersectionObserver");
+  try {
+    await render(h(WorkspaceFileContext, { value: workspace }, h(BotBubble, { text: "[report.pdf](library/report.pdf)", threadId: "main", itemId: "m10" })));
+  } finally { if (observer) Object.defineProperty(globalThis, "IntersectionObserver", observer); }
+  assert.ok(posts.includes("library/report.pdf"));
+  assert.equal(signed, 0, "a card scrolling into view never signs the live file");
+});

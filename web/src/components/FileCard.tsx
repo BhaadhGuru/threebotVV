@@ -63,21 +63,21 @@ export function useWorkspaceSnapshot(path: string | undefined): SnapshotState {
   const threadId = workspace?.threadId ?? null;
   const workspaceRoot = workspace?.workspaceRoot ?? null;
   const itemId = workspace?.itemId ?? null;
-  const local = Boolean(threadId && !threadId.startsWith("environment:"));
-  const [state, setState] = useState<SnapshotState>({ kind: "loading" });
+  const scoped = Boolean(path && threadId && workspaceRoot && itemId && !threadId.startsWith("environment:"));
+  const key = scoped ? `${workspaceRoot}\0${threadId}\0${itemId}\0${path}` : null;
+  // Kept with the key it answers, so a card that scrolls into view (or changes file) never reads an
+  // answer meant for another one, such as the "unsupported" of its off-screen render.
+  const [state, setState] = useState<{ key: string; state: SnapshotState } | null>(null);
   useEffect(() => {
-    setState({ kind: "loading" });
-    if (!path || !threadId || !workspaceRoot || !itemId || !local) {
-      setState({ kind: "unsupported" });
-      return;
-    }
+    if (!key || !path || !threadId || !workspaceRoot || !itemId) return;
     let live = true;
     workspaceFileSnapshot(workspaceRoot, threadId, itemId, path).then((result) => {
-      if (live) setState(result.kind === "ready" ? result : { kind: result.kind });
-    }).catch(() => { if (live) setState({ kind: "unsupported" }); });
+      if (live) setState({ key, state: result.kind === "ready" ? result : { kind: result.kind } });
+    }).catch(() => { if (live) setState({ key, state: { kind: "unsupported" } }); });
     return () => { live = false; };
-  }, [local, path, threadId, workspaceRoot, itemId]);
-  return state;
+  }, [key, path, threadId, workspaceRoot, itemId]);
+  if (!key) return { kind: "unsupported" };
+  return state?.key === key ? state.state : { kind: "loading" };
 }
 
 /** The signed URL of a workspace file, for HEAD probes and playback. */

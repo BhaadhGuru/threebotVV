@@ -58,8 +58,8 @@ export function createFileSnapshotRoutes({ snapshots, send, readBody, requireJso
     const stream = snapshotStream(found.file, req.headers.range, found.size);
     const headers: OutgoingHttpHeaders = {
       "content-type": snapshotMimeType(name),
-      // Content-addressed bytes never change; a year in the browser is safe.
-      "cache-control": "public, max-age=31536000, immutable",
+      // Content-addressed bytes never change; a year in this browser (never a shared cache) is safe.
+      "cache-control": "private, max-age=31536000, immutable",
       etag: `"${id}"`,
       "x-content-type-options": "nosniff",
       // An SVG opened directly must not run as this app's origin.
@@ -67,7 +67,7 @@ export function createFileSnapshotRoutes({ snapshots, send, readBody, requireJso
       ...stream.headers,
     };
     res.writeHead(stream.status, headers);
-    if (req.method === "HEAD" || stream.status === 416) return res.end();
+    if (req.method === "HEAD" || stream.status === 416) { stream.body.destroy(); return res.end(); }
     await pipeline(stream.body, res);
   });
 

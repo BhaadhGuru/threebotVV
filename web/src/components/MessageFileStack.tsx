@@ -5,6 +5,7 @@ import { useOpenImage, type ViewerImage } from "./ImageViewer";
 import { WorkspaceFileContext } from "./WorkspaceResource";
 import { workspaceLinkPath } from "../lib/workspaceLinks";
 import "./AudioFileCard.css";
+import { workspaceFileSnapshot } from "../lib/fileSnapshots";
 import {
   fileGlyphKind, fileTypeLabel, formatSize, mediaDuration, mediaFileKind, mediaRowTiles,
   messageFileLinks, stackPage, type MessageFileLink,
@@ -198,6 +199,13 @@ export const MessageFileStack = memo(function MessageFileStack({ text }: { text:
   const resolve = useCallback((href: string) => (workspace ? workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath) : null), [workspace]);
   const links = useMemo(() => messageFileLinks(text, resolve), [text, resolve]);
   const files = links;
+  // A finished message keeps every file it linked, including ones folded under "more" or not yet scrolled
+  // to: capture them all now, or opening one later would capture whatever the file has become.
+  useEffect(() => {
+    const threadId = workspace?.threadId;
+    if (!workspace?.itemId || !threadId || threadId.startsWith("environment:")) return;
+    for (const link of links) void workspaceFileSnapshot(workspace.workspaceRoot, threadId, workspace.itemId, link.path).catch(() => {});
+  }, [links, workspace]);
   if (!workspace) return null;
   const page = stackPage(files, expanded);
   if (!page.files.length) return null;

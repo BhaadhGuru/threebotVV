@@ -32,6 +32,8 @@ type IndexEntry = {
   itemId: string;
   workspaceRoot: string;
   path: string;
+  /** Evicted for space: the message keeps saying "unavailable" instead of snapshotting today's file. */
+  evicted?: true;
 };
 type Index = { version: 2; entries: Record<string, IndexEntry> };
 
@@ -95,7 +97,8 @@ function validEntry(value: unknown): value is IndexEntry {
     && typeof entry.threadId === "string" && SAFE_ID.test(entry.threadId)
     && typeof entry.itemId === "string" && SAFE_ID.test(entry.itemId)
     && typeof entry.workspaceRoot === "string" && entry.workspaceRoot.length > 0
-    && typeof entry.path === "string" && entry.path.length > 0;
+    && typeof entry.path === "string" && entry.path.length > 0
+    && (entry.evicted === undefined || entry.evicted === true);
 }
 
 function validIndex(value: unknown): value is Index {
@@ -148,14 +151,22 @@ export function createFileSnapshots({
   const files = path.join(root, "files");
   const indexFile = path.join(root, "index.json");
   let index: Index | null = null;
+  let loading: Promise<Index> | null = null;
   let writes: Promise<unknown> = Promise.resolve();
   /** Concurrent asks for the same message + path share one copy, so two cards cannot race. */
   const pending = new Map<string, Promise<SnapshotResult>>();
   /** Blobs written but not yet in the index: a concurrent prune must not take them. */
   const writing = new Map<string, number>();
 
-  async function load(): Promise<Index> {
-    if (index) return index;
+  /** One index object for every caller: two cold requests must not each load (and then save) their own. */
+  function load(): Promise<Index> {
+    if (index) return Promise.resolve(index);
+    loading ??= read().then((state) => { index = state; return state; }).finally(() => { loading = null; });
+    return loading;
+  }
+
+  async function read(): Promise<Index> {
+    let index: Index;
     try {
       const parsed: unknown = JSON.parse(await fs.readFile(indexFile, "utf8"));
       if (parsed && typeof parsed === "object" && (parsed as { version?: unknown }).version === 1) {
@@ -171,6 +182,10 @@ export function createFileSnapshots({
         // inspection and start over: messages snapshot again, and orphaned blobs go at the next prune.
         log("file snapshots: the index is unreadable; starting a new one", error);
         await fs.rename(indexFile, `${indexFile}.corrupt-${Date.now()}`).catch(() => {});
+        index = { version: 2, entries: {} };
+        // The old index's blobs belong to no one now: free their space.
+        await pruneUnreferencedBlobs(index);
+        return index;
       }
       index = { version: 2, entries: {} };
     }
@@ -178,30 +193,37 @@ export function createFileSnapshots({
   }
 
   function save(state: Index): Promise<unknown> {
-    writes = writes.then(async () => {
+    // One failed write must not fail every later one: each save starts after the last settles.
+    const next = writes.catch(() => {}).then(async () => {
       await fs.mkdir(root, { recursive: true });
       const temporary = `${indexFile}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-      await fs.writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-      await atomicRename(temporary, indexFile);
+      try {
+        await fs.writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+        await atomicRename(temporary, indexFile);
+      } catch (error) {
+        await fs.unlink(temporary).catch(() => {});
+        throw error;
+      }
     });
-    return writes;
+    writes = next;
+    return next;
   }
 
   async function pruneUnreferencedBlobs(state: Index): Promise<void> {
-    const referenced = new Set(Object.values(state.entries).map((entry) => entry.sha256));
     let names: string[];
     try { names = await fs.readdir(files); }
     catch { return; }
     for (const name of names) {
-      if (SHA256.test(name) && !referenced.has(name) && !writing.has(name)) {
-        await fs.unlink(path.join(files, name)).catch(() => {});
-      }
+      // Checked per blob, just before it goes: another snapshot may have written or indexed it meanwhile.
+      if (!SHA256.test(name) || writing.has(name)) continue;
+      if (Object.values(state.entries).some((entry) => !entry.evicted && entry.sha256 === name)) continue;
+      await fs.unlink(path.join(files, name)).catch(() => {});
     }
   }
 
   function totalUniqueBytes(state: Index): number {
     const sizes = new Map<string, number>();
-    for (const entry of Object.values(state.entries)) sizes.set(entry.sha256, entry.size);
+    for (const entry of Object.values(state.entries)) if (!entry.evicted) sizes.set(entry.sha256, entry.size);
     let total = 0;
     for (const size of sizes.values()) total += size;
     return total;
@@ -210,12 +232,12 @@ export function createFileSnapshots({
   function evictToBudget(state: Index, keepKey: string): boolean {
     if (maxTotalBytes <= 0 || totalUniqueBytes(state) <= maxTotalBytes) return false;
     const ordered = Object.entries(state.entries)
-      .filter(([key]) => key !== keepKey)
+      .filter(([key, entry]) => key !== keepKey && !entry.evicted)
       .sort(([, a], [, b]) => a.createdAt.localeCompare(b.createdAt));
     let evicted = false;
-    for (const [key] of ordered) {
+    for (const [key, entry] of ordered) {
       if (totalUniqueBytes(state) <= maxTotalBytes) break;
-      delete state.entries[key];
+      state.entries[key] = { ...entry, evicted: true };
       evicted = true;
     }
     return evicted;
@@ -362,7 +384,11 @@ export function createFileSnapshots({
     /** Remove all snapshots belonging to a deleted Bot workspace and prune unreferenced blobs. */
     async deleteByWorkspace(workspaceRoot: unknown): Promise<number> {
       if (typeof workspaceRoot !== "string" || !workspaceRoot) return 0;
-      const resolved = (await realpathOrNull(path.resolve(workspaceRoot))) ?? path.resolve(workspaceRoot);
+      // Bot deletion has usually moved the folder to the trash already, so resolve through its parent:
+      // entries store real paths, and a symlinked data folder (macOS /var, /tmp) must still match.
+      const absolute = path.resolve(workspaceRoot);
+      const parent = await realpathOrNull(path.dirname(absolute));
+      const resolved = (await realpathOrNull(absolute)) ?? (parent ? path.join(parent, path.basename(absolute)) : absolute);
       const same = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
       return removeMatching((entry) => same(entry.workspaceRoot, resolved));
     },
