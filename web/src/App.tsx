@@ -15,7 +15,8 @@ import { threadDot } from "./lib/notificationDots";
 import { api } from "./lib/api";
 import { comparePinnedBots, isPinnedBot } from "./lib/botRoles";
 import { MOBILE_LAYOUT_QUERY } from "./lib/layout";
-import { navigationFor, navigationUrl, readNavigation, restoreNavigation } from "./lib/navigation";
+import { navigationFor, pushNavigation, readNavigation, replaceNavigation, restoreNavigation } from "./lib/navigation";
+import { useEdgeNavigation } from "./components/useEdgeNavigation";
 import { runBackGuard } from "./lib/backGuard";
 import "./home-avatar.css";
 import { DEFAULT_PALETTE, isDarkMode, PALETTES } from "./lib/themes";
@@ -163,6 +164,7 @@ function Shell() {
   const remoteLinked = useApp((s) => { const route = machineOf(activeThreadId, s.machines)?.route; return route === "linked" || route === "none"; });
   const narrow = useNarrow();
   useNavigationHistory(narrow);
+  const shell = useEdgeNavigation(narrow);
 
   useEffect(() => {
     if (settings && !projectsOn && useApp.getState().page === "projects") useApp.setState({ page: null, projectItemId: null });
@@ -176,8 +178,9 @@ function Shell() {
   }, [bot, bots, narrow, page]);
 
   const content = (
-    <div className="flex h-full bg-app">
-      <div className={narrow && (bot || page) ? "hidden" : "contents"}><Sidebar wide={narrow} /></div>
+    <div ref={shell} className="app-shell flex h-full bg-app">
+      {/* On a phone the list stays mounted under an open screen, for the back swipe to reveal. */}
+      <div className={narrow && (bot || page) ? "edge-underlay" : "contents"}><Sidebar wide={narrow} /></div>
       {!narrow && !sidebarCompact && <ColumnDivider column="sidebar" />}
       <main className={narrow ? bot || page ? "flex min-w-0 flex-1 overflow-hidden" : "hidden" : "flex min-w-0 flex-1 overflow-hidden rounded-tl-[14px] border-t border-l border-line"}>
         <Suspense fallback={<div className="grid flex-1 place-items-center bg-chat text-muted"><Spinner size={18} /></div>}>
@@ -219,8 +222,8 @@ function useNavigationHistory(narrow: boolean) {
     const initial = navigationFor(useApp.getState(), initialNarrow);
     if (initialNarrow && initial.view !== "list") {
       history.replaceState({ view: "list" }, "", location.pathname);
-      history.pushState(initial, "", navigationUrl(initial, location.pathname));
-    } else history.replaceState(initial, "", navigationUrl(initial, location.pathname));
+      pushNavigation(initial);
+    } else replaceNavigation(initial);
     let restoring = false;
     const onPop = (event: PopStateEvent) => {
       const route = readNavigation(event.state);
@@ -228,8 +231,7 @@ function useNavigationHistory(narrow: boolean) {
       // An editor or confirmation opened inside a route can pin it: Back asks that surface to
       // close (or to keep an unsaved draft) instead of popping the screen underneath it.
       if (runBackGuard()) {
-        const next = navigationFor(useApp.getState(), narrowRef.current);
-        history.pushState(next, "", navigationUrl(next, location.pathname));
+        pushNavigation(navigationFor(useApp.getState(), narrowRef.current));
         return;
       }
       restoring = true;
@@ -252,26 +254,24 @@ function useNavigationHistory(narrow: boolean) {
           useApp.setState({ detailsOpen: false });
           restoring = false;
         }
-        const next = navigationFor(useApp.getState(), narrow);
-        history.pushState(next, "", navigationUrl(next, location.pathname));
+        pushNavigation(navigationFor(useApp.getState(), narrow));
         return;
       }
       if (s.exchangeBotSlug !== prev.exchangeBotSlug) {
         if (!s.exchangeBotSlug && history.state?.view === "exchange") history.back();
-        else { const next = navigationFor(s, narrow); history.pushState(next, "", navigationUrl(next, location.pathname)); }
+        else pushNavigation(navigationFor(s, narrow));
         return;
       }
       if (!narrow && s.dialog !== "search" && prev.dialog !== "search") return;
       const overlayOpen = (narrow && s.detailsOpen && s.selected) || s.dialog;
       const wasOpen = (narrow && prev.detailsOpen && prev.selected) || prev.dialog;
-      if (overlayOpen && !wasOpen) { const next = navigationFor(s, narrow); history.pushState(next, "", navigationUrl(next, location.pathname)); }
+      if (overlayOpen && !wasOpen) pushNavigation(navigationFor(s, narrow));
       else if (!overlayOpen && wasOpen && history.state?.view === "overlay") history.back();
     });
     return () => { window.removeEventListener("popstate", onPop); unsubscribe(); };
   }, []);
   useEffect(() => {
-    const current = navigationFor(useApp.getState(), narrow);
-    history.replaceState(current, "", navigationUrl(current, location.pathname));
+    replaceNavigation(navigationFor(useApp.getState(), narrow));
   }, [narrow]);
 }
 

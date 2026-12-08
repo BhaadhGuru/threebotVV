@@ -41,6 +41,30 @@ export function navigationUrl(route: Navigation, pathname: string) {
   return `${pathname}${query.size ? `?${query}` : ""}`;
 }
 
+/**
+ * Add a screen to the browser history. Its entry also notes the view it was opened over, so a
+ * back swipe can show what Back returns to beneath the screen it drags away (lib/useEdgeSwipe.ts).
+ */
+export function pushNavigation(route: Navigation) {
+  history.pushState({ ...route, under: viewOf(history.state) }, "", navigationUrl(route, location.pathname));
+}
+
+/** Rewrite the current entry; what it was opened over stays. */
+export function replaceNavigation(route: Navigation) {
+  history.replaceState({ ...route, under: viewBelow(history.state) }, "", navigationUrl(route, location.pathname));
+}
+
+const VIEWS: readonly Navigation["view"][] = ["list", "chat", "exchange", "projects", "map", "work", "room", "overlay"];
+function viewOf(state: unknown): Navigation["view"] | null {
+  if (typeof state !== "object" || state === null || !("view" in state)) return null;
+  return VIEWS.find((view) => view === state.view) ?? null;
+}
+
+/** The view this history entry was opened over, as pushNavigation noted it; null when unknown. */
+export function viewBelow(state: unknown): Navigation["view"] | null {
+  return typeof state === "object" && state !== null && "under" in state ? viewOf({ view: state.under }) : null;
+}
+
 function isDialog(value: unknown): value is Dialog {
   if (value === null || value === "new-bot" || value === "adopt-project" || value === "settings" || value === "search" || value === "connect-apps") return true;
   if (typeof value !== "object" || value === null || !("kind" in value)) return false;

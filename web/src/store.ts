@@ -20,6 +20,7 @@ export {
   loadMachines,
   machineOf,
   linkedOnly,
+  openAppLink,
 } from "./store/authSlice";
 
 export {

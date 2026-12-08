@@ -6,6 +6,21 @@ type ContentOffset = Offset & { entryId: string; path: number[]; tag: string };
 type View = { top: number; followLatest: boolean; content: Map<string, ContentOffset>; visibleCount: number; entryCount: number };
 
 const HISTORY_BATCH = 20;
+/** Within this of the latest message, a reader stays with it when the chat is resized. */
+export const NEAR_LATEST = 160;
+
+/**
+ * Where a reader near the latest message stays when the chat's height changes (the keyboard opens,
+ * the composer grows a line, the phone rotates): the same distance from the bottom, so the newest
+ * bubble stays just above the composer, as in a native chat. Further up, null: the top holds.
+ */
+export function bottomAnchoredTop(before: { top: number; scrollHeight: number; clientHeight: number }, after: { scrollHeight: number; clientHeight: number }): number | null {
+  // Unchanged, or a scroller not laid out (hidden): nothing to anchor.
+  if (before.clientHeight === after.clientHeight || before.clientHeight <= 0 || after.clientHeight <= 0) return null;
+  const fromBottom = Math.max(0, before.scrollHeight - before.clientHeight - before.top);
+  if (fromBottom > NEAR_LATEST) return null;
+  return Math.max(0, after.scrollHeight - after.clientHeight - fromBottom);
+}
 
 // View state belongs to the conversation, including when Chat is unmounted.
 // Keep DOM nodes out of this cache so leaving a conversation releases its tree.
@@ -42,7 +57,7 @@ export function useChatScroll({ threadKey, loaded, entries }: { threadKey: strin
     if (view.followLatest) view.visibleCount = HISTORY_BATCH;
     return view;
   }, [threadKey]);
-  const active = useRef<{ key: string; view: View; loaded: boolean; restoring: boolean; height: number; viewportHeight: number; anchoring: string } | null>(null);
+  const active = useRef<{ key: string; view: View; loaded: boolean; restoring: boolean; height: number; viewportHeight: number; top: number; anchoring: string } | null>(null);
   const written = useRef(new WeakMap<HTMLElement, Offset>());
   const [showJump, setShowJump] = useState(!view.followLatest);
   const [, refreshHistory] = useState(0);
@@ -60,6 +75,7 @@ export function useChatScroll({ threadKey, loaded, entries }: { threadKey: strin
     if (element.scrollTop === top && element.scrollLeft === left) return;
     element.scrollTop = top;
     element.scrollLeft = left;
+    if (element === scroller.current && active.current) active.current.top = element.scrollTop;
     // Browsers clamp offsets and dispatch scroll asynchronously. Ignore that
     // event rather than replacing the saved position with a loading clamp.
     written.current.set(element, { top: element.scrollTop, left: element.scrollLeft });
@@ -68,10 +84,14 @@ export function useChatScroll({ threadKey, loaded, entries }: { threadKey: strin
     const current = active.current;
     const element = scroller.current;
     if (!current?.loaded || !element) return;
+    const before = { top: current.top, scrollHeight: current.height, clientHeight: current.viewportHeight };
     current.height = element.scrollHeight;
     current.viewportHeight = element.clientHeight;
+    const anchored = current.view.followLatest ? null : bottomAnchoredTop(before, element);
     if (current.view.followLatest) write(element, element.scrollHeight);
+    else if (anchored !== null) { current.view.top = anchored; write(element, anchored); }
     else if (current.restoring) write(element, current.view.top);
+    current.top = element.scrollTop;
     if (!current.restoring || !current.view.content.size) return;
     const entries = new Map(Array.from(element.querySelectorAll<HTMLElement>("[data-chat-entry]")).map((entry) => [entry.getAttribute("data-chat-entry"), entry]));
     for (const offset of current.view.content.values()) {
@@ -83,7 +103,7 @@ export function useChatScroll({ threadKey, loaded, entries }: { threadKey: strin
 
   useLayoutEffect(() => {
     const element = scroller.current;
-    const current = { key: threadKey, view, loaded, restoring: true, height: element?.scrollHeight ?? 0, viewportHeight: element?.clientHeight ?? 0, anchoring: element?.style.overflowAnchor ?? "" };
+    const current = { key: threadKey, view, loaded, restoring: true, height: element?.scrollHeight ?? 0, viewportHeight: element?.clientHeight ?? 0, top: element?.scrollTop ?? 0, anchoring: element?.style.overflowAnchor ?? "" };
     active.current = current;
     const revealSearch = () => {
       current.restoring = false;
@@ -168,9 +188,10 @@ export function useChatScroll({ threadKey, loaded, entries }: { threadKey: strin
     written.current.delete(target);
     if (expected && target.scrollTop === expected.top && target.scrollLeft === expected.left) return;
     if (target === element) {
-      // A shrinking transcript can clamp scrollTop before ResizeObserver runs.
+      // A shrinking transcript or a resized chat can clamp scrollTop before ResizeObserver runs.
       // That is layout, not a new reading position chosen by the user.
-      if (current.restoring && (current.height !== element.scrollHeight || current.viewportHeight !== element.clientHeight)) { restore(); return; }
+      if (current.viewportHeight !== element.clientHeight || (current.restoring && current.height !== element.scrollHeight)) { restore(); return; }
+      current.top = element.scrollTop;
       onUserScrollIntent();
     } else {
       const offset = contentOffset(target, element);

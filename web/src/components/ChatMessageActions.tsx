@@ -9,6 +9,7 @@ import { EmojiPicker } from "./EmojiPicker";
 import "./ChatMessageActions.css";
 import { QuoteSelectionSheet } from "./QuoteSelectionSheet";
 import { fullTime } from "../lib/messageTime";
+import { inBackSwipeZone } from "../lib/useEdgeSwipe";
 
 type ActionState = "idle" | "copying" | "copied" | "copy-error" | "marking-unread" | "marked-unread" | "unread-error" | "selection-error";
 const QUICK_REACTIONS = ["👍", "👎", "❤️", "😂", "🎉", "😮", "🔥", "👀", "🙏", "😢", "💯"];
@@ -296,7 +297,8 @@ export function ChatMessageActions({ text, at, threadId, itemId, runId, onReply,
     const selected = selecting || ownsSelection();
     if (selected) return;
     const point = { x: event.clientX, y: event.clientY };
-    if (citable && !selected && !(event.target instanceof Element && event.target.closest("pre,table"))) {
+    // At the screen's left edge the drag is the back swipe (lib/useEdgeSwipe.ts), not a citation.
+    if (citable && !selected && !inBackSwipeZone(event.clientX) && !(event.target instanceof Element && event.target.closest("pre,table"))) {
       const cancelOnSecondTouch = (pointer: globalThis.PointerEvent) => {
         if (pointer.pointerType === "touch" && !pointer.isPrimary) { cancelHold(); endSwipe(); }
       };

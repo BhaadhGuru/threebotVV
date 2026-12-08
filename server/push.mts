@@ -9,6 +9,7 @@ import type { Bot } from "./main-bot.mts";
 import type { T3Client } from "./t3rpc.mts";
 import { botIdentity } from "./bot-icons.mts";
 import { effectiveAlerts, routineOwner, routinePlace, routineTag, type RoutineRecord } from "./routine-alerts.mts";
+import { appRouteUrl } from "../shared/deep-link.mts";
 
 const MAX_SUBSCRIPTIONS = 20;
 const MAX_ENDPOINT = 2_048;
@@ -356,6 +357,12 @@ type ShellEvent = {
 
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
+/** The request a waiting thread asks about, so its notice opens on that card. */
+function pendingRequestId(thread: ShellThread): string | null {
+  const request = thread.pendingRuntimeRequest;
+  return typeof request === "object" && request !== null && "id" in request && typeof request.id === "string" ? request.id : null;
+}
+
 /**
  * A notification that needs the user belongs to one conversation. A completion stays one per Bot:
  * three finished runs leave one updated notification, not three.
@@ -479,7 +486,7 @@ export function createPushNotifier({
       title: `${routine.bot.name} · ${routine.task.title}`,
       body,
       tag: waiting ? waitingTag(routine.bot.slug, thread.id) : routineTag(routine.task.id),
-      url: `/?bot=${encodeURIComponent(routine.bot.slug)}&thread=${encodeURIComponent(thread.id)}`,
+      url: appRouteUrl({ bot: routine.bot.slug, thread: thread.id, request: waiting ? pendingRequestId(thread) : null }),
       bot: routine.bot.slug,
       ...(threadView ? { thread: threadView } : {}),
       ...await botIdentity(routine.bot),
@@ -530,7 +537,7 @@ export function createPushNotifier({
       title: `${owner.name} · ${task.title}`,
       body: "The run could not be dispatched.",
       tag: routineTag(task.id),
-      url: `/?bot=${encodeURIComponent(owner.slug)}${task.threadId ? `&thread=${encodeURIComponent(task.threadId)}` : ""}`,
+      url: appRouteUrl({ bot: owner.slug, thread: task.threadId }),
       bot: owner.slug,
       ...(threadView ? { thread: threadView } : {}),
       ...await botIdentity(owner),
@@ -566,9 +573,8 @@ export function createPushNotifier({
       title: owner.name,
       body,
       tag: waiting ? waitingTag(owner.slug, thread.id) : owner.slug,
-      url: waiting
-        ? `/?bot=${encodeURIComponent(owner.slug)}&thread=${encodeURIComponent(thread.id)}`
-        : `/?bot=${encodeURIComponent(owner.slug)}`,
+      // A wait opens its conversation on the card that asks; a completion opens the Bot's chat.
+      url: waiting ? appRouteUrl({ bot: owner.slug, thread: thread.id, request: pendingRequestId(thread) }) : appRouteUrl({ bot: owner.slug }),
       bot: owner.slug,
       // A side chat is a conversation of its own; the Bot's chat is the Bot's view.
       ...(waiting && thread.id !== owner.mainThreadId ? { thread: thread.id } : {}),
@@ -626,7 +632,7 @@ export function createPushNotifier({
       title: routineTitle ? `${owner.name} · ${routineTitle}` : owner.name,
       body: "Answered",
       tag: waitingTag(owner.slug, thread.id),
-      url: `/?bot=${encodeURIComponent(owner.slug)}&thread=${encodeURIComponent(thread.id)}`,
+      url: appRouteUrl({ bot: owner.slug, thread: thread.id }),
       bot: owner.slug,
       ...(thread.id !== owner.mainThreadId ? { thread: thread.id } : {}),
       // The "Answered" a browser may be left with is still this Bot's.

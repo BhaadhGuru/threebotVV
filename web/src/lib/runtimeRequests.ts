@@ -1,3 +1,4 @@
+import type { Entry } from "./transcript";
 import type { RuntimeRequest, TurnItem } from "./types";
 
 // These fields mirror T3's orchestrationV2 request contracts. TurnItem's
@@ -31,6 +32,14 @@ function decision(value: unknown): ApprovalDecision | undefined {
 export function findRequest(reqs: Record<string, RuntimeRequest>, requestId: unknown) {
   if (typeof requestId !== "string" || !requestId) return undefined;
   return reqs[requestId] ?? Object.values(reqs).find((r) => r.id.endsWith(requestId) || requestId.endsWith(r.id));
+}
+
+/** The chat entry of the card a request link names (an approval, question or secret), once it is loaded. */
+export function requestEntryId(entries: readonly Entry[], requestId: string): string | null {
+  const card = (same: (id: string) => boolean) => entries.findLast((entry) => (entry.kind === "approval" || entry.kind === "question" || entry.kind === "secret")
+    && [entry.item.requestId, "request" in entry ? entry.request?.id : undefined].some((id) => typeof id === "string" && id !== "" && same(id)))?.id;
+  // An exact id first; then one with or without its provider prefix, as findRequest allows.
+  return card((id) => id === requestId) ?? card((id) => id.endsWith(requestId) || requestId.endsWith(id)) ?? null;
 }
 
 export function requestStatus(item: TurnItem, request?: RuntimeRequest): RequestStatus {

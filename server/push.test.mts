@@ -121,7 +121,8 @@ test("the notifier ignores the first snapshot and pushes completions and request
   assert.ok(Buffer.byteLength(JSON.stringify(sent[0])) < 3_500, "fits a push service's 4 KB limit");
   assert.equal(typeof sent[0].timestamp, "number");
   assert.equal(sent[1].tag, "waiting:alpha:thread-1");
-  assert.equal(sent[1].url, "/?bot=alpha&thread=thread-1");
+  // The notice opens the conversation on the card that asks.
+  assert.equal(sent[1].url, "/?bot=alpha&thread=thread-1&request=request-1");
   assert.equal(sent[1].kind, "waiting");
   // Answered (here or on another device): every device closes that conversation's notice.
   handler!({ kind: "thread.updated", thread: { id: "thread-1", projectId: "project", status: "running", activityRunStatus: "running", pendingRuntimeRequest: null } });
@@ -402,6 +403,8 @@ test("a muted Bot's request still resolves, and a reconnect resolves what was an
   handler!({ kind: "thread.updated", thread: side("side-2", true) });
   await until(() => sent.length === 2);
   assert.deepEqual(sent.map((p) => [p.kind, p.tag]), [["waiting", "waiting:alpha:side-1"], ["waiting", "waiting:alpha:side-2"]]);
+  // A side chat's notice opens that side chat, on the card that asks, not the Bot's main chat.
+  assert.deepEqual(sent.map((p) => [p.url, p.thread]), [["/?bot=alpha&thread=side-1&request=r-side-1", "side-1"], ["/?bot=alpha&thread=side-2&request=r-side-2", "side-2"]]);
   bot.notifications = false;
   handler!({ kind: "thread.updated", thread: side("side-1", false) });
   await until(() => sent.length === 3);
@@ -579,6 +582,7 @@ test("an opted-in own-thread routine notifies finished, failed and waiting with 
   assert.deepEqual([failed.title, failed.body, failed.kind, failed.tag], ["Alpha · Own check", "The run failed", "failed", "routine:task-own"]);
   const waiting = await wait("own");
   assert.deepEqual([waiting.title, waiting.body, waiting.kind, waiting.tag], ["Alpha · Own check", "Needs attention", "waiting", "waiting:alpha:own"]);
+  assert.match(waiting.url, /^\/\?bot=alpha&thread=own&request=[\w:.-]+$/, "a routine's wait opens on its request card");
   const resolved = await answer("own");
   assert.deepEqual(resolved.map((item) => [item.kind, item.tag]), [["resolved", "waiting:alpha:own"], ["finished", "routine:task-own"]]);
   notifier.stop();

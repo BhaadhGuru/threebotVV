@@ -3,6 +3,8 @@
  * this file: the worker is emitted as a classic script with no imports. Keep the two in sync; the
  * page test and the worker test assert the same fields.
  */
+import { appRouteUrl } from "../../../shared/deep-link.mts";
+
 export type NotificationPayload = {
   title?: unknown;
   body?: unknown;
@@ -43,11 +45,22 @@ export function waitingThread(tag: string): string | null {
   return match ? match[1] : null;
 }
 
-export function notificationTarget(slug: string, kind: "finished" | "waiting", threadId: string): { tag: string; url: string } {
-  const bot = encodeURIComponent(slug);
-  return kind === "waiting"
-    ? { tag: waitingTag(slug, threadId), url: `/?bot=${bot}&thread=${encodeURIComponent(threadId)}` }
-    : { tag: slug, url: `/?bot=${bot}` };
+/**
+ * The tag and link of a Bot's notice. A wait opens its conversation (on another machine too) on the
+ * request card that asks; a completion opens the Bot's chat. The gateway's pushes use the same links.
+ */
+export function notificationTarget(slug: string, kind: "finished" | "waiting", threadId: string, request?: string | null): { tag: string; url: string } {
+  if (kind !== "waiting") return { tag: slug, url: appRouteUrl({ bot: slug }) };
+  return { tag: waitingTag(slug, threadId), url: appRouteUrl({ bot: slug, ...threadRoute(threadId), request }) };
+}
+
+/**
+ * A thread key as a link names it. One on another machine is keyed `environment:<machine>:<thread>`
+ * (threadKey in lib/t3.ts, kept out of this dependency-free module); the link names the two apart.
+ */
+export function threadRoute(threadId: string): { thread: string; environment?: string } {
+  const remote = /^environment:([^:]+):(.+)$/s.exec(threadId);
+  return remote ? { thread: decodeURIComponent(remote[2]), environment: decodeURIComponent(remote[1]) } : { thread: threadId };
 }
 
 /** Android's status-bar badge: the Bot's white silhouette, or Threebot's own for a photo (never Chrome's letter). */

@@ -113,6 +113,8 @@ export type State = {
   dialog: Dialog;
   searchSession: SearchSession;
   searchResultRevision: number;
+  /** The request card a notification opened a conversation on; that chat brings it into view, then clears it. */
+  requestFocus: { thread: string; request: string } | null;
   settingsPane: string;
   toast: string | null;
   /** A link shown after the toast's text, such as release notes. `open` handles it in the app instead. */
@@ -176,6 +178,7 @@ export const useApp = create<State>(() => ({
   dialog: null,
   searchSession: { query: "", filter: "All", index: 0, scrollTop: 0 },
   searchResultRevision: 0,
+  requestFocus: null,
   settingsPane: "general",
   toast: null,
   toastLink: null,

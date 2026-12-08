@@ -378,14 +378,31 @@ self.addEventListener("pushsubscriptionchange", (event) => {
   })());
 });
 
+// A notice's link opens in a window that is already showing the app, in place: the page answers
+// "threebot:open-link" (main.tsx) and goes there without reloading, which keeps its drafts, scroll
+// and connection. A page that can't (an older build, still signing in, a link to something it hasn't
+// loaded) answers false or not at all, and the window is navigated to the link instead.
+const OPEN_LINK_TIMEOUT_MS = 1_500;
+function openInPlace(client: WindowClient, url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const done = (opened: boolean) => { clearTimeout(timer); channel.port1.close(); resolve(opened); };
+    const timer = setTimeout(() => done(false), OPEN_LINK_TIMEOUT_MS);
+    channel.port1.onmessage = (event) => done(event.data === true);
+    try { client.postMessage({ type: "threebot:open-link", url }, [channel.port2]); } catch { done(false); }
+  });
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   event.waitUntil((async () => {
     const target = new URL(event.notification.data?.url ?? "./", SCOPE).href;
-    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    const open = windows.find((client) => client.url.startsWith(SCOPE.href));
+    const windows = (await self.clients.matchAll({ type: "window", includeUncontrolled: true })).filter((client) => client.url.startsWith(SCOPE.href));
+    // The window the person was last looking at, when there are several.
+    const open = windows.find((client) => client.focused) ?? windows.find((client) => client.visibilityState === "visible") ?? windows[0];
     if (!open) return self.clients.openWindow(target);
-    await open.focus();
+    await open.focus().catch(() => {});
+    if (await openInPlace(open, target)) return;
     try {
       await open.navigate(target);
     } catch {

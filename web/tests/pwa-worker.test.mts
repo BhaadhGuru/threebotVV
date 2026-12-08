@@ -132,6 +132,8 @@ function worker(build, caches = cacheStorage()) {
   let claimCalls = 0, skipCalls = 0;
   const navigated = [];
   const opened: string[] = [];
+  const posted: { window: number; message: unknown }[] = [];
+  const focusedWindows: number[] = [];
   const shown: { title: string; options: NotificationOptions }[] = [];
   // What the tray still holds: a notification replaces one with its tag, and close() removes it.
   const tray: { tag: string; title: string; body?: string; close(): void }[] = [];
@@ -139,7 +141,21 @@ function worker(build, caches = cacheStorage()) {
     location: new URL(build.manifest.base + "sw.js", origin),
     clients: {
       async claim() { claimCalls++; },
-      async matchAll() { return (build.openWindows ?? []).map((url) => ({ url, visibilityState: build.visible ? "visible" : "hidden", async focus() {}, async navigate(target) { if (build.navigateFails) throw new Error("not controlled"); navigated.push(target); } })); },
+      async matchAll() {
+        return (build.openWindows ?? []).map((url, index) => ({
+          url, focused: build.focusedWindow === index, visibilityState: build.visible ? "visible" : "hidden",
+          async focus() { focusedWindows.push(index); },
+          async navigate(target) { if (build.navigateFails) throw new Error("not controlled"); navigated.push(target); },
+          // The page's answer to "threebot:open-link" (main.tsx): true, false, or none at all (an older build).
+          ...(build.pageAnswers === undefined ? {} : {
+            postMessage(message, [port]) {
+              // The worker runs in its own realm: compare plain copies.
+              posted.push({ window: index, message: JSON.parse(JSON.stringify(message)) });
+              if (build.pageAnswers !== "silent") port.postMessage(build.pageAnswers);
+            },
+          }),
+        }));
+      },
       async openWindow(target: string) { opened.push(target); return null; },
     },
     registration: {
@@ -162,11 +178,11 @@ function worker(build, caches = cacheStorage()) {
     addEventListener(name, listener) { listeners.set(name, listener); },
   };
   vm.runInNewContext(build.source, {
-    self, caches, URL, Request, Response, Uint8Array, crypto: webcrypto, setTimeout, AbortSignal, btoa,
+    self, caches, URL, Request, Response, Uint8Array, crypto: webcrypto, setTimeout, clearTimeout, AbortSignal, btoa, MessageChannel,
     fetch: async (request) => { if (offline) throw new TypeError("Network offline"); return fetch(request); },
   }, { filename: "produced-sw.js" });
   return {
-    caches, navigated, opened, shown, tray, get claimCalls() { return claimCalls; }, get skipCalls() { return skipCalls; },
+    caches, navigated, opened, shown, tray, posted, focusedWindows, get claimCalls() { return claimCalls; }, get skipCalls() { return skipCalls; },
     async lifecycle(name) {
       const pending = [];
       listeners.get(name)({ waitUntil(promise) { pending.push(promise); } });
@@ -604,6 +620,37 @@ test("a notification click navigates the open window, and opens a new one when i
   const failing = worker({ ...app, openWindows: [`${origin}/`], navigateFails: true });
   await failing.click({ url: "/?bot=beta" });
   assert.deepEqual(failing.opened, [`${origin}/?bot=beta`]);
+});
+
+test("cold: a notification click with no window open launches the app on the exact link", async () => {
+  const runtime = worker({ ...app, openWindows: [] });
+  await runtime.click({ url: "/?bot=alpha&thread=environment-thread&environment=mac-mini&request=request-1" });
+  assert.deepEqual(runtime.opened, [`${origin}/?bot=alpha&thread=environment-thread&environment=mac-mini&request=request-1`]);
+  assert.deepEqual(runtime.navigated, []);
+});
+
+test("warm: an open window goes to the link in place, without a reload", async () => {
+  const runtime = worker({ ...app, openWindows: [`${origin}/?bot=beta`], pageAnswers: true });
+  await runtime.click({ url: "/?bot=alpha&thread=side-1&request=request-1" });
+  assert.deepEqual(runtime.posted, [{ window: 0, message: { type: "threebot:open-link", url: `${origin}/?bot=alpha&thread=side-1&request=request-1` } }]);
+  assert.deepEqual(runtime.focusedWindows, [0]);
+  assert.deepEqual([runtime.navigated, runtime.opened], [[], []], "nothing reloads or opens");
+  // A room's notice takes the same path.
+  await runtime.click({ url: "/?room=design" });
+  assert.equal(runtime.posted.at(-1)?.message.url, `${origin}/?room=design`);
+});
+
+test("warm: the window last looked at gets the link, and one that can't open it in place is navigated", async () => {
+  const runtime = worker({ ...app, openWindows: [`${origin}/`, `${origin}/?bot=beta`], focusedWindow: 1, pageAnswers: false });
+  await runtime.click({ url: "/?bot=alpha" });
+  assert.deepEqual(runtime.posted.map((entry) => entry.window), [1]);
+  assert.deepEqual(runtime.navigated, [`${origin}/?bot=alpha`], "the page said no: the link loads instead");
+  // An older page that never answers is navigated after a short wait, not left where it was.
+  const silent = worker({ ...app, openWindows: [`${origin}/`], pageAnswers: "silent" });
+  const started = Date.now();
+  await silent.click({ url: "/?bot=alpha&thread=thread-1" });
+  assert.deepEqual(silent.navigated, [`${origin}/?bot=alpha&thread=thread-1`]);
+  assert.ok(Date.now() - started < 5_000);
 });
 
 // ---------- Web Share Target ----------
