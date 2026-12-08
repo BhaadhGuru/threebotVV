@@ -13,7 +13,7 @@ import { getDisplayModelName, getTriggerDisplayModelName, selectionForModel } fr
 import { canStartSideChat } from "../lib/sideChats";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import { isWorkflowStep } from "../lib/workflowSteps";
-import { workOwner, workRoots } from "../lib/workOverview";
+import { compareWork, workOwner, workRoots, workState } from "../lib/workOverview";
 import { routineOwner } from "../lib/routineAlerts";
 import { WorkspaceResourceViewer } from "./WorkspaceResource";
 import type { Bot, DetailsTab, ModelSelection, Provider } from "../lib/types";
@@ -133,16 +133,18 @@ export function SearchDialog() {
     return () => { current = false; clearTimeout(timer); };
   }, [remoteNeedle, view, workspaceKey]);
 
-  // What waits on a person here: Work's "Needs you" rule for this device's threads (a pending request,
-  // not archived, not a workflow step), with Work's owner (the Bot whose chat or routine it came from). Newest first.
+  // What waits on a person here: Work's "Needs you" rows for this device's threads (a pending request, or a
+  // recent failure not yet opened), with Work's owner and order.
   const needs = useMemo(() => {
     const { roots } = workRoots(Object.values(bots), tasks, routineAlerts);
     const local = machines?.find((machine) => machine.local)?.environmentId;
     const ancestry = { threads, delegates: new Map<string, string>(), environmentKey: (environmentId: string, threadId: string) => environmentId === local ? threadId : threadKey({ environmentId, threadId }) };
-    return Object.entries(threads).flatMap(([id, thread]): Extract<Result, { kind: "work" }>[] => {
-      const owner = thread.pendingRuntimeRequest && !thread.archivedAt && !isWorkflowStep(thread) ? workOwner(id, ancestry, roots) : undefined;
-      return owner ? [{ kind: "work", key: `work:${id}`, bot: owner, title: thread.title, detail: owner.name, threadId: id }] : [];
-    }).sort((a, b) => (threads[b.threadId].updatedAt ?? "").localeCompare(threads[a.threadId].updatedAt ?? ""));
+    return Object.entries(threads).flatMap(([id, thread]) => {
+      const state = isWorkflowStep(thread) ? undefined : workState(thread);
+      const owner = state?.group === "needs" ? workOwner(id, ancestry, roots) : undefined;
+      return state && owner ? [{ ...state, id, owner, thread }] : [];
+    }).sort(compareWork).map(({ id, owner, thread, status }): Extract<Result, { kind: "work" }> => (
+      { kind: "work", key: `work:${id}`, bot: owner, title: thread.title, detail: status === "Failed" ? `${owner.name} · Failed` : owner.name, threadId: id }));
   }, [threads, bots, tasks, routineAlerts, machines]);
   const currentModel = bot ? chatModelFrom(bot, bot.mainThreadId ? threads[bot.mainThreadId] : undefined, bot.projectId ? projects[bot.projectId] : undefined) : null;
   const enterModels = () => { setModels(true); setQ(""); setI(0); input.current?.focus({ preventScroll: true }); };
@@ -169,7 +171,7 @@ export function SearchDialog() {
       add("copy-link", { title: "Copy Bot link", detail: bot.name, icon: Link2, keywords: "share url", run: () => { close(); copyText(`${location.origin}/?bot=${encodeURIComponent(bot.slug)}`).then(() => toast("Copied Bot link"), () => toast("Couldn't copy the link")); } }, "bot");
     }
     const waiting = needs.length;
-    add("work", { title: "Open Work", detail: waiting ? `${waiting} waiting for you` : "Running and finished work", icon: BriefcaseBusiness, keywords: "needs you waiting inbox tasks", count: waiting || undefined, quick: true, run: openWork });
+    add("work", { title: "Open Work", detail: waiting ? `${waiting} waiting for you` : "Running and finished work", icon: BriefcaseBusiness, shortcut: "mod+i", keywords: "needs you waiting inbox tasks", count: waiting || undefined, quick: true, run: openWork });
     add("new-bot", { title: "New Bot", detail: "Create a Bot", icon: Plus, shortcut: "mod+n", keywords: "create add", quick: true, run: () => openDialog("new-bot") });
     add("new-room", { title: "New Room", detail: "Bots in one conversation", icon: Users, keywords: "create add group", run: () => openDialog({ kind: "room" }) });
     add("settings", { title: "Open Settings", detail: "Settings", icon: Settings, shortcut: "mod+,", keywords: "preferences options", quick: true, run: () => openDialog("settings") });
