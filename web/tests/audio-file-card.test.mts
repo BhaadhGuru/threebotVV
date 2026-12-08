@@ -68,9 +68,9 @@ test("a shared sound has no nested buttons and exposes a labelled seek control i
   assert.ok(card().querySelector("[data-audio-controls]").className.includes("flex-wrap"));
   assert.ok(range.parentElement.className.includes("min-w-[96px]"));
   assert.ok(range.parentElement.className.includes("flex-1"));
-  const play = button("Loading voice.mp3");
-  assert.ok(play);
-  assert.equal(play.disabled, true);
+  const play = button("Play voice.mp3");
+  assert.ok(play, "Play works before metadata: iOS Safari may not preload it, and play() loads the file");
+  assert.equal(play.disabled, false);
   assert.ok(play.className.includes("size-11"), "44px touch target");
   const rate = button("Playback speed");
   assert.ok(rate.className.includes("h-11") && rate.className.includes("w-11"), "44px touch target");
@@ -128,5 +128,5 @@ test("an unknown duration keeps playback usable without a seek bar, and a decode
   const retry = [...card().querySelectorAll("button")].find((element) => element.textContent === "Retry");
   await click(retry);
   assert.ok(!card().querySelector('[role="alert"]'), "Retry leaves the error state");
-  assert.ok(button("Loading voice.mp3"));
+  assert.ok(button("Play voice.mp3"));
 });

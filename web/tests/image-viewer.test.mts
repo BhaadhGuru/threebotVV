@@ -292,21 +292,22 @@ test("zoom buttons and + - 0 keys zoom around the centre, and arrows pan instead
 
 test("Copy image puts the displayed PNG on the clipboard and reports success", async () => {
   const writes = [];
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write: async (items) => { writes.push(items); } } });
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write: async (items) => { writes.push(await items[0].items["image/png"]); } } });
   Object.defineProperty(globalThis, "ClipboardItem", { configurable: true, value: class { items: Record<string, Blob>; constructor(items: Record<string, Blob>) { this.items = items; } } });
   await render(message());
   await click("Open image: Weekly chart");
   mock.method(globalThis, "fetch", async () => new Response(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }), { status: 200 }));
   await click("Copy image");
   assert.equal(writes.length, 1);
-  const item = writes[0][0];
-  assert.ok(item.items["image/png"] instanceof Blob);
+  assert.ok(writes[0] instanceof Blob);
+  assert.equal(writes[0].type, "image/png");
   assert.equal(viewer().querySelector(".image-viewer-status").textContent, "Image copied");
 });
 
 test("a copy in flight is cancelled when the viewer switches images, so the wrong picture never reaches the clipboard", async () => {
   const writes = [];
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write: async (items) => { writes.push(items); } } });
+  let calls = 0;
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write: async (items) => { calls++; writes.push(await items[0].items["image/png"]); } } });
   Object.defineProperty(globalThis, "ClipboardItem", { configurable: true, value: class { items: Record<string, Blob>; constructor(items: Record<string, Blob>) { this.items = items; } } });
   let release: (value: Response) => void;
   const held = new Promise((resolve) => { release = resolve; });
@@ -315,6 +316,7 @@ test("a copy in flight is cancelled when the viewer switches images, so the wron
   mock.method(globalThis, "fetch", async () => held);
   await click("Copy image");
   assert.equal(viewer().querySelector(".image-viewer-status").textContent, "Copying image…");
+  assert.equal(calls, 1, "the clipboard write starts inside the click (Safari's user-gesture rule), before the fetch finishes");
   await key("ArrowRight");
   assert.ok(!viewer().querySelector(".image-viewer-status"), "the switch clears the old copy feedback");
   release(new Response(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }), { status: 200 }));
@@ -324,7 +326,7 @@ test("a copy in flight is cancelled when the viewer switches images, so the wron
 
 test("Copy image explains a blocked clipboard and an unsupported browser", async () => {
   Object.defineProperty(globalThis, "ClipboardItem", { configurable: true, value: class { items: Record<string, Blob>; constructor(items: Record<string, Blob>) { this.items = items; } } });
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write: async () => { throw new DOMException("denied", "NotAllowedError"); } } });
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write: async (items) => { await items[0].items["image/png"]; throw new DOMException("denied", "NotAllowedError"); } } });
   await render(message());
   await click("Open image: Weekly chart");
   mock.method(globalThis, "fetch", async () => new Response(new Blob([new Uint8Array([1])], { type: "image/png" }), { status: 200 }));

@@ -47,11 +47,14 @@ export function AudioFileCard({ link }: { link: MessageFileLink }) {
     setPhase("loading");
   }, [url, attempt]);
 
+  // Play stays available before metadata arrives: iOS Safari may not preload it, and play() loads the file itself.
+  const canPlay = Boolean(url) && phase !== "error";
   const retry = () => setAttempt((value) => value + 1);
   const toggle = () => {
     const element = audio.current;
-    if (!element || phase !== "ready") return;
-    if (element.paused) void element.play().catch(() => { setPlaying(false); setPhase("error"); });
+    if (!element || !canPlay) return;
+    // A play() cut short by a pause rejects with AbortError; only an unplayable source is an error.
+    if (element.paused) void element.play().catch((error: unknown) => { setPlaying(false); if ((error as Error)?.name === "NotSupportedError") setPhase("error"); });
     else element.pause();
   };
   const cycleRate = () => {
@@ -84,11 +87,11 @@ export function AudioFileCard({ link }: { link: MessageFileLink }) {
       ) : (
         <div data-audio-controls className="mt-1 flex min-w-0 flex-wrap items-center gap-2 text-muted">
           <span className="flex h-11 shrink-0 items-center overflow-hidden rounded-full bg-file-card-pill">
-            <button type="button" onClick={toggle} aria-label={playing ? `Pause ${name}` : phase === "ready" ? `Play ${name}` : `Loading ${name}`} disabled={phase !== "ready"}
+            <button type="button" onClick={toggle} aria-label={playing ? `Pause ${name}` : canPlay ? `Play ${name}` : `Loading ${name}`} disabled={!canPlay}
               className="grid size-11 place-items-center focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">
-              {playing ? <Pause size={17} fill="currentColor" /> : phase === "ready" ? <Play size={17} fill="currentColor" className="ml-0.5" /> : <span aria-hidden="true" className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />}
+              {playing ? <Pause size={17} fill="currentColor" /> : canPlay ? <Play size={17} fill="currentColor" className="ml-0.5" /> : <span aria-hidden="true" className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />}
             </button>
-            <button type="button" onClick={cycleRate} aria-label="Playback speed" title="Playback speed" disabled={phase !== "ready"}
+            <button type="button" onClick={cycleRate} aria-label="Playback speed" title="Playback speed" disabled={!canPlay}
               className="h-11 w-11 border-l-[0.5px] border-file-card-bg text-[13px] tabular-nums focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">{rate}×</button>
           </span>
           <span className="relative h-11 min-w-[96px] flex-1 basis-32">

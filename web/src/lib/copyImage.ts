@@ -49,19 +49,7 @@ async function pngBytes(blob: Blob, signal?: AbortSignal): Promise<Blob> {
   }
 }
 
-/**
- * Put the picture at `source` on the clipboard. Rejects with a CopyImageError whose message can be
- * shown as-is; aborts reject with AbortError and must be ignored by the caller.
- */
-export async function copyImage(source: string, { signal, fetcher = globalThis.fetch }: { signal?: AbortSignal; fetcher?: typeof fetch } = {}): Promise<void> {
-  checkAborted(signal);
-  const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
-  const ClipboardItemConstructor = globalThis.ClipboardItem;
-  if (!clipboard?.write || typeof ClipboardItemConstructor !== "function") {
-    throw new CopyImageError("Copying images isn't supported in this browser.", "unsupported");
-  }
-  if (typeof fetcher !== "function") throw new CopyImageError("Couldn't read the image.", "fetch");
-
+async function fetchPng(source: string, signal: AbortSignal | undefined, fetcher: typeof fetch): Promise<Blob> {
   let response: Response;
   try {
     response = await fetcher(source, { credentials: "same-origin", signal });
@@ -77,16 +65,42 @@ export async function copyImage(source: string, { signal, fetcher = globalThis.f
     throw new CopyImageError("Couldn't read the image.", "fetch");
   }
   if (!blob.type.startsWith("image/")) throw new CopyImageError("That file isn't an image.", "decode");
-
   const png = await pngBytes(blob, signal);
   checkAborted(signal);
+  return png;
+}
+
+/**
+ * Put the picture at `source` on the clipboard. Rejects with a CopyImageError whose message can be
+ * shown as-is; aborts reject with AbortError and must be ignored by the caller.
+ *
+ * Safari only lets a page write the clipboard inside the click that asked for it, so the write starts
+ * before anything is awaited and is handed the PNG as a promise that the fetch fills in.
+ */
+export async function copyImage(source: string, { signal, fetcher = globalThis.fetch }: { signal?: AbortSignal; fetcher?: typeof fetch } = {}): Promise<void> {
+  checkAborted(signal);
+  const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+  const ClipboardItemConstructor = globalThis.ClipboardItem;
+  if (!clipboard?.write || typeof ClipboardItemConstructor !== "function") {
+    throw new CopyImageError("Copying images isn't supported in this browser.", "unsupported");
+  }
+  if (typeof fetcher !== "function") throw new CopyImageError("Couldn't read the image.", "fetch");
+
+  const png = fetchPng(source, signal, fetcher);
+  const pngFailure = png.then(() => null, (error: unknown) => error);
   try {
     await clipboard.write([new ClipboardItemConstructor({ "image/png": png })]);
   } catch (error) {
+    // The browser reports a failed PNG as its own error; surface the real reason instead.
+    const failure = await pngFailure;
+    if (failure) throw failure;
     const name = (error as Error)?.name;
     if (name === "NotAllowedError" || name === "SecurityError") {
       throw new CopyImageError("Your browser blocked clipboard access.", "denied");
     }
     throw new CopyImageError("Couldn't copy the image.", "failed");
   }
+  // A write that resolved without reading the PNG (or before an abort landed) still must not count.
+  const failure = await pngFailure;
+  if (failure) throw failure;
 }

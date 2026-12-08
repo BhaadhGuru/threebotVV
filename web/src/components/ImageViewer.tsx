@@ -288,7 +288,7 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
     } else lastTap.current = { at: now, x: event.clientX, y: event.clientY };
   };
 
-  /** Open or download the immutable copy when there is one: the workspace original may have changed. */
+  /** Open or download with a URL signed now: the one on screen may have expired. */
   const act = async (mode: "open" | "download") => {
     setActionError(null);
     if (!image.resource) { if (image.src) window.open(image.src, "_blank", "noopener,noreferrer"); return; }
