@@ -22,6 +22,11 @@ export type TurnItem = {
   attachments?: unknown[] | null;
   questions?: unknown;
   input?: unknown;
+  id?: string;
+  threadId?: string;
+  handoffStatus?: unknown;
+  feedbackStatus?: unknown;
+  linkStatus?: unknown;
 };
 /** T3's `orchestration.getThreadProjection` result; rows are either the item or `{ item }`. */
 export type ThreadProjection = {
@@ -47,6 +52,8 @@ export type Preview = {
   remoteWork?: { kind: "active" } | { kind: "done"; at: string };
   /** The full assistant reply was a quiet "(pass)"; `text` is shortened and flattened, so it can't tell. */
   pass?: true;
+  /** A T3 move or feedback card (or a newer request) still waiting on the user; T3's shell doesn't flag these. */
+  pendingCard?: { id: string; type: string };
 };
 export type NameFor = (threadId: string) => string | null | undefined;
 type VoiceCall = { at: string; seconds: number };
@@ -85,8 +92,30 @@ function routineForRun(projection: ThreadProjection | null | undefined, run: Pro
   return typeof message?.scheduledTaskId === "string" ? { taskId: message.scheduledTaskId, runId: run.id } : null;
 }
 
+/** Item types T3 Code's contract knows; a `*_request` outside it is newer than this gateway. */
+const KNOWN_REQUESTS = new Set(["user_input_request", "approval_request", "secret_request", "link_request", "handoff_request", "feedback_request", "run_interrupt_request"]);
+const CARD_STATUS: Record<string, keyof TurnItem> = { link_request: "linkStatus", handoff_request: "handoffStatus", feedback_request: "feedbackStatus" };
+
+/**
+ * The newest card asked in this thread that still waits on the user: T3's link, move and feedback
+ * cards by their own status, and a newer kind of request by its lifecycle. A fork's inherited card
+ * (another thread's id) is answered where it was asked.
+ */
+export function pendingCard(items: TurnItem[], threadId: string | null): { id: string; type: string } | null {
+  for (const item of [...items].sort((a, b) => b.ordinal - a.ordinal)) {
+    const type = typeof item.type === "string" ? item.type : "";
+    const field = CARD_STATUS[type];
+    const unknown = type.endsWith("_request") && !KNOWN_REQUESTS.has(type);
+    if (!field && !unknown) continue;
+    if (typeof item.id !== "string" || !item.id || (threadId && item.threadId && item.threadId !== threadId)) continue;
+    const pending = field ? item[field] === "pending" : item.status === "pending" || item.status === "waiting" || item.status === "running";
+    if (pending) return { id: item.id, type };
+  }
+  return null;
+}
+
 /** The newest thing a person would recognize in this conversation, or null when it has none. */
-export function latestPreview(projection: ThreadProjection | null | undefined, nameFor: NameFor = () => null): Preview | null {
+export function latestPreview(projection: ThreadProjection | null | undefined, nameFor: NameFor = () => null, threadId: string | null = null): Preview | null {
   const rows = projection?.visibleTurnItems ?? projection?.turnItems ?? [];
   const items = (rows.map((row) => row?.item ?? row).filter(Boolean) as TurnItem[]).sort((a, b) => b.ordinal - a.ordinal);
   const runs = (projection?.runs ?? []).filter((run) => typeof run?.id === "string" && run.id)
@@ -102,8 +131,9 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
     return at && Number.isFinite(Date.parse(at)) ? [at] : [];
   }).sort().at(-1);
   const remoteWork: Preview["remoteWork"] = active ? { kind: "active" } : latestFinish ? { kind: "done", at: latestFinish } : undefined;
+  const card = pendingCard(items, threadId);
   const withRoutine = (preview: Preview): Preview => ({
-    ...preview, ...(routine ? { routine } : {}), ...(routineOrigin ? { routineOrigin } : {}), ...(remoteWork ? { remoteWork } : {}),
+    ...preview, ...(routine ? { routine } : {}), ...(routineOrigin ? { routineOrigin } : {}), ...(remoteWork ? { remoteWork } : {}), ...(card ? { pendingCard: card } : {}),
   });
   for (const item of items) {
     const at = item.completedAt ?? item.startedAt ?? item.updatedAt ?? null;
@@ -128,7 +158,7 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
 export function createThreadPreviews({ projection, nameFor, concurrency = 4 }: { projection: (threadId: string) => Promise<ThreadProjection | null | undefined>; nameFor: () => Promise<NameFor>; concurrency?: number }): (stamps: unknown) => Promise<Record<string, Preview>> {
   const cache = new Map<string, { stamp: string; preview: Preview | null }>();
   const load = async (threadId: string, stamp: string) => {
-    const preview = latestPreview(await projection(threadId), await nameFor());
+    const preview = latestPreview(await projection(threadId), await nameFor(), threadId);
     cache.set(threadId, { stamp, preview });
   };
   return async (stamps: unknown) => {

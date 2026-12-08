@@ -1,6 +1,7 @@
 import { isCustomColor } from "../../../shared/avatar-color.mts";
 import { api } from "../lib/api";
 import { botMainThreadKey } from "../lib/botThreads";
+import { pendingCardFor, withPendingCard } from "../lib/t3Cards";
 import { loadLegacyValidator } from "../lib/objectAvatars";
 import { DRAWING_OPTIONS, drawingModel, drawingPrompt, drawingResult, drawingTitle, fixPrompt, type DrawingOption } from "../lib/avatarDrawing";
 import { rememberColor } from "../lib/recentColors";
@@ -195,7 +196,9 @@ export function botProject(bot: Bot, s = get()) {
 export function mainThread(bot: Bot, s = get()) {
   if (!bot.mainThreadId) return undefined;
   const key = botMainThreadKey(bot);
-  return (key ? s.threads[key] : undefined) ?? s.threads[bot.mainThreadId];
+  const thread = (key ? s.threads[key] : undefined) ?? s.threads[bot.mainThreadId];
+  // T3's move and feedback cards wait on the user without a pending request on the shell.
+  return withPendingCard(thread, thread ? pendingCardFor(s, key && s.threads[key] ? key : bot.mainThreadId) : null);
 }
 
 export function botReferenceKey(bot: Bot) {

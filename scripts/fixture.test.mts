@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ADOPT_REPO, createFixture, gatewayInvocation, smokeFixture } from './fixture.mts';
 import { FIXTURE_PAIRING_CODE, startFakeT3, type FixtureLink } from './fixture-t3.mts';
-import { APPROVAL_OPTIONS, DUMMY_SECRET, THREAD_GROUP, THREAD_GROUPS_OFF, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_SIGN_IN_URL, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
+import { APPROVAL_OPTIONS, DUMMY_SECRET, LATEST_T3_IDS, THREAD_GROUP, THREAD_GROUPS_OFF, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_SIGN_IN_URL, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
 import { T3Client } from '../server/t3rpc.mts';
 import { EXECUTOR_FIXTURE_IDS, EXECUTOR_FIXTURE_TOKEN } from './fixture-executor.mts';
 
@@ -788,6 +788,50 @@ test('latest-t3 scenario serves T3 0.1.6–0.1.10 shapes through the real gatewa
     const inspect = await (await fetch(`http://127.0.0.1:${fixture.t3Port}/fixture/interactions`)).json();
     assert.equal(inspect.tasks[0].threadMode, 'fresh_session');
     assert.equal(inspect.request, 'resolved'); assert.equal(inspect.decision, 'accept'); assert.equal(inspect.run, 'interrupted'); assert.equal(inspect.gammaArchived, false);
+  } finally { rpc.close(); await fixture.close(); }
+});
+
+test('latest-t3 serves T3 Code link, move and feedback cards, timeline items and a newer request through the real gateway', { timeout: 30000 }, async () => {
+  const fixture = await createFixture({ scenario: 'latest-t3' });
+  const rpc = new T3Client({ baseUrl: fixture.url + '/t3', token: 'fixture-only' });
+  const shell = () => new Promise<Json>((resolve) => { const handle = rpc.stream('orchestration.subscribeShell', {}, (value) => { handle.cancel(); resolve(value.snapshot); }); });
+  const items = async (threadId: string) => (await rpc.call('orchestration.getThreadProjection', { threadId })).turnItems as Json[];
+  const ids = LATEST_T3_IDS;
+  try {
+    await rpc.connect();
+    const before = await shell();
+    // T3's shell flags the link card (as its own user-only request) and not the move or feedback card.
+    assert.deepEqual(before.threads.find((t: Json) => t.id === ids.cardsThread).pendingRuntimeRequest, { id: ids.link, kind: 'user_input', blocking: true, userOnly: true });
+    assert.equal(before.threads.find((t: Json) => t.id === ids.moveThread).pendingRuntimeRequest, null);
+    const types = (await items(ids.cardsThread)).map((item) => item.type);
+    for (const type of ['thread_created', 'fork', 'handoff', 'compaction', 'notification', 'checkpoint', 'link_request', 'handoff_request', 'feedback_request', 'system_notice', 'image_generation', 'calendar_request']) assert.ok(types.includes(type), type);
+    const notice = (await items(ids.cardsThread)).find((item) => item.type === 'notification');
+    assert.equal(notice.detailTruncated, true);
+    // The gateway's previews name the card still waiting, for a thread the page hasn't loaded.
+    const previews = (await (await fetch(fixture.url + '/api/thread-previews', { method: 'POST', headers: { 'content-type': 'application/json', origin: fixture.url },
+      body: JSON.stringify({ stamps: { [ids.cardsThread]: 'a', [ids.moveThread]: 'a' } }) })).json()).previews;
+    assert.deepEqual(previews[ids.moveThread].pendingCard, { id: ids.move, type: 'handoff_request' });
+    assert.deepEqual(previews[ids.cardsThread].pendingCard, { id: ids.future, type: 'calendar_request' }, 'the newest card that waits');
+
+    assert.equal((await rpc.call('peerLinks.list', {})).links[0].label, 'Sample build box');
+    await rpc.call('peerLinks.answerRequest', { threadId: ids.cardsThread, turnItemId: ids.link, answer: { type: 'use-existing', environmentId: 'fixture-build-box' } });
+    await assert.rejects(rpc.call('peerLinks.answerRequest', { threadId: ids.cardsThread, turnItemId: ids.link, answer: { type: 'decline' } }), /already answered/);
+    const linked = (await items(ids.cardsThread)).find((item) => item.id === ids.link);
+    assert.deepEqual([linked.linkStatus, linked.linkedLabel, linked.linkedAccess], ['linked', 'Sample build box', 'auto']);
+    assert.equal((await shell()).threads.find((t: Json) => t.id === ids.cardsThread).pendingRuntimeRequest, null);
+
+    const { options } = await rpc.call('threadHandoff.options', { threadId: ids.moveThread });
+    assert.deepEqual(options.map((o: Json) => [o.label, o.reason]), [['Sample studio', null], ['Sample attic', 'Thread moves are turned off there']]);
+    await assert.rejects(rpc.call('threadHandoff.start', { threadId: ids.moveThread, environmentId: 'fixture-attic', turnItemId: ids.move }), /cannot take/);
+    await rpc.call('threadHandoff.start', { threadId: ids.moveThread, environmentId: 'fixture-studio', projectId: 'project-studio', turnItemId: ids.move });
+    assert.equal((await items(ids.moveThread)).find((item) => item.id === ids.move).handoffStatus, 'accepted');
+    assert.equal((await shell()).threads.find((t: Json) => t.id === ids.moveThread).handoff.state, 'departed');
+
+    await rpc.call('agentFeedback.answerRequest', { threadId: ids.cardsThread, turnItemId: ids.feedback, answer: 'send', includeConversation: true });
+    const inspect = await (await fetch(`http://127.0.0.1:${fixture.t3Port}/fixture/interactions`)).json();
+    assert.deepEqual(inspect.cards, { link: 'linked', feedback: 'sent', move: 'accepted' });
+    assert.deepEqual(inspect.calls.filter((call: Json) => call.turnItemId).map((call: Json) => [call.tag, call.answer ?? call.environmentId]),
+      [['peerLinks.answerRequest', 'use-existing'], ['threadHandoff.start', 'fixture-studio'], ['agentFeedback.answerRequest', 'send']]);
   } finally { rpc.close(); await fixture.close(); }
 });
 

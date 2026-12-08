@@ -3,6 +3,7 @@ import { ArrowUp, ChevronLeft, ChevronRight, RefreshCw, Square, Users, X } from 
 import { Avatar, GroupAvatar } from "./Avatar";
 import { BotLink } from "./BotMention";
 import { ApprovalCard, DateSep, MessageTime, QuestionCard, SecretCard } from "./Cards";
+import { RequestCard } from "./T3Cards";
 import { startsDay, useLocalCalendar } from "../lib/messageTime";
 import { MentionMenu } from "./MentionMenu";
 import { RichMarkdown } from "./RichMarkdown";
@@ -305,7 +306,9 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
                   ? <ApprovalCard entry={row.entry} threadId={row.threadId} />
                   : row.entry.kind === "question"
                     ? <QuestionCard entry={row.entry} threadId={row.threadId} />
-                    : <SecretCard entry={row.entry} threadId={row.threadId} />}
+                    : row.entry.kind === "card"
+                      ? <RequestCard entry={row.entry} threadId={row.threadId} />
+                      : <SecretCard entry={row.entry} threadId={row.threadId} />}
               </div>
             </div>
           ) : row.kind === "delegated" ? (

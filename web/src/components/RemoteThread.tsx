@@ -3,10 +3,11 @@
 // falling back to bounded polling (`t3_thread_read`). Offers 1-click direct pairing (`peerLinks.pairClient`)
 // to upgrade to a full live chat with workspace files and images.
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, Send, Sparkles } from "lucide-react";
+import { ChevronLeft, ExternalLink, Send, Sparkles } from "lucide-react";
 import clsx from "clsx";
 import { api, type RemoteItem, type RemoteRead } from "../lib/api";
 import { threadTarget } from "../lib/t3";
+import { linkedWaitingRequest } from "../lib/t3Cards";
 import type { Bot } from "../lib/types";
 import { RichMarkdown } from "./RichMarkdown";
 import { MachineBadge } from "./MachineBadge";
@@ -21,6 +22,8 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
   const machine = useApp((s) => machineOf(threadId, s.machines));
   const [thread, setThread] = useState<RemoteRead["thread"]>(null);
   const [items, setItems] = useState<RemoteItem[]>([]);
+  // Requests waiting there: answered in T3 Code on that machine, since the link can't answer them.
+  const [waiting, setWaiting] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState("");
@@ -31,7 +34,7 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
   const scroller = useRef<HTMLDivElement>(null);
   const [refresh, setRefresh] = useState(0);
 
-  useEffect(() => { position.current = null; setItems([]); setThread(null); setLoaded(false); setError(null); setStreaming(false); }, [threadId]);
+  useEffect(() => { position.current = null; setItems([]); setWaiting({}); setThread(null); setLoaded(false); setError(null); setStreaming(false); }, [threadId]);
 
   // Prefer T3's native live linked thread stream (`linkThreadStream`) when available; fall back to polling on error.
   useEffect(() => {
@@ -48,7 +51,9 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
             const t = msg.snapshot.thread;
             setThread({ threadId: String(t.id ?? target.threadId), title: String(t.title ?? "Thread"), status: String(t.status ?? "idle"), itemCount: Number(t.itemCount ?? 0), activeRunId: t.activeRunId ?? null, updatedAt: String(t.updatedAt ?? new Date().toISOString()) });
           }
-          const raw = (msg.snapshot.visibleTurnItems ?? msg.snapshot.turnItems ?? []) as Array<Record<string, unknown>>;
+          const rows = (msg.snapshot.visibleTurnItems ?? msg.snapshot.turnItems ?? []) as Array<Record<string, unknown>>;
+          const raw = rows.map((row) => (row?.item && typeof row.item === "object" ? { ...(row.item as Record<string, unknown>), position: row.position } : row));
+          setWaiting(Object.fromEntries(raw.flatMap((row) => { const request = linkedWaitingRequest(row, target.threadId); return request ? [[request.id, request.title]] : []; })));
           const next: RemoteItem[] = raw
             .filter((i) => i?.type === "user_message" || i?.type === "assistant_message")
             .map((i, idx) => ({ itemId: String(i.id ?? idx), type: i.type as RemoteItem["type"], position: Number(i.position ?? idx), status: String(i.status ?? "completed"), text: String(i.text ?? "") }));
@@ -56,6 +61,14 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
           setLoaded(true);
         } else if (msg?.kind === "turnItem.upserted" && msg.item) {
           const i = msg.item;
+          if (typeof i.id === "string" && typeof i.type === "string" && i.type.endsWith("_request")) {
+            const request = linkedWaitingRequest(i, target.threadId);
+            setWaiting((current) => {
+              const next = { ...current };
+              if (request) next[request.id] = request.title; else delete next[i.id];
+              return next;
+            });
+          }
           if (i.type === "user_message" || i.type === "assistant_message") {
             setItems((current) => {
               const byId = new Map(current.map((item) => [item.itemId, item]));
@@ -73,6 +86,8 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
       if (closed) return;
       es.close();
       setStreaming(false);
+      // Polling reads messages only: a request answered meanwhile must not stay on screen.
+      setWaiting({});
     };
     return () => { closed = true; es.close(); setStreaming(false); };
   }, [environmentId, target.threadId, machine?.canStreamLinked]);
@@ -158,7 +173,15 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
           {items.map((item) => item.type === "user_message"
             ? <div key={item.itemId} className="mt-3 flex flex-col items-end"><div className="bubble max-w-[85%] rounded-[18px] px-3.5 py-[7px] text-[14px] leading-[22px] whitespace-pre-wrap" style={{ background: "var(--bubble-user)", color: "var(--bubble-user-fg)" }}>{item.text}</div></div>
             : <div key={item.itemId} className="mt-3 flex max-w-[92%] flex-col items-start"><div className="md bubble rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words"><RichMarkdown>{(item.text ?? "") + (item.textTruncated ? "\n\n…" : "")}</RichMarkdown></div></div>)}
-          {working && <p role="status" className="mt-3 text-[13px] text-muted">Working on {machine?.label ?? "the other machine"}…</p>}
+          {(Object.keys(waiting).length > 0 || thread?.status === "waiting") && (
+            <div role="status" data-linked-waiting className="mt-3 flex max-w-[560px] flex-col gap-1.5 rounded-[18px] bg-card px-3.5 py-3 text-[13px]">
+              {Object.entries(waiting).map(([id, title]) => <span key={id} className="[overflow-wrap:anywhere]">{title}</span>)}
+              {!Object.keys(waiting).length && <span>Waiting for an answer on {machine?.label ?? "the other machine"}.</span>}
+              <a className="inline-flex items-center gap-1 self-start text-accent underline" target="_blank" rel="noreferrer"
+                href={`/api/thread-link?environmentId=${encodeURIComponent(environmentId)}&threadId=${encodeURIComponent(target.threadId)}&handoff=t3`}>Answer in T3 Code<ExternalLink size={12} aria-hidden="true" /></a>
+            </div>
+          )}
+          {working && thread?.status !== "waiting" && <p role="status" className="mt-3 text-[13px] text-muted">Working on {machine?.label ?? "the other machine"}…</p>}
         </div>
       </div>
       <form className="mx-auto mb-3 flex w-full max-w-[760px] items-end gap-2 px-4" onSubmit={(e) => { e.preventDefault(); void send(); }}>
