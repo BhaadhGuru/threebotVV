@@ -1,9 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { botReferenceKey, loadThreadFamily, selectThread, useApp } from "../store";
-import { botThreadRows, t3AppLink, type BotThreadRow } from "../lib/botThreads";
+import { botMainKey, botThreadRows, t3AppLink, type BotThreadRow } from "../lib/botThreads";
 import { timeAgo } from "../lib/projects";
-import type { Bot } from "../lib/types";
+import { groupedList, placeDifferences, placeOf, type ThreadPlace } from "../lib/threadGroups";
+import type { Bot, ThreadGroup } from "../lib/types";
+
+// T3 thread groups are rare and off by default, so their heading and actions load only when one shows.
+const ThreadGroupHeading = lazy(() => import("./ThreadGroupHeading").then((module) => ({ default: module.ThreadGroupHeading })));
+const ThreadPlaceDetail = lazy(() => import("./ThreadGroupHeading").then((module) => ({ default: module.ThreadPlaceDetail })));
 
 const LONG_PRESS_MS = 500;
 const TONE = { running: "text-accent", waiting: "text-attention", done: "text-success", failed: "text-danger", stopped: "text-muted" } as const;
@@ -15,9 +20,12 @@ export function BotThreadsCard({ bot }: { bot: Bot }) {
   const threads = useApp((s) => s.threads);
   const data = useApp((s) => (main ? s.threadData[main] : undefined));
   const local = useApp((s) => s.machines?.find((machine) => machine.local)?.environmentId);
+  const bots = useApp((s) => s.bots);
+  const machines = useApp((s) => s.threadGroups);
   // Idle subagent children only reach the store through the family read.
   useEffect(() => { if (main) void loadThreadFamily(main); }, [main]);
-  const rows = useMemo(() => botThreadRows(bot, threads, Object.values(data?.items ?? {}), data?.subagents), [bot, threads, data?.items, data?.subagents]);
+  const mains = useMemo(() => new Set(Object.values(bots).flatMap((other) => [other.mainThreadId, botMainKey(other)].filter((key): key is string => !!key))), [bots]);
+  const rows = useMemo(() => botThreadRows(bot, threads, Object.values(data?.items ?? {}), data?.subagents, { machines, mains }), [bot, threads, data?.items, data?.subagents, machines, mains]);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!rows.length) return;
@@ -26,16 +34,35 @@ export function BotThreadsCard({ bot }: { bot: Bot }) {
   }, [rows.length > 0]);
   if (!rows.length) return null;
   const coarse = window.matchMedia("(pointer: coarse)").matches;
+  const href = (row: BotThreadRow) => {
+    const environmentId = row.environmentId ?? local;
+    return environmentId ? t3AppLink(environmentId, row.threadId, coarse) : `?bot=${encodeURIComponent(botReferenceKey(bot))}&thread=${encodeURIComponent(row.threadId)}`;
+  };
   return <section aria-label="Threads this Bot opened" className="bot-threads my-3 w-full max-w-[560px] self-start rounded-2xl bg-card p-1">
     <h3 className="px-2.5 pt-2 pb-1 text-[12.5px] text-muted">Threads this Bot opened</h3>
-    {rows.map((row) => {
-      const environmentId = row.environmentId ?? local;
-      return <BotThreadLink key={row.key} bot={bot} row={row} now={now} href={environmentId ? t3AppLink(environmentId, row.threadId, coarse) : `?bot=${encodeURIComponent(botReferenceKey(bot))}&thread=${encodeURIComponent(row.threadId)}`} />;
-    })}
+    {groupedList(rows, (row) => row.threadGroup).map((entry) => entry.kind === "row"
+      ? <BotThreadLink key={entry.row.key} bot={bot} row={entry.row} now={now} href={href(entry.row)} />
+      : <BotThreadGroup key={`group:${entry.group.id}`} bot={bot} group={entry.group} rows={entry.rows} home={placeOf(threads[botMainKey(bot)!])} now={now} href={href} />)}
   </section>;
 }
 
-function BotThreadLink({ bot, row, now, href }: { bot: Bot; row: BotThreadRow; now: number; href: string }) {
+/** The Bot's T3 thread group: its threads in other projects and on other machines, under one heading. */
+function BotThreadGroup({ bot, group, rows, home, now, href }: { bot: Bot; group: ThreadGroup; rows: BotThreadRow[]; home: ThreadPlace; now: number; href: (row: BotThreadRow) => string }) {
+  // Compared with the Bot's own conversation too: a thread on another machine says so.
+  const show = placeDifferences([home, ...rows.map((row) => row.place)]);
+  const heading = <h4 className="flex min-h-9 items-center gap-2 truncate px-2.5 pt-1.5 pb-0.5 text-[12.5px] text-muted">{group.name} · {rows.length}</h4>;
+  return <div data-bot-thread-group={group.id} role="group" aria-label={`Group ${group.name}`} className="min-w-0">
+    <Suspense fallback={heading}>
+      <ThreadGroupHeading group={group} rows={rows.map((row) => ({ key: row.key, title: row.title }))} settle={rows.map((row) => row.key)} />
+    </Suspense>
+    <div className="ml-3.5 min-w-0 border-l border-line pl-1">
+      {rows.map((row) => <BotThreadLink key={row.key} bot={bot} row={row} now={now} href={href(row)}
+        detail={(show.machine || show.project || show.model) && <Suspense fallback={null}><ThreadPlaceDetail place={row.place} show={show} /></Suspense>} />)}
+    </div>
+  </div>;
+}
+
+function BotThreadLink({ bot, row, now, href, detail }: { bot: Bot; row: BotThreadRow; now: number; href: string; detail?: ReactNode }) {
   const timer = useRef<number | undefined>(undefined);
   const opened = useRef(false);
   const openHere = () => { opened.current = true; selectThread(bot, row.key); };
@@ -53,7 +80,9 @@ function BotThreadLink({ bot, row, now, href }: { bot: Bot; row: BotThreadRow; n
     onClick={(e) => { if (opened.current) { e.preventDefault(); opened.current = false; } }}
   >
     <span aria-hidden="true" className={clsx("size-2 shrink-0 rounded-full bg-current", TONE[row.status], row.status === "running" && "motion-safe:animate-pulse")} />
-    <span className="min-w-0 flex-1 truncate text-[14px] leading-5">{row.title}</span>
+    {detail
+      ? <span className="flex min-w-0 flex-1 flex-col"><span className="truncate text-[14px] leading-5">{row.title}</span>{detail}</span>
+      : <span className="min-w-0 flex-1 truncate text-[14px] leading-5">{row.title}</span>}
     <span className={clsx("shrink-0 text-[12px] tabular-nums", TONE[row.status])}><span className="sr-only">{LABEL[row.status]} </span>{time}</span>
   </a>;
 }

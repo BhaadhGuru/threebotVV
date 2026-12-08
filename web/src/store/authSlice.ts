@@ -5,6 +5,7 @@ import { allT3Clients, setLocalEnvironment, t3, threadKey, threadTarget } from "
 import { clearCache, FORGET_CHANNEL, readBoot, stopCacheWrites, type CachedBoot } from "../lib/threadCache";
 import { isShareId, shareIdFromSearch, withoutShareParam } from "../lib/shareTarget";
 import type { Bot, Machine, Provider } from "../lib/types";
+import { threadGroupsSetting } from "../lib/threadGroups";
 import { vaultApi } from "../lib/vault";
 import { get, keepBoot, set, storeShared } from "./context";
 import { resumeGatewayEvents, startGatewayEvents } from "./events";
@@ -234,6 +235,7 @@ async function loadProviders() {
       runtimeFeatures: { shellOlderSettled: cfg.shellOlderSettled === true, threadFind: cfg.threadFind === true, threadResumeCompletionMarker: cfg.threadResumeCompletionMarker === true, sideChats: cfg.environment?.capabilities?.sideChats === true, threadForceStop: cfg.environment?.capabilities?.threadForceStop === true, voiceTranscription: cfg.environment?.capabilities?.voiceTranscription === true, freshContext: cfg.environment?.capabilities?.freshContext === true, scheduledTaskThreadModes: cfg.environment?.capabilities?.scheduledTaskThreadModes === true, linkThreadStream: cfg.environment?.capabilities?.linkThreadStream === true },
       snoozePresets: cfg.settings?.snoozePresets ?? [],
       fallbackModel: cfg.settings?.fallbackModelSelection ?? null,
+      threadGroups: { ...get().threadGroups, local: threadGroupsSetting(cfg.settings) },
     });
   }
 }

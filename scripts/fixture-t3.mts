@@ -4,8 +4,8 @@ import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
-import { ACTIVITY_SAMPLES, AVATAR_PROVIDERS, AVATAR_SAMPLES, LANDING_SAMPLES, fixtureReleases, landingData, seedActivity, seedAvatars, seedInteractions, seedLatestT3, seedWork, seedMcp, validateScenario, FIXTURE_SPEECH_MAX_BODY } from './fixture-scenarios.mts';
-import type { FixtureInteractions, FixtureItem, FixtureModel, FixtureProject, FixtureRequest, FixtureRun, FixtureSample, FixtureThread } from './fixture-scenarios.mts';
+import { ACTIVITY_SAMPLES, AVATAR_PROVIDERS, AVATAR_SAMPLES, LANDING_SAMPLES, fixtureReleases, landingData, seedActivity, seedAvatars, seedInteractions, seedLatestT3, seedThreadGroupPeer, seedWork, seedMcp, validateScenario, FIXTURE_SPEECH_MAX_BODY, THREAD_GROUPS_OFF } from './fixture-scenarios.mts';
+import type { ThreadGroupPeer, FixtureInteractions, FixtureItem, FixtureModel, FixtureProject, FixtureRequest, FixtureRun, FixtureSample, FixtureThread } from './fixture-scenarios.mts';
 const require = createRequire(new URL('../server/package.json', import.meta.url));
 const { WebSocketServer } = require('ws');
 
@@ -102,8 +102,10 @@ export type FixtureLink = {
 };
 export const FIXTURE_PAIRING_CODE = 'FIXTURE-PAIR-ONLY';
 
-export async function startFakeT3(root: string, port = 0, { scenario = 'basic', executor, environmentId = 'fixture-only', links, observeRequest, tokens = ['fixture-only', 'fixture-renewed'] }: {
+export async function startFakeT3(root: string, port = 0, { scenario = 'basic', executor, environmentId = 'fixture-only', links, observeRequest, tokens = ['fixture-only', 'fixture-renewed'], groupPeer }: {
   scenario?: string; executor?: { app: string; connection: string }; environmentId?: string; links?: FixtureLink[];
+  /** Another machine Threebot reaches directly, with its own threads and Thread groups setting (latest-t3). */
+  groupPeer?: ThreadGroupPeer;
   observeRequest?: (request: { path: string; credentialed: boolean; authorization?: string }) => void;
   /** Bearer tokens /api/auth/session accepts. */
   tokens?: string[];
@@ -120,6 +122,11 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
     lineage: { parentThreadId: child ? `thread-${slug}` : null, relationshipToParent: child ? 'subagent' : null, rootThreadId: `thread-${slug}` },
     archivedAt: null, settledOverride: null, settledAt: null, unsettledAt: null, snoozedUntil: null, autoSettleDisabledAt: null, lastVisitedAt: STAMP, createdAt: STAMP, updatedAt: STAMP });
   const threads = [...samples.map((bot) => makeThread(bot.slug)), ...(scenario === 'avatars' ? [] : [makeThread(landing?.child.parent ?? 'alpha', true)])];
+  if (groupPeer) {
+    const peer = seedThreadGroupPeer(groupPeer, makeThread('alpha'), MODEL, path.join(root, 'peers', groupPeer.environmentId));
+    projects.splice(0, projects.length, ...peer.projects);
+    threads.splice(0, threads.length, ...peer.threads);
+  }
   // adopt: a plain T3 project in a disposable git repo, with threads of its own, that can become a Bot.
   if (scenario === 'adopt') {
     projects.push({ id: 'project-app', title: 'Sample App', workspaceRoot: path.join(root, 'projects', 'sample-app'), defaultModelSelection: MODEL, createdAt: STAMP, updatedAt: STAMP });
@@ -223,6 +230,8 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
   const mcp = scenario === 'mcp' ? seedMcp({ projects, items, stamp: STAMP }) : null;
   const interactions: FixtureInteractions | null = scenario === 'interactions' ? seedInteractions({ threads, items, stamp: STAMP }) : landing ? landingInteractions! : latest ?? avatars ?? work ?? mcp;
   const receipts = new Map<string, { sequence: number }>();
+  // Labs → Thread groups: undefined is a T3 Code from before it (no setting, no command).
+  const threadGroupsEnabled = groupPeer ? groupPeer.threadGroupsEnabled : latest ? true : undefined;
   const subscriptions = new Map<FixtureSocket, Map<string, { tag: string; threadId?: string; omitIdleSubagents?: boolean }>>();
   let nextAttachment = 0;
   let sequence = 0;
@@ -233,7 +242,8 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
     title: task.title, prompt: task.title, childThreadId: null, createdAt: STAMP, updatedAt: STAMP, startedAt: STAMP, completedAt: null,
     remoteChild: { environmentId: link.environmentId, threadId: task.threadId, label: link.label, title: task.title },
   })));
-  const serverConfig = () => ({ providers: [landing ? { instanceId: 'fixture', driver: 'fixture', displayName: 'Claude Code', enabled: true, status: 'ready', models: [{ slug: MODEL.model, name: 'Opus 5.5', isDefault: true }] } : { instanceId: 'fixture', driver: 'fixture', displayName: 'Fixture provider (no inference)', enabled: true, status: 'ready', models: [{ slug: MODEL.model, name: 'Fixture idle model', isDefault: true }], ...(latest ? { usageLimits: latest.usageLimits } : {}) }, ...(avatars ? AVATAR_PROVIDERS : [])], shellOlderSettled: true, threadFind: true, threadResumeCompletionMarker: true, ...(!latest && !avatars && links?.some((link) => link.threads.some((thread) => thread.runtimeRequests)) ? { environment: { capabilities: { linkThreadStream: true } } } : {}), ...(latest ?? avatars ? { environment: { capabilities: (latest ?? avatars)!.capabilities, ...(latest ? { serverVersion: latest.serverVersion } : {}) } } : {}), settings: { providerModelPreferences: {}, snoozePresets: [{ kind: "after", minutes: 60 }, { kind: "after", minutes: 180 }, { kind: "at", day: "tomorrow", time: "09:00" }] } });
+  const serverConfig = () => ({ providers: [landing ? { instanceId: 'fixture', driver: 'fixture', displayName: 'Claude Code', enabled: true, status: 'ready', models: [{ slug: MODEL.model, name: 'Opus 5.5', isDefault: true }] } : { instanceId: 'fixture', driver: 'fixture', displayName: 'Fixture provider (no inference)', enabled: true, status: 'ready', models: [{ slug: MODEL.model, name: 'Fixture idle model', isDefault: true }], ...(latest ? { usageLimits: latest.usageLimits } : {}) }, ...(avatars ? AVATAR_PROVIDERS : [])], shellOlderSettled: true, threadFind: true, threadResumeCompletionMarker: true, ...(!latest && !avatars && links?.some((link) => link.threads.some((thread) => thread.runtimeRequests)) ? { environment: { capabilities: { linkThreadStream: true } } } : {}), ...(latest ?? avatars ? { environment: { capabilities: (latest ?? avatars)!.capabilities, ...(latest ? { serverVersion: latest.serverVersion } : {}) } } : {}), settings: settings() });
+  const settings = () => ({ providerModelPreferences: {}, snoozePresets: [{ kind: "after", minutes: 60 }, { kind: "after", minutes: 180 }, { kind: "at", day: "tomorrow", time: "09:00" }], ...(threadGroupsEnabled === undefined ? {} : { threadGroupsEnabled }) });
   const subagents = (threadId: string) => [...remoteTasks(threadId), ...(work?.subagents.get(threadId) ?? [])];
   const shellSnapshot = (omitIdleSubagents?: boolean) => ({ projects, threads: threads.filter((thread) =>
     !thread.archivedAt && !(work && omitIdleSubagents && thread.lineage.relationshipToParent === 'subagent' && thread.status === 'idle')) });
@@ -334,7 +344,7 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
         const result = latest.transcribe(Buffer.concat(chunks));
         return json(res, result.status, result.body);
       }
-      if (url.pathname === '/.well-known/t3/environment') return json(res, 200, { label: 'Disposable local fixture (fake T3)', serverVersion: 'fixture', environmentId, platform: { os: 'fixture', arch: 'fixture', machine: links ? 'server' : 'laptop' }, ...(links ? { capabilities: { peerLinks: true } } : scenario === 'rooms' ? { capabilities: { freshContext: true } } : {}) });
+      if (url.pathname === '/.well-known/t3/environment') return json(res, 200, { label: groupPeer?.label ?? 'Disposable local fixture (fake T3)', serverVersion: 'fixture', environmentId, platform: { os: 'fixture', arch: 'fixture', machine: links || groupPeer ? 'server' : 'laptop' }, ...(links ? { capabilities: { peerLinks: true } } : scenario === 'rooms' ? { capabilities: { freshContext: true } } : threadGroupsEnabled !== undefined ? { capabilities: { threadGroups: true } } : {}) });
       // T3's token exchange for a one-time pairing code; only the fixture's own code works.
       if (url.pathname === '/oauth/token' && req.method === 'POST') {
         const form = new URLSearchParams(await readText(req));
@@ -436,6 +446,21 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
         }
         if (tag === 'peerLinks.list' && links) return exit(ws, id, { links: links.map(({ threads: _threads, tasks: _tasks, ...link }) => ({ ...link, access: 'full-access', linkedAt: STAMP, expiresAt: '2099-01-01T00:00:00.000Z', lastReachedAt: STAMP, lastError: null })) });
         if (tag === 'server.getConfig') return exit(ws, id, serverConfig());
+        // Older T3 Code has no getSettings here: Threebot falls back to the config's settings.
+        if (tag === 'server.getSettings' && threadGroupsEnabled !== undefined) return exit(ws, id, settings());
+        // T3 Code 0.1.16 (pingdotgg/t3code#51000): set or clear one thread's group, checked against the group
+        // the caller saw. T3 answers with a thread.tags-updated event; its shell stream sends the thread again.
+        if (tag === 'orchestration.dispatchCommand' && payload.type === 'thread.group.set' && threadGroupsEnabled !== undefined) {
+          const thread = threads.find((t) => t.id === payload.threadId);
+          if (!thread) return fail(ws, id, 'Unknown fixture thread');
+          if (!threadGroupsEnabled) return fail(ws, id, THREAD_GROUPS_OFF);
+          const valid = (group: unknown) => group === null || (!!group && typeof group === 'object' && /^[A-Za-z0-9_-]{1,64}$/.test(String((group as { id?: unknown }).id)) && typeof (group as { name?: unknown }).name === 'string' && /^\S(.{0,78}\S)?$/.test((group as { name: string }).name));
+          if (!valid(payload.group) || (payload.expectedGroup !== undefined && !valid(payload.expectedGroup))) return fail(ws, id, 'Invalid thread group');
+          const same = (group: { id: string; name: string } | null | undefined) => group?.id === thread.group?.id && group?.name === thread.group?.name;
+          if (payload.expectedGroup !== undefined && !same(payload.expectedGroup)) return fail(ws, id, 'The thread group changed. Review its membership and try again.');
+          if (!same(payload.group)) { thread.group = payload.group; publish(); }
+          return exit(ws, id, { sequence: ++sequence });
+        }
         // Settings › Usage watches provider limits: a snapshot, then pushes T3 never sends here.
         if (tag === 'subscribeServerConfig') { subs.set(id, { tag }); return chunk(ws, id, { type: 'snapshot', config: serverConfig() }); }
         if (tag === 'orchestration.getThreadFamily') return exit(ws, id, { threads: threads.filter((thread) => thread.lineage.rootThreadId === threads.find((t) => t.id === payload.threadId)?.lineage.rootThreadId) });

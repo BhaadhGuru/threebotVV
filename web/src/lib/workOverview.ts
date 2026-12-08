@@ -1,5 +1,6 @@
 import { routineOwner, type RoutineRecord } from "./routineAlerts.ts";
-import type { Bot, ScheduledTask, Subagent, ThreadShell } from "./types.ts";
+import { threadGroupOf, type ThreadGroupMachines, type ThreadPlace } from "./threadGroups.ts";
+import type { Bot, ScheduledTask, Subagent, ThreadGroup, ThreadShell } from "./types.ts";
 
 export const WORK_DAY = 24 * 60 * 60 * 1_000;
 
@@ -58,8 +59,38 @@ function findWorkAncestor<T>(id: string, { threads, environmentKey, delegates }:
   }
 }
 
-export function workOwner(id: string, ancestry: WorkAncestry, roots: Map<string, Bot>) {
-  return findWorkAncestor(id, ancestry, (key) => roots.get(key));
+/** Each Bot's T3 thread group: its main thread's, on a machine with Thread groups on. */
+export type BotGroups = { machines: ThreadGroupMachines; owners: ReadonlyMap<string, Bot> };
+
+/**
+ * T3 puts a Bot's main thread and the threads it launches in one group, across projects and machines.
+ * A group that two Bots' main threads share (someone grouped them by hand) belongs to neither.
+ */
+export function botGroups(bots: Bot[], ancestry: WorkAncestry, machines: ThreadGroupMachines): BotGroups {
+  const owners = new Map<string, Bot | null>();
+  for (const bot of bots) {
+    if (!bot.mainThreadId) continue;
+    const environmentId = bot.activeEnvironmentId ?? bot.environmentId;
+    const key = environmentId && environmentId !== "local" ? ancestry.environmentKey(environmentId, bot.mainThreadId) : bot.mainThreadId;
+    const group = threadGroupOf(ancestry.threads[key], machines);
+    if (group) owners.set(group.id, owners.has(group.id) && owners.get(group.id) !== bot ? null : bot);
+  }
+  for (const [id, bot] of owners) if (!bot) owners.delete(id);
+  return { machines, owners: owners as Map<string, Bot> };
+}
+
+/**
+ * The Bot a thread works for. Its family and machine links decide first; only a thread with no owner
+ * there joins the Bot whose group it (or an ancestor) is in. So a group never takes a thread, least of all
+ * another Bot's main thread, from the Bot whose conversation started it.
+ */
+export function workOwner(id: string, ancestry: WorkAncestry, roots: Map<string, Bot>, groups?: BotGroups) {
+  const owner = findWorkAncestor(id, ancestry, (key) => roots.get(key));
+  if (owner || !groups?.owners.size) return owner;
+  return findWorkAncestor(id, ancestry, (key) => {
+    const group = threadGroupOf(ancestry.threads[key], groups.machines);
+    return group ? groups.owners.get(group.id) : undefined;
+  });
 }
 
 export type WorkState =
@@ -69,7 +100,12 @@ export type WorkState =
   | { group: "working"; status: "Working"; at: string | null }
   | { group: "done"; status: "Completed" | "Failed" | "Cancelled"; at: string };
 
-export type WorkRow = { id: string; title: string; bot: Bot; inApp: boolean } & WorkState;
+export type WorkRow = {
+  id: string; title: string; bot: Bot; inApp: boolean;
+  /** Its T3 thread group, while its machine has Thread groups on. */
+  threadGroup?: ThreadGroup | null;
+  place?: ThreadPlace;
+} & WorkState;
 
 export function workState(thread: ThreadShell | undefined, agent?: Subagent, now = Date.now()): WorkState | undefined {
   const request = thread?.pendingRuntimeRequest;

@@ -132,6 +132,8 @@ export type State = {
   vault: VaultItem[] | null;
   /** Settings → Machines: this machine first, then the ones T3 links or Threebot reaches directly. Null until loaded. */
   machines: Machine[] | null;
+  /** Labs → Thread groups, per machine ("local" or its environmentId). Absent: off, unread, or a T3 Code without it. */
+  threadGroups: Record<string, boolean>;
 };
 
 export const useApp = create<State>(() => ({
@@ -191,6 +193,7 @@ export const useApp = create<State>(() => ({
   roomSeen: readRoomSeen(),
   vault: null,
   machines: null,
+  threadGroups: {},
 }));
 
 export const set = useApp.setState;

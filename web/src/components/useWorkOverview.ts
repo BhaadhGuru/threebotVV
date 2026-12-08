@@ -3,7 +3,8 @@ import { api } from "../lib/api";
 import { isProjectEnrichment } from "../lib/threadFamily";
 import { environmentT3, threadKey, threadTarget } from "../lib/t3";
 import type { Machine, Subagent, ThreadShell } from "../lib/types";
-import { compareWork, recentWork, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
+import { placeOf, threadGroupOf } from "../lib/threadGroups";
+import { botGroups, compareWork, recentWork, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
 import { isWorkflowStep } from "../lib/workflowSteps";
 import { loadThreadFamily, useApp, watchThread } from "../store";
 import { scopedShell } from "../store/threadsSlice";
@@ -167,7 +168,9 @@ export function useWorkOverview(open: boolean): WorkRow[] {
     for (const id of familyIds.split("\n")) void loadThreadFamily(id);
   }, [connection, familyIds]);
 
-  const ownerOf = (id: string) => workOwner(id, ancestry, roots);
+  const groupMachines = useApp((s) => s.threadGroups);
+  const groups = useMemo(() => botGroups(Object.values(bots), ancestry, groupMachines), [bots, ancestry, groupMachines]);
+  const ownerOf = (id: string) => workOwner(id, ancestry, roots, groups);
   const routes = new Map(machines.map((machine) => [machine.environmentId, machine.route]));
   const linkedTargets = [...agents].flatMap(([id, agent]) => {
     const environmentId = agent.remoteChild?.environmentId;
@@ -224,7 +227,7 @@ export function useWorkOverview(open: boolean): WorkRow[] {
     const child = agent?.remoteChild;
     const route = child ? routes.get(child.environmentId) : undefined;
     const inApp = !child || !!shell || route === "linked" || route === "direct";
-    const common = { id, bot, title: shell?.title || agent?.title || thread?.title || "Untitled thread", inApp };
+    const common = { id, bot, title: shell?.title || agent?.title || thread?.title || "Untitled thread", inApp, threadGroup: threadGroupOf(shell, groupMachines), place: placeOf(shell) };
     if (route === "linked" && state.group === "working" && linkedRequests[id] && agent) {
       rows.push({ ...common, group: "needs", status: "Needs you", request: { kind: "linked" }, at: agent.updatedAt });
     } else rows.push({ ...common, ...state });
