@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { ArrowUp } from "lucide-react";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { assetKey, assetSource, dropAsset, isAssetSource } from "../lib/assetCopies";
+import { workspaceFileSnapshot, type WorkspaceSnapshotResult } from "../lib/fileSnapshots";
 import { workspaceFileKind, workspaceLinkPath, type LibraryResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
 import { IconButton, Modal } from "./ui";
@@ -9,25 +10,32 @@ import { optionalView } from "./optionalView";
 import { ImageViewer, useOpenImage, type ViewerImage } from "./ImageViewer";
 import "./PageCard.css";
 
-export const WorkspaceFileContext = createContext<{ workspaceRoot: string; threadId: string | null; fromPath?: string; openFile: (path: string) => void } | null>(null);
+export const WorkspaceFileContext = createContext<{ workspaceRoot: string; threadId: string | null; itemId?: string; fromPath?: string; openFile: (path: string, options?: { itemId?: string }) => void } | null>(null);
 
 export function WorkspaceMessageImage({ src, alt }: { src?: string | Blob; alt?: string }) {
   const workspace = useContext(WorkspaceFileContext);
   const path = typeof src === "string" && workspace ? workspaceLinkPath(src, workspace.workspaceRoot, workspace.fromPath) : null;
   const threadId = workspace?.threadId;
+  const itemId = workspace?.itemId;
   const remote = !path && typeof src === "string" && /^(https?:)?\/\//i.test(src) ? src : null;
   const [url, setUrl] = useState<string | null>(null);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<false | "error" | "unavailable">(false);
   const [attempt, setAttempt] = useState(0);
-  const viewerImage: ViewerImage | null = path && threadId ? { key: `workspace:${path}`, alt: alt ?? "", name: path.split("/").at(-1), resource: { _tag: "workspace-file", threadId, path } }
+  const snapshot = workspace && threadId && itemId && !threadId.startsWith("environment:") ? { workspaceRoot: workspace.workspaceRoot, threadId, itemId } : undefined;
+  const viewerImage: ViewerImage | null = path && threadId ? { key: `workspace:${itemId ?? "live"}:${path}`, alt: alt ?? "", name: path.split("/").at(-1), resource: { _tag: "workspace-file", threadId, path }, snapshot }
     : remote ? { key: `remote:${remote}`, alt: alt ?? "", src: remote } : null;
   const { ref, open, viewer } = useOpenImage(viewerImage);
   useEffect(() => {
     setUrl(null); setError(false);
     if (!path) return;
-    if (!threadId) { setError(true); return; }
+    if (!threadId) { setError("error"); return; }
     let live = true;
-    Promise.resolve().then(() => {
+    Promise.resolve().then(async () => {
+      if (snapshot) {
+        const result = await workspaceFileSnapshot(snapshot.workspaceRoot, snapshot.threadId, snapshot.itemId, path);
+        if (result.kind === "ready") return result.snapshot.url;
+        if (result.kind === "missing" || result.kind === "unavailable") throw Object.assign(new Error("unavailable"), { unavailable: true });
+      }
       workspaceClient(threadId);
       // An inline picture is kept on sight: one request, and it is there on the next cold start.
       const resource = { _tag: "workspace-file" as const, threadId, path };
@@ -35,16 +43,19 @@ export function WorkspaceMessageImage({ src, alt }: { src?: string | Blob; alt?:
     }).then((source) => {
       if (!isAssetSource(source)) throw new Error("Invalid asset response");
       if (live) setUrl(source);
-    }).catch(() => { if (live) setError(true); });
+    }).catch((err: unknown) => {
+      if (live) setError((err as { unavailable?: boolean })?.unavailable ? "unavailable" : "error");
+    });
     return () => { live = false; };
-  }, [path, threadId, attempt]);
+  }, [path, threadId, itemId, workspace?.workspaceRoot, attempt]);
   if (!path || !workspace) {
     if (!remote) return <span>{alt ?? "Image unavailable"}</span>;
     return <InlineImage buttonRef={ref} src={remote} alt={alt} onOpen={open} viewer={viewer} />;
   }
+  if (error === "unavailable") return <span role="status">This image's saved snapshot is no longer available.</span>;
   if (error) return <span role="status">Couldn't load image. <button className="underline" onClick={() => setAttempt((value) => value + 1)}>Retry</button></span>;
   if (!url) return <span role="status">Loading image…</span>;
-  return <InlineImage buttonRef={ref} src={url} alt={alt} onOpen={open} viewer={viewer} onError={() => { const key = assetKey({ _tag: "workspace-file", threadId, path }, threadId ?? undefined); if (key) void dropAsset(key); setError(true); }} />;
+  return <InlineImage buttonRef={ref} src={url} alt={alt} onOpen={open} viewer={viewer} onError={() => { const key = assetKey({ _tag: "workspace-file", threadId, path }, threadId ?? undefined); if (key) void dropAsset(key); setError("error"); }} />;
 }
 
 /** The tappable thumbnail of a chat image. Enter and Space open it, as on any button. */
@@ -57,18 +68,26 @@ function InlineImage({ buttonRef, src, alt, onOpen, onError, viewer }: { buttonR
   </>;
 }
 
-export type ResourceViewerProps = { scopeThreadId?: string | null; resource: LibraryResource | null; title: string; fileKind?: ReturnType<typeof workspaceFileKind>; onClose: () => void; renderText?: (text: string) => ReactNode; onAsk?: (text: string) => Promise<void> };
+export type ResourceViewerProps = { scopeThreadId?: string | null; itemId?: string; loadSnapshot?: () => Promise<WorkspaceSnapshotResult>; resource: LibraryResource | null; title: string; fileKind?: ReturnType<typeof workspaceFileKind>; onClose: () => void; renderText?: (text: string) => ReactNode; onAsk?: (text: string) => Promise<void> };
 
 // Documents (PDF, Office, CSV, HTML, text) open in a sheet that loads with its first file.
 const ResourceSheet = optionalView(() => import("./ResourceSheet").then((module) => module.default));
 
-/** Use T3's signed resource endpoint for reads and previews, retaining the mounted conversation. Images open full screen. */
+/** Use T3's signed resource endpoint for live Library/browser files, or a message-scoped snapshot when `itemId` is set. */
 export function WorkspaceResourceViewer(props: ResourceViewerProps) {
   const workspaceContext = useContext(WorkspaceFileContext);
-  const { resource, title, fileKind, onClose, scopeThreadId } = props;
+  const { resource, title, fileKind, onClose, scopeThreadId, itemId } = props;
   const kind = fileKind ?? workspaceFileKind(resource?._tag === "workspace-file" ? resource.path : title);
-  if (kind !== "image" || !resource) return <ResourceSheet {...props} failed={<Modal title={title} onClose={onClose}><p role="alert" className="p-6 text-center text-[14px] text-muted">{navigator.onLine === false ? "You're offline. Reload to open this file once you're back online." : "Couldn't open this file. Try again in a moment."}</p></Modal>} />;
-  return <ImageViewer images={[{ key: JSON.stringify(resource), alt: title, name: title, resource }]} initialIndex={0} onClose={onClose} scopeThreadId={scopeThreadId ?? workspaceContext?.threadId ?? null} />;
+  // The lazy sheet gets the snapshot lookup from here rather than importing it: a value import from the
+  // sheet would make the snapshot client a chunk shared across the split.
+  const loadSnapshot = itemId && workspaceContext?.workspaceRoot && resource?._tag === "workspace-file" && !resource.threadId.startsWith("environment:")
+    ? () => workspaceFileSnapshot(workspaceContext.workspaceRoot, resource.threadId, itemId, resource.path)
+    : undefined;
+  if (kind !== "image" || !resource) return <ResourceSheet {...props} loadSnapshot={loadSnapshot} failed={<Modal title={title} onClose={onClose}><p role="alert" className="p-6 text-center text-[14px] text-muted">{navigator.onLine === false ? "You're offline. Reload to open this file once you're back online." : "Couldn't open this file. Try again in a moment."}</p></Modal>} />;
+  const snapshot = itemId && workspaceContext?.workspaceRoot && resource._tag === "workspace-file" && !resource.threadId.startsWith("environment:")
+    ? { workspaceRoot: workspaceContext.workspaceRoot, threadId: resource.threadId, itemId }
+    : undefined;
+  return <ImageViewer images={[{ key: JSON.stringify(resource), alt: title, name: title, resource, snapshot }]} initialIndex={0} onClose={onClose} scopeThreadId={scopeThreadId ?? workspaceContext?.threadId ?? null} />;
 }
 
 const resourceDrafts = new Map<string, string>();

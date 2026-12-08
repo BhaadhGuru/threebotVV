@@ -23,13 +23,15 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { MessageFileStack } from ${JSON.stringify(src + "components/MessageFileStack.tsx")};
+      export { BotBubble } from ${JSON.stringify(src + "components/Chat.tsx")};
+      export { resetFileSnapshots } from ${JSON.stringify(src + "lib/fileSnapshots.ts")};
       export { WorkspaceFileContext } from ${JSON.stringify(src + "components/WorkspaceResource.tsx")};
       export { t3 } from ${JSON.stringify(src + "lib/t3.ts")};` : undefined }],
-  ssr: { noExternal: true }, build: { ssr: "virtual:audio-card", write: false },
+  ssr: { noExternal: true }, build: { ssr: "virtual:audio-card", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const directory = await mkdtemp(join(tmpdir(), "bot-audio-card-"));
 const filename = join(directory, "audio.mjs"); await writeFile(filename, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, MessageFileStack, WorkspaceFileContext, t3 } = await import(pathToFileURL(filename).href);
+const { createElement: h, act, createRoot, MessageFileStack, BotBubble, resetFileSnapshots, WorkspaceFileContext, t3 } = await import(pathToFileURL(filename).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(directory, { recursive: true }); });
 
 const workspace = { workspaceRoot: "/workspace/bots/example", threadId: "main", openFile() {} };
@@ -147,4 +149,76 @@ test("Retry signs the sound again, and a duration learned after metadata makes i
   await click([...card().querySelectorAll("button")].find((element) => element.textContent === "Retry"));
   assert.equal(signed, 2, "an expired URL is not reused");
   assert.match(audio().getAttribute("src"), /v=2$/);
+});
+
+test("a finished Bot message plays the snapshot it linked; a newer message gets its own; streaming and Library stay live", async () => {
+  const posts: Array<Record<string, string>> = [];
+  mock.restoreAll();
+  resetFileSnapshots();
+  mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+    if (String(url) === "/api/file-snapshots" && init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as Record<string, string>;
+      posts.push(body);
+      const id = (body.itemId === "m1" ? "a" : "b").repeat(64);
+      return new Response(JSON.stringify({ snapshot: { id, name: "voice.mp3", size: 1946, mimeType: "audio/mpeg", sha256: id, url: `/api/file-snapshots/${id}/voice.mp3` } }), { status: 200 });
+    }
+    return new Response(null, { status: 200, headers: { "content-length": "1946" } });
+  });
+  const bubble = (itemId: string, streaming = false) => h(WorkspaceFileContext, { value: workspace }, h(BotBubble, { text, threadId: "main", itemId, streaming }));
+
+  await render(bubble("m1"));
+  assert.equal(audio().getAttribute("src"), `/api/file-snapshots/${"a".repeat(64)}/voice.mp3`);
+  assert.deepEqual(posts.map((post) => [post.workspaceRoot, post.threadId, post.itemId, post.path]), [["/workspace/bots/example", "main", "m1", "library/voice.mp3"]]);
+
+  await render(bubble("m2"));
+  assert.equal(audio().getAttribute("src"), `/api/file-snapshots/${"b".repeat(64)}/voice.mp3`, "the revised file in a new message is not frozen to m1's copy");
+
+  await act(async () => root.unmount()); root = createRoot(host);
+  await render(bubble("m3", true));
+  assert.equal(audio().getAttribute("src"), "/t3/assets/voice.mp3", "a message still streaming shows the live file");
+  await render(h(WorkspaceFileContext, { value: workspace }, h(MessageFileStack, { text })));
+  assert.equal(audio().getAttribute("src"), "/t3/assets/voice.mp3", "outside a message (Library, browser) the file stays live");
+  assert.equal(posts.length, 2);
+});
+
+test("a sound whose snapshot is gone says so instead of loading forever", async () => {
+  mock.restoreAll();
+  resetFileSnapshots();
+  mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => String(url) === "/api/file-snapshots" && init?.method === "POST"
+    ? new Response(JSON.stringify({ error: "The saved snapshot is no longer available." }), { status: 410 })
+    : new Response(null, { status: 200 }));
+  await render(h(WorkspaceFileContext, { value: workspace }, h(BotBubble, { text, threadId: "main", itemId: "gone" })));
+  assert.match(card().querySelector('[role="status"]').textContent, /no longer available/);
+  assert.equal(button("Loading voice.mp3"), undefined, "no endless spinner");
+});
+
+test("a finished message captures every file it links, folded ones too, without signing live copies", async () => {
+  const posts: string[] = [];
+  let signed = 0;
+  t3.call = async () => { signed++; return { relativeUrl: "/assets/live" }; };
+  mock.restoreAll();
+  resetFileSnapshots();
+  mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+    if (String(url) === "/api/file-snapshots" && init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as Record<string, string>;
+      posts.push(body.path);
+      const id = String(posts.length).padStart(64, "0");
+      return new Response(JSON.stringify({ snapshot: { id, name: body.path.split("/").at(-1), size: 10, mimeType: "application/pdf", sha256: id, url: `/api/file-snapshots/${id}/x.pdf` } }), { status: 200 });
+    }
+    return new Response(null, { status: 200 });
+  });
+  const many = Array.from({ length: 6 }, (_, index) => `[shot-${index}.png](library/shot-${index}.png)`).join("\n\n");
+  await render(h(WorkspaceFileContext, { value: workspace }, h(BotBubble, { text: many, threadId: "main", itemId: "m9" })));
+  assert.ok([...document.querySelectorAll("button")].some((element) => /more files/.test(element.getAttribute("aria-label") ?? "")), "some files are folded away");
+  assert.deepEqual([...new Set(posts)].sort(), Array.from({ length: 6 }, (_, index) => `library/shot-${index}.png`).sort());
+  assert.equal(signed, 0, "cards in a finished message never sign the live file");
+
+  // A document card loads once it is seen; the render where it becomes visible must not sign either.
+  const observer = Object.getOwnPropertyDescriptor(globalThis, "IntersectionObserver");
+  Reflect.deleteProperty(globalThis, "IntersectionObserver");
+  try {
+    await render(h(WorkspaceFileContext, { value: workspace }, h(BotBubble, { text: "[report.pdf](library/report.pdf)", threadId: "main", itemId: "m10" })));
+  } finally { if (observer) Object.defineProperty(globalThis, "IntersectionObserver", observer); }
+  assert.ok(posts.includes("library/report.pdf"));
+  assert.equal(signed, 0, "a card scrolling into view never signs the live file");
 });

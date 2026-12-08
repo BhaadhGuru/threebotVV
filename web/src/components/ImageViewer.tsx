@@ -4,12 +4,15 @@ import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Minus, Plus, R
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { assetKey, localAssetUrl, promptly } from "../lib/assetCopies";
 import { copyImage, CopyImageError } from "../lib/copyImage";
+import { workspaceFileSnapshot } from "../lib/fileSnapshots";
 import type { LibraryResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
 import "./ImageViewer.css";
 
-/** One image the viewer can show: a signed T3 resource or a remote https URL. */
-export type ViewerImage = { key: string; alt: string; resource?: LibraryResource; download?: LibraryResource; src?: string; name?: string };
+/** Message scope for an immutable workspace snapshot. Absent for Library and file browser (live files). */
+export type ViewerImageSnapshot = { workspaceRoot: string; threadId: string; itemId: string };
+/** One image the viewer can show: a signed T3 resource (or message-scoped snapshot) or a remote https URL. */
+export type ViewerImage = { key: string; alt: string; resource?: LibraryResource; download?: LibraryResource; src?: string; name?: string; snapshot?: ViewerImageSnapshot };
 
 type Gallery = { register: (element: HTMLElement, image: ViewerImage) => () => void; open: (element: HTMLElement) => void };
 const MessageImagesContext = createContext<Gallery | null>(null);
@@ -63,6 +66,20 @@ async function signedUrl(resource: LibraryResource, scopeThreadId: string | null
   return url;
 }
 
+class SnapshotUnavailableError extends Error {
+  constructor() { super("The saved snapshot is no longer available."); this.name = "SnapshotUnavailableError"; }
+}
+
+/** Draw from a message-scoped snapshot when provided; Library, linked machines and older gateways sign live. */
+async function resourceUrl(image: ViewerImage, resource: LibraryResource, scopeThreadId: string | null): Promise<string> {
+  if (image.snapshot && resource._tag === "workspace-file" && !resource.threadId.startsWith("environment:")) {
+    const result = await workspaceFileSnapshot(image.snapshot.workspaceRoot, image.snapshot.threadId, image.snapshot.itemId, resource.path);
+    if (result.kind === "ready") return result.snapshot.url;
+    if (result.kind === "missing" || result.kind === "unavailable") throw new SnapshotUnavailableError();
+  }
+  return signedUrl(resource, scopeThreadId);
+}
+
 /**
  * Full-screen image viewer. Zoom by pinch, double-tap, wheel or trackpad; pan by dragging; swipe or arrow keys
  * between images; close with Esc, ✕, a backdrop tap or Back (it owns one history entry while open).
@@ -70,7 +87,7 @@ async function signedUrl(resource: LibraryResource, scopeThreadId: string | null
 export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = null }: { images: ViewerImage[]; initialIndex: number; onClose: () => void; scopeThreadId?: string | null }) {
   const [index, setIndex] = useState(() => Math.min(Math.max(initialIndex, 0), images.length - 1));
   const image = images[index];
-  const [state, setState] = useState<{ kind: "loading" } | { kind: "error" } | { kind: "ready"; url: string }>({ kind: "loading" });
+  const [state, setState] = useState<{ kind: "loading" } | { kind: "error" } | { kind: "unavailable" } | { kind: "ready"; url: string }>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<View>(REST);
   const [gesturing, setGesturing] = useState(false);
@@ -124,24 +141,27 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
   }, [index]);
   useEffect(() => () => { copyAbort.current?.abort(); if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current); }, []);
 
-  // Signed T3 URLs expire in minutes, so every open (and every retry) asks for a fresh one.
+  // Signed T3 URLs expire in minutes, so every open (and every retry) asks for a fresh one; a chat
+  // message's image draws from the snapshot that message linked instead.
   const resourceKey = JSON.stringify(image.resource ?? null);
+  const snapshotKey = image.snapshot ? `${image.snapshot.workspaceRoot}\0${image.snapshot.threadId}\0${image.snapshot.itemId}` : "";
   useEffect(() => {
     if (!image.resource) { setState(image.src ? { kind: "ready", url: image.src } : { kind: "error" }); return; }
     let live = true;
     setState({ kind: "loading" });
     const resource = image.resource;
-    promptly(() => signedUrl(resource, scopeThreadId))
+    promptly(() => resourceUrl(image, resource, scopeThreadId))
       // Offline, the picture this device kept is drawn instead; opening or downloading the original still signs.
       .catch(async (error) => {
+        if (error instanceof SnapshotUnavailableError) throw error;
         const key = assetKey(resource as unknown as Record<string, unknown>, scopeThreadId ?? undefined);
         const copy = key ? await localAssetUrl(key) : null;
         if (copy) return copy; throw error;
       })
       .then((url) => { if (live) setState({ kind: "ready", url }); })
-      .catch(() => { if (live) setState({ kind: "error" }); });
+      .catch((error) => { if (live) setState(error instanceof SnapshotUnavailableError ? { kind: "unavailable" } : { kind: "error" }); });
     return () => { live = false; };
-  }, [resourceKey, image.src, attempt, scopeThreadId]);
+  }, [resourceKey, snapshotKey, image.src, attempt, scopeThreadId]);
 
   // Focus, Escape and a Tab trap, only while this is the top dialog. Arrow keys are handled with zoom below.
   useEffect(() => {
@@ -298,7 +318,7 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
     // Open the tab inside the click so pop-up blockers allow it, then point it at the fresh URL.
     const tab = mode === "open" ? window.open("", "_blank") : null;
     try {
-      const url = await signedUrl(mode === "download" ? image.download ?? image.resource : image.resource, scopeThreadId);
+      const url = await resourceUrl(image, mode === "download" ? image.download ?? image.resource : image.resource, scopeThreadId);
       if (mode === "open") {
         if (tab) { tab.opener = null; tab.location.href = url; } else window.open(url, "_blank", "noopener,noreferrer");
         return;
@@ -307,9 +327,9 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
       link.href = url; link.download = image.name ?? image.alt ?? "image"; link.hidden = true;
       document.body.appendChild(link);
       try { link.click(); } finally { link.remove(); }
-    } catch {
+    } catch (error) {
       tab?.close();
-      setActionError("failed");
+      setActionError(error instanceof SnapshotUnavailableError ? "unavailable" : "failed");
     }
   };
 
@@ -355,6 +375,7 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
       <div ref={stage} className="image-viewer-stage" data-zoomed={view.scale > 1 ? "" : undefined} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
         {state.kind === "loading" && <p role="status" className="image-viewer-note">Loading image…</p>}
         {state.kind === "error" && <div role="alert" className="image-viewer-note"><p>Couldn't open this image. It may be unavailable or access may have expired.</p><button type="button" className="image-viewer-retry" onClick={() => setAttempt((value) => value + 1)}>Retry</button></div>}
+        {state.kind === "unavailable" && <div role="alert" className="image-viewer-note"><p>This file's saved snapshot is no longer available.</p></div>}
         {state.kind === "ready" && <img ref={picture} key={state.url} src={state.url} alt={image.alt} draggable={false} className="image-viewer-image" data-gesturing={gesturing ? "" : undefined}
           style={{ transform: `translate3d(${view.x + swipe}px, ${view.y}px, 0) scale(${view.scale})` }} onError={() => {
             // A signed picture that will not load (offline, expired) is drawn from this device's copy once.
@@ -370,7 +391,7 @@ export function ImageViewer({ images, initialIndex, onClose, scopeThreadId = nul
           <button type="button" className="image-viewer-button image-viewer-nav" data-side="next" onClick={() => go(1)} aria-label="Next image" title="Next image"><ChevronRight size={22} aria-hidden="true" /></button>
         </>}
       </div>
-      {(image.alt || actionError) && <p className="image-viewer-caption">{actionError ? "Couldn't get the original. Try again." : image.alt}</p>}
+      {(image.alt || actionError) && <p className="image-viewer-caption">{actionError === "unavailable" ? "This file's saved snapshot is no longer available." : actionError ? "Couldn't get the original. Try again." : image.alt}</p>}
     </div>, document.body,
   );
 }
