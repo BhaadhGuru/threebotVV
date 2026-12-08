@@ -34,6 +34,9 @@ export interface FixtureThread {
   archivedAt: string | null; settledOverride: string | null; settledAt: string | null; unsettledAt: string | null;
   snoozedUntil: string | null; autoSettleDisabledAt: string | null; lastVisitedAt: string; createdAt: string; updatedAt: string;
   activityRunStatus?: string | null; latestRunStartedAt?: string;
+  /** T3 Code 0.1.16+ Thread groups: shells carry it whatever the machine's setting is; clients hide it while off. */
+  group?: FixtureThreadGroup | null;
+  delegatedFrom?: { environmentId: string; threadId: string };
   pullRequests?: { host: string; repository: string; number: number; url: string; source: string; snapshot: { state: string; title: string }; watch: null }[];
 }
 export type FixtureRun = {
@@ -370,6 +373,38 @@ export function seedInteractions({ threads, items, stamp }: { threads: FixtureTh
 // a child waiting on an approval, a Stop the agent ignored, one-time and policy-blocked
 // routines, a Bot whose project was archived in T3 Code, and a secret card with a sign-in page.
 // Synthetic data only.
+export type FixtureThreadGroup = { id: string; name: string };
+/** T3 Code's Thread groups (pingdotgg/t3code#51000): one group across projects and machines, joined by id. */
+export const THREAD_GROUP: FixtureThreadGroup = { id: 'fixture-release-checks', name: 'Release checks' };
+/** A machine latest-t3 reaches directly, with its own Labs → Thread groups setting. */
+export type ThreadGroupPeer = { environmentId: string; label: string; threadGroupsEnabled: boolean };
+export const THREAD_GROUP_PEERS: ThreadGroupPeer[] = [
+  { environmentId: 'fixture-studio', label: 'Sample studio', threadGroupsEnabled: true },
+  // Off: its thread keeps the group label in storage, as T3 does, and must show as a plain thread.
+  { environmentId: 'fixture-attic', label: 'Sample attic', threadGroupsEnabled: false },
+];
+/** A setting T3 refuses thread.group.set with, word for word. */
+export const THREAD_GROUPS_OFF = 'Thread groups is off on this machine. Turn it on in its Settings → Labs.';
+
+/** The peer's projects and threads, built from a plain fixture thread. Generic data only. */
+export function seedThreadGroupPeer(peer: ThreadGroupPeer, base: FixtureThread, model: FixtureModel, workspaceRoot: string) {
+  const recent = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+  const project: FixtureProject = peer.threadGroupsEnabled
+    ? { id: 'project-mobile', title: 'Sample mobile app', workspaceRoot, defaultModelSelection: model, createdAt: base.createdAt, updatedAt: base.updatedAt }
+    : { id: 'project-archive', title: 'Sample archive', workspaceRoot, defaultModelSelection: model, createdAt: base.createdAt, updatedAt: base.updatedAt };
+  const thread = (id: string, title: string, extra: Partial<FixtureThread>): FixtureThread => ({ ...base, id, title, projectId: project.id, lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id }, createdAt: recent, updatedAt: recent, latestUserMessageAt: recent, ...extra });
+  const working: Partial<FixtureThread> = { status: 'running', activityRunStatus: 'running', activeRunId: 'fixture-peer-run', latestRunId: 'fixture-peer-run', latestRunStartedAt: recent, latestRunCompletedAt: null };
+  const threads = peer.threadGroupsEnabled ? [
+    thread('thread-ios-check', 'Check the sample iOS build', { status: 'completed', latestRunId: 'fixture-peer-done', latestRunCompletedAt: recent, lastVisitedAt: recent, modelSelection: { ...model, model: 'fixture-sonnet' }, group: THREAD_GROUP }),
+    thread('thread-android-check', 'Check the sample Android build', { ...working, group: THREAD_GROUP }),
+    // A group no Bot's main thread is in: no Bot claims it.
+    thread('thread-design-review', 'Unrelated sample design review', { ...working, group: { id: 'fixture-design-review', name: 'Design review' } }),
+  ] : [
+    thread('thread-attic-backup', 'Back up the sample archive', { ...working, group: THREAD_GROUP, delegatedFrom: { environmentId: 'fixture-only', threadId: 'thread-alpha' } }),
+  ];
+  return { projects: [project], threads };
+}
+
 export const LATEST_T3_IDS = { childApproval: 'fixture-child-approval', stuckRun: 'fixture-run-stuck', once: 'fixture-routine-once', blocked: 'fixture-routine-blocked', signInSecret: 'fixture-secret-signin' };
 export function seedLatestT3({ threads, items, runs, projects, model, stamp }: {
   threads: FixtureThread[]; items: Map<string, FixtureItem[]>; runs: Map<string, FixtureRun[]>; projects: FixtureProject[]; model: FixtureModel; stamp: string;
@@ -430,6 +465,18 @@ export function seedLatestT3({ threads, items, runs, projects, model, stamp }: {
     [beta.id, { attempts: [{ id: 'fixture-attempt-beta', runId: run.id }], providerTurns: [turn('fixture-turn-4', 'fixture-attempt-beta', { inputTokens: 500, outputTokens: 50 })] }],
   ]);
   for (const thread of [alpha, child, beta]) thread.updatedAt = recent;
+  // T3 Code 0.1.16 Thread groups: Alpha's main thread and a thread it started in another project share a
+  // group; two more members are on the studio machine (THREAD_GROUP_PEERS).
+  alpha.group = THREAD_GROUP;
+  projects.push({ id: 'project-docs', title: 'Sample docs site', workspaceRoot: projects[0].workspaceRoot.replace(/[^/]+$/, 'docs-site'), defaultModelSelection: model, createdAt: stamp, updatedAt: stamp });
+  const notes: FixtureThread = { ...alpha, id: 'thread-release-notes', projectId: 'project-docs', title: 'Write the sample release notes', pullRequests: undefined,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: 'thread-release-notes' }, status: 'running', activityRunStatus: 'running',
+    activeRunId: 'fixture-notes-run', latestRunId: 'fixture-notes-run', latestRunStartedAt: recent, latestRunCompletedAt: null, createdAt: recent, updatedAt: recent, group: THREAD_GROUP };
+  threads.push(notes);
+  items.set(notes.id, []);
+  items.get(notes.id)!.push(base(notes.id, 'user_message', { messageId: 'fixture-notes-message', text: 'Write generic release notes.', createdBy: 'agent', creationSource: 'mcp', attachments: [] }));
+  runs.set(notes.id, [{ id: 'fixture-notes-run', ordinal: 1, status: 'running', requestedAt: recent, startedAt: recent, completedAt: null, modelSelection: model }]);
+  requests.set(notes.id, []);
   const calls: Record<string, unknown>[] = [];
   return {
     requests, tasks, usage, serverVersion: '0.1.8-nightly.20261106.4275',
@@ -443,7 +490,7 @@ export function seedLatestT3({ threads, items, runs, projects, model, stamp }: {
       { provider: 'claudeAgent', sourcePath: '~/.claude-work/projects/-fixture-beta', totals: { uncachedInputTokens: 20000, cachedInputTokens: 300000, cacheCreationTokens: 0, outputTokens: 8000 }, costUsd: 1.1, unpricedRecords: 2 },
       { provider: 'codex', sourcePath: '/elsewhere/fixture-user/.codex/sessions/2026', totals: { uncachedInputTokens: 5000, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 1000 }, costUsd: 0.05, unpricedRecords: 0 },
     ] },
-    capabilities: { sideChats: true, threadForceStop: true, voiceTranscription: true, freshContext: true, scheduledTaskThreadModes: true },
+    capabilities: { sideChats: true, threadForceStop: true, voiceTranscription: true, freshContext: true, scheduledTaskThreadModes: true, threadGroups: true },
     voiceStatus: { supported: true, state: 'ready', modelId: 'fixture/speech', model: 'Fixture speech (no model)', size: 0, supportsStreaming: false, supportsTranslation: false,
       languages: ['en', 'es'], supportsLanguageDetection: false, acceleration: 'auto', modelUnloadTimeout: 'min_5', gpuDevices: [] },
     transcribe: fixtureTranscribe,

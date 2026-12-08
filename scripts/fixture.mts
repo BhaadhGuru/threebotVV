@@ -14,7 +14,7 @@ import type { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MODEL, SAMPLE_IMAGE, SAMPLE_TEXT, samplesFor, STAMP, startFakeT3, type FixtureLink } from './fixture-t3.mts';
 import { T3Client } from '../server/t3rpc.mts';
-import { LANDING_SECTIONS, LANDING_USER, MCP_LINKED_SERVERS, fixtureReleases, validateScenario } from './fixture-scenarios.mts';
+import { LANDING_SECTIONS, LANDING_USER, MCP_LINKED_SERVERS, THREAD_GROUP_PEERS, fixtureReleases, validateScenario } from './fixture-scenarios.mts';
 import { startFakeExecutor } from './fixture-executor.mts';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
@@ -164,6 +164,16 @@ export async function createFixture({ port = 0, scenario = 'basic', links, allow
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'bot-parity-')));
   await writeFile(path.join(root, 'fixture.json'), JSON.stringify({ fixtureOnly: true, pid: process.pid, repo }) + '\n');
   let fake: Awaited<ReturnType<typeof startFakeT3>> | undefined;
+  // latest-t3: two more machines Threebot reaches directly, one with Thread groups on and one with it off.
+  let peers: Awaited<ReturnType<typeof startFakeT3>>[] = [];
+  const startPeers = async (ports: number[] = []) => {
+    if (scenario !== 'latest-t3') return;
+    peers = await Promise.all(THREAD_GROUP_PEERS.map((peer, index) => startFakeT3(root, ports[index] ?? 0, { environmentId: peer.environmentId, groupPeer: peer })));
+    await writeFile(path.join(root, 'peer-token'), 'fixture-only', { mode: 0o600 });
+    await writeFile(path.join(root, 'environments.json'), JSON.stringify(Object.fromEntries(THREAD_GROUP_PEERS.map((peer, index) => [peer.environmentId,
+      { baseUrl: `http://127.0.0.1:${peers[index].port}`, tokenFile: path.join(root, 'peer-token') }]))), { mode: 0o600 });
+  };
+  const closePeers = async () => { await Promise.all(peers.map((peer) => peer.close())); };
   let executor: Awaited<ReturnType<typeof startFakeExecutor>> | undefined;
   let child: ChildProcessByStdio<null, Readable, Readable> | undefined;
   let closed = false;
@@ -215,12 +225,14 @@ export async function createFixture({ port = 0, scenario = 'basic', links, allow
     async reset() {
       if (closed) throw new Error('Fixture already closed');
       await stopChild(child);
-      const t3Port = fake!.port;
+      const t3Port = fake!.port, peerPorts = peers.map((peer) => peer.port);
       await fake!.close();
+      await closePeers();
       for (const dir of ['home', 'codex', 'tmp', 'secrets', 'vault', 'samples', 'bots', 'projects']) await rm(path.join(root, dir), { recursive: true, force: true });
       await seed(root, scenario);
       executor?.reset();
       fake = await startFakeT3(root, t3Port, { scenario, executor: executor?.links, links });
+      await startPeers(peerPorts);
       await fixture.restart();
     },
     async close() {
@@ -228,6 +240,7 @@ export async function createFixture({ port = 0, scenario = 'basic', links, allow
       closed = true;
       await stopChild(child);
       await fake?.close();
+      await closePeers();
       await executor?.close();
       await rm(root, { recursive: true, force: true });
     },
@@ -236,6 +249,7 @@ export async function createFixture({ port = 0, scenario = 'basic', links, allow
     await seed(root, scenario);
     if (scenario === 'executor') executor = await startFakeExecutor();
     fake = await startFakeT3(root, 0, { scenario, executor: executor?.links, links });
+    await startPeers();
     await fixture.restart();
     return fixture;
   } catch (error) { await fixture.close(); throw error; }

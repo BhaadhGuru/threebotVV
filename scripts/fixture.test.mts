@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ADOPT_REPO, createFixture, gatewayInvocation, smokeFixture } from './fixture.mts';
 import { FIXTURE_PAIRING_CODE, startFakeT3, type FixtureLink } from './fixture-t3.mts';
-import { APPROVAL_OPTIONS, DUMMY_SECRET, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_SIGN_IN_URL, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
+import { APPROVAL_OPTIONS, DUMMY_SECRET, THREAD_GROUP, THREAD_GROUPS_OFF, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_SIGN_IN_URL, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
 import { T3Client } from '../server/t3rpc.mts';
 import { EXECUTOR_FIXTURE_IDS, EXECUTOR_FIXTURE_TOKEN } from './fixture-executor.mts';
 
@@ -789,6 +789,43 @@ test('latest-t3 scenario serves T3 0.1.6–0.1.10 shapes through the real gatewa
     assert.equal(inspect.tasks[0].threadMode, 'fresh_session');
     assert.equal(inspect.request, 'resolved'); assert.equal(inspect.decision, 'accept'); assert.equal(inspect.run, 'interrupted'); assert.equal(inspect.gammaArchived, false);
   } finally { rpc.close(); await fixture.close(); }
+});
+
+test('latest-t3 serves T3 Code Thread groups on this machine and a studio, a machine with them off, and an older T3 without them', { timeout: 30000 }, async () => {
+  const fixture = await createFixture({ scenario: 'latest-t3' });
+  const client = (prefix = '') => new T3Client({ baseUrl: fixture.url + '/t3' + prefix, token: 'fixture-only' });
+  const local = client(), studio = client('/environments/fixture-studio'), attic = client('/environments/fixture-attic');
+  const legacy = await startFakeT3('/unused');
+  const old = new T3Client({ baseUrl: `http://127.0.0.1:${legacy.port}`, token: 'fixture-only' });
+  const snapshot = (rpc: T3Client) => new Promise<Json>((resolve) => { const handle = rpc.stream('orchestration.subscribeShell', {}, (value) => { handle.cancel(); resolve(value.snapshot); }); });
+  const group = (shell: Json, id: string) => shell.threads.find((t: Json) => t.id === id)?.group ?? null;
+  const set = (rpc: T3Client, threadId: string, next: Json, expectedGroup?: Json) => bounded(rpc.dispatch({ type: 'thread.group.set', commandId: `group-${threadId}-${Math.random()}`, threadId, group: next, ...(expectedGroup === undefined ? {} : { expectedGroup }) }));
+  try {
+    await Promise.all([local, studio, attic, old].map((rpc) => bounded(rpc.connect())));
+    // The setting and capability, as #51000 reports them.
+    assert.equal((await bounded(local.call('server.getSettings', {}))).threadGroupsEnabled, true);
+    assert.equal((await bounded(local.call('server.getConfig'))).settings.threadGroupsEnabled, true);
+    assert.equal((await bounded(local.call('server.getConfig'))).environment.capabilities.threadGroups, true);
+    assert.equal((await bounded(studio.call('server.getSettings', {}))).threadGroupsEnabled, true);
+    assert.equal((await bounded(attic.call('server.getSettings', {}))).threadGroupsEnabled, false);
+    // Shells carry the group across projects and machines.
+    assert.deepEqual(group(await snapshot(local), 'thread-alpha'), THREAD_GROUP);
+    assert.deepEqual(group(await snapshot(local), 'thread-release-notes'), THREAD_GROUP);
+    assert.deepEqual(group(await snapshot(studio), 'thread-android-check'), THREAD_GROUP);
+    // thread.group.set: rename with the expected group, a stale expectation refused, ungroup.
+    const renamed = { id: THREAD_GROUP.id, name: 'Ship checks' };
+    await set(studio, 'thread-android-check', renamed, THREAD_GROUP);
+    assert.deepEqual(group(await snapshot(studio), 'thread-android-check'), renamed);
+    await assert.rejects(set(studio, 'thread-android-check', null, THREAD_GROUP), /The thread group changed/);
+    await assert.rejects(set(local, 'thread-alpha', { id: 'has space', name: 'x' }));
+    await set(local, 'thread-release-notes', null, THREAD_GROUP);
+    assert.equal(group(await snapshot(local), 'thread-release-notes'), null);
+    // A machine with the setting off refuses in T3's words; an older T3 knows neither the setting nor the command.
+    await assert.rejects(set(attic, 'thread-attic-backup', null), (error: Error) => error.message.includes(THREAD_GROUPS_OFF));
+    await assert.rejects(bounded(old.call('server.getSettings', {})));
+    assert.equal((await bounded(old.call('server.getConfig'))).settings?.threadGroupsEnabled, undefined);
+    await assert.rejects(set(old, 'thread-alpha', THREAD_GROUP), /Unavailable in local fixture/);
+  } finally { for (const rpc of [local, studio, attic, old]) rpc.close(); await legacy.close(); await fixture.close(); }
 });
 
 test('avatars scenario draws in side chats of an empty, archived job and never touches the main thread', { timeout: 60000 }, async () => {

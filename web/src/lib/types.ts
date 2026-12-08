@@ -162,9 +162,14 @@ export type ThreadShell = {
   environmentId?: string;
   lastVisitedAt: string | null;
   lastError?: string | null;
+  /** T3 Code's Thread groups (0.1.16+): absent on older servers, null when ungrouped. Read it through threadGroupOf, which honours the machine's setting. */
+  group?: ThreadGroup | null;
   createdAt: string;
   updatedAt: string;
 };
+
+/** Threads that share an id are one group, across projects and machines. T3 Code has no group entity. */
+export type ThreadGroup = { id: string; name: string };
 
 export type Subagent = {
   id: string;

@@ -15,6 +15,7 @@ import {
   environmentHttp, environmentPrefix, environmentT3, t3, t3http, threadClient, threadKey,
   threadTarget, uuid, type StreamHandle, type ThreadTarget,
 } from "../lib/t3";
+import { threadGroupsSetting } from "../lib/threadGroups";
 import { forgetRecords, readView, ROOM_VIEW_BYTES, writeView } from "../lib/threadCache";
 import { agentStatus, isProjectEnrichment } from "../lib/threadFamily";
 import type { Bot, Machine, ProjectShell, Run, RuntimeRequest, ScheduledTask, Subagent, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
@@ -104,10 +105,25 @@ export function syncRemoteShells(machines: Machine[] | null | undefined) {
       if (current) current.handle = handle;
       else remoteShellSubs.set(envId, { handle, cleanup: () => {} });
     };
-    const off = client.onReconnect(() => { if (remoteShellSubs.has(envId)) open(); });
+    const off = client.onReconnect(() => { if (remoteShellSubs.has(envId)) { open(); void readThreadGroupsSetting(envId); } });
     remoteShellSubs.set(envId, { handle: { cancel: () => {}, done: Promise.resolve(), live: () => false }, cleanup: off });
     open();
+    void readThreadGroupsSetting(envId);
   }
+}
+
+/**
+ * Labs → Thread groups on one machine (no id: this one). A T3 Code without `server.getSettings` answers
+ * with its config's settings; one without the setting reads as off. An unreachable machine keeps its value.
+ */
+export async function readThreadGroupsSetting(environmentId?: string) {
+  const client = environmentT3(environmentId);
+  const settings = await client.call<unknown>("server.getSettings", {})
+    .catch(() => client.call<{ settings?: unknown }>("server.getConfig", {}).then((config) => config?.settings ?? null))
+    .catch(() => undefined);
+  if (settings === undefined) return;
+  const key = environmentId ?? "local", on = threadGroupsSetting(settings);
+  if (get().threadGroups[key] !== on) set((s) => ({ threadGroups: { ...s.threadGroups, [key]: on } }));
 }
 
 export function subscribeShell() {
@@ -121,7 +137,8 @@ export function subscribeShell() {
       }
       set((s) => ({
         projects: { ...s.projects, ...Object.fromEntries(snap.projects.map((p: ProjectShell) => [p.id, p])) },
-        threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id]) => storeShared.familyThreadIds.has(id) || mainThreadIds(s).has(id))), ...s.archivedThreads, ...Object.fromEntries(listedThreads(snap.threads as ThreadShell[]).map((t) => [t.id, t])) },
+        // This machine's snapshot says nothing about another machine's threads: a live remote shell stream's stay.
+        threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id]) => remoteShellSubs.has(threadTarget(id).environmentId ?? "") || storeShared.familyThreadIds.has(id) || mainThreadIds(s).has(id))), ...s.archivedThreads, ...Object.fromEntries(listedThreads(snap.threads as ThreadShell[]).map((t) => [t.id, t])) },
       }));
       schedulePreviews();
       closeAnsweredNotifications();

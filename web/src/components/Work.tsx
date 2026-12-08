@@ -1,13 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { botReferenceKey, selectThread, useApp } from "../store";
+import { isSettled } from "../store/botsSlice";
+import { readThreadGroupsSetting } from "../store/threadsSlice";
 import { timeAgo } from "../lib/projects";
 import { threadTarget } from "../lib/t3";
+import { groupedList, placeDifferences, placeOf } from "../lib/threadGroups";
+import type { ThreadGroup } from "../lib/types";
 import { WORK_DAY, type WorkRow } from "../lib/workOverview";
 import { Avatar } from "./Avatar";
 import { useWorkRows } from "./useWorkOverview";
 import { PendingThreadCards } from "./RunControls";
+import { ThreadGroupHeading, ThreadPlaceDetail } from "./ThreadGroupHeading";
 
 const groups = [
   { id: "needs", label: "Needs you" },
@@ -26,7 +31,21 @@ function elapsed(at: string, now: number) {
   return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
 }
 
-function WorkItem({ row, now }: { row: WorkRow; now: number }) {
+/** A T3 thread group's rows in one section. Each row shows only what differs from its siblings. */
+function WorkGroup({ group, rows, now }: { group: ThreadGroup; rows: WorkRow[]; now: number }) {
+  const threads = useApp((s) => s.threads);
+  const show = placeDifferences(rows.map((row) => row.place ?? placeOf(undefined)));
+  // Settle leaves a Bot's own conversation open.
+  const settle = rows.filter((row) => threadTarget(row.id).threadId !== row.bot.mainThreadId && !isSettled(threads[row.id])).map((row) => row.id);
+  return <li data-work-group={group.id} className="min-w-0 border-b border-line last:border-b-0">
+    <ThreadGroupHeading group={group} rows={rows.map((row) => ({ key: row.id, title: row.title }))} settle={settle} />
+    <ul aria-label={`Group ${group.name}`} className="ml-3.5 min-w-0 border-l border-line pl-1">
+      {rows.map((row) => <WorkItem key={row.id} row={row} now={now} place={row.place && <ThreadPlaceDetail place={row.place} show={show} />} />)}
+    </ul>
+  </li>;
+}
+
+function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: ReactNode }) {
   const { bot, id, title, status, at } = row;
   const target = threadTarget(id);
   const route = new URLSearchParams({ bot: botReferenceKey(bot), thread: target.threadId });
@@ -44,7 +63,9 @@ function WorkItem({ row, now }: { row: WorkRow; now: number }) {
       <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={32} />
       <span className="min-w-0 flex-1">
         <span className="block break-words text-[14px] leading-5">{title}</span>
-        <span className="block truncate text-[12.5px] leading-[18px] text-muted">{bot.name}</span>
+        {place
+          ? <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] leading-[18px] text-muted"><span className="max-w-full truncate">{bot.name}</span>{place}</span>
+          : <span className="block truncate text-[12.5px] leading-[18px] text-muted">{bot.name}</span>}
       </span>
       <span className="flex shrink-0 flex-col items-end text-[12px]">
         <span className={clsx(status === "Needs you" ? "text-attention" : status === "Failed" ? "text-danger" : status === "Completed" ? "text-success" : "text-muted")}>{status}</span>
@@ -64,6 +85,13 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
   const [now, setNow] = useState(Date.now);
   const [filter, setFilter] = useState<Filter>("all");
   const list = useRef<HTMLDivElement>(null);
+  // Thread groups may have been turned on or off in T3 Code since each machine was last read.
+  useEffect(() => {
+    void readThreadGroupsSetting();
+    for (const machine of useApp.getState().machines ?? []) {
+      if (!machine.local && machine.route === "direct" && machine.status === "online") void readThreadGroupsSetting(machine.environmentId);
+    }
+  }, []);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 15_000);
     return () => window.clearInterval(timer);
@@ -106,7 +134,9 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
           return <section key={id} aria-labelledby={`work-${id}`}>
             <h2 id={`work-${id}`} className={clsx("mb-2 px-1 text-[13.5px] font-medium", filter !== "all" && "sr-only")}>{label}</h2>
             <ul className="rounded-2xl border border-line bg-card p-1">
-              {items.map((row) => <WorkItem key={row.id} row={row} now={now} />)}
+              {groupedList(items, (row) => row.threadGroup ?? null).map((entry) => entry.kind === "row"
+                ? <WorkItem key={entry.row.id} row={entry.row} now={now} />
+                : <WorkGroup key={`group:${entry.group.id}`} group={entry.group} rows={entry.rows} now={now} />)}
             </ul>
           </section>;
         })}
