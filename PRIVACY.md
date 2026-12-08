@@ -52,3 +52,7 @@ Messages, prompts or replies, thread or routine titles, Bot names, file names or
 ### Where it goes
 
 To `https://stats.swk.tools`, a small collector in this repository ([`telemetry/`](telemetry)): a Cloudflare Worker that checks every ping against the format above, drops any other field, keeps one ping per install ID per day, and stores no IP addresses or request headers. Pings are kept for at most 400 days; a daily job deletes older ones.
+
+## Petdex avatars
+
+Threebot contacts Petdex only from your browser, and only while you use the Petdex tab of the avatar editor. Opening that tab downloads Petdex's pet list from `https://petdex.dev/api/manifest` (about 2 MB, once per page load) so you can search it; picking a pet downloads that one pet's sprite sheet from `assets.petdex.dev`. Both downloads carry no cookies and no referrer. The Threebot gateway never contacts Petdex: it stores a small copy of the picked pet with the Bot, so showing the avatar later never contacts Petdex again.

@@ -170,6 +170,14 @@
   .avatar-draw-actions { grid-column: 1 / -1; justify-content: flex-end; }
 }
 
+/* One loading row for every slow step, outside the scrolling choices; it keeps its height when empty. */
+.avatar-busy { display: flex; min-height: 24px; flex-direction: column; justify-content: center; gap: 4px; color: var(--fg-muted); font-size: 12.5px; }
+.avatar-busy .avatar-draw-progress { margin-top: 0; }
+.avatar-pet-link { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.avatar-upload > p.avatar-editor-error { color: var(--danger); }
+.avatar-editor-sheet .dialog-body { flex: 1; overflow: hidden; }
+.avatar-editor-sheet .avatar-editor-body { padding: 4px; }
+
 /* The avatar editor is one surface: no card inside the dialog. The header row holds the tabs, Reset,
    Done and close; the groups sit straight below, set apart by spacing and small labels, and every tile
    grid shares one column grid (6 columns on mobile, 11 on desktop) so their edges line up. */
@@ -216,23 +224,43 @@
   .avatar-editor-sheet .avatar-import summary { justify-content: flex-start; }
   .avatar-editor-sheet .avatar-reset { border-top: 0; padding: 14px 2px; }
   .avatar-editor-sheet .avatar-draw-card { grid-template-columns: 56px minmax(0, 1fr); }
+  .avatar-editor-sheet .avatar-editor { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; }
+  .avatar-editor-sheet .avatar-editor-body { flex: 1; min-height: 0; overflow-y: auto; }
+  /* A phone on its side has no room to pin the preview: the whole sheet scrolls instead. */
+  @media (max-height: 520px) {
+    .avatar-editor-sheet .dialog-body { overflow-y: auto; }
+    .avatar-editor-sheet .avatar-editor { display: block; height: auto; }
+    .avatar-editor-sheet .avatar-editor-body { overflow: visible; }
+  }
 }
 
 /* Desktop: the preview on the left; the header row and every choice on the right. */
 @media (width > 760px) and (not (pointer: coarse)), (width > 1024px) {
-  .bot-modal-backdrop > .avatar-editor-sheet { width: min(860px, calc(100vw - 48px)); max-width: none; }
+  /* A fixed size for every tab, so nothing resizes as a pet loads or the tab changes; only the choices scroll. */
+  .bot-modal-backdrop > .avatar-editor-sheet { width: min(860px, calc(100vw - 48px)); max-width: none; height: 700px; }
   .avatar-editor-sheet { --avatar-cols: 11; }
   .avatar-editor-sheet > .bot-modal-header { display: none; }
-  .avatar-editor-sheet .avatar-editor { display: grid; grid-template-columns: 200px minmax(0, 1fr); grid-template-areas: "preview head" "preview body" "preview error"; grid-template-rows: auto 1fr auto; gap: 0 28px; padding: 14px 16px 22px 24px; }
+  .avatar-editor-sheet .avatar-editor { display: grid; grid-template-columns: 200px minmax(0, 1fr); grid-template-areas: "preview head" "preview status" "preview body" "preview error"; grid-template-rows: auto auto minmax(0, 1fr) auto; height: 100%; box-sizing: border-box; gap: 0 28px; padding: 14px 16px 22px 24px; }
   .avatar-editor-sheet .avatar-editor-head { grid-area: head; margin: 0 0 18px; }
   .avatar-editor-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
   .avatar-editor-sheet .avatar-editor-preview { grid-area: preview; align-self: center; padding: 0 0 8px; }
   .avatar-editor-sheet .avatar-editor-preview > span { width: 168px !important; height: 168px !important; }
   .avatar-editor-sheet .avatar-editor-preview > span > svg, .avatar-editor-sheet .avatar-editor-preview > span > img { width: 100% !important; height: 100% !important; }
-  .avatar-editor-sheet .avatar-editor-body { grid-area: body; min-width: 0; padding-right: 8px; }
+  .avatar-editor-sheet .avatar-editor-body { grid-area: body; min-width: 0; padding-right: 12px; overflow-y: auto; }
+  .avatar-editor-sheet .avatar-busy { grid-area: status; }
   .avatar-editor-sheet .avatar-editor > .avatar-editor-error { grid-area: error; padding: 8px 2px 0; }
   .avatar-editor-sheet .avatar-tabs button { padding: 6px 14px; font-size: 14px; }
   .avatar-editor-sheet .avatar-editor-close { width: 32px; height: 32px; }
   /* Eleven swatches and the custom one: one row of twelve. */
   .avatar-editor-sheet .avatar-picker .avatar-colors { grid-template-columns: repeat(12, minmax(0, 1fr)); }
 }
+
+/* The Petdex tab: a text list of pets, each with its credit and licence (no thumbnails: each one would be a 2 MB sheet). */
+.avatar-petdex { text-align: left; }
+.avatar-petdex-note { margin-top: 12px; font-size: 13px; }
+.avatar-petdex-credit { display: flex; flex-direction: column; margin-top: 10px; padding: 8px 12px; border-radius: 12px; background: var(--bg-hover); }
+.avatar-petdex-list { display: flex; flex-direction: column; gap: 2px; margin: 10px 0 0; padding: 0; list-style: none; }
+.avatar-petdex-list button { display: flex; width: 100%; flex-direction: column; align-items: flex-start; padding: 8px 12px; border-radius: 12px; text-align: left; }
+.avatar-petdex-list button:hover:not(:disabled), .avatar-petdex-list button[aria-pressed="true"] { background: var(--bg-hover); }
+.avatar-petdex-name { color: var(--fg); font-size: 14px; }
+.avatar-petdex-meta { color: var(--fg-muted); font-size: 12.5px; }

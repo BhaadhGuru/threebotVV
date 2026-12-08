@@ -276,7 +276,7 @@ function mutateBots<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 /** `environmentId`: the machine to host the Bot on; absent (or "local") is this one. */
-export async function createBot(input: { name: string; label?: string; instructions?: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarDefinition?: unknown; model?: ModelSelection | null; section?: string | null; primary?: boolean; environmentId?: string | null }) {
+export async function createBot(input: { name: string; label?: string; instructions?: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarPetdex?: string | null; avatarDefinition?: unknown; model?: ModelSelection | null; section?: string | null; primary?: boolean; environmentId?: string | null }) {
   const model = input.model ?? defaultModel();
   if (!model) throw new Error("No agent provider is ready on T3");
   const bot = await mutateBots(async () => {
@@ -312,7 +312,7 @@ export function updateBot(slug: string, patch: Partial<Bot>) {
 }
 
 /** `environmentId`: the machine the project is on; absent (or "local") is this one. */
-export async function adoptProject(input: { projectId: string; threadId: string | null; name: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarDefinition?: unknown; primary?: boolean; environmentId?: string | null }) {
+export async function adoptProject(input: { projectId: string; threadId: string | null; name: string; shape: string; color: string; material?: Bot["material"]; avatarImage?: string | null; avatarPetdex?: string | null; avatarDefinition?: unknown; primary?: boolean; environmentId?: string | null }) {
   const model = defaultModel();
   const bot = await mutateBots(async () => {
     const { environmentId, ...rest } = input;

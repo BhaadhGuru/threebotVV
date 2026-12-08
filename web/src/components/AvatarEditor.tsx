@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
-import { Camera, ChevronRight, ImageIcon, LoaderCircle, Plus, TriangleAlert, X } from "lucide-react";
+import { Camera, ChevronRight, ExternalLink, ImageIcon, LoaderCircle, Plus, TriangleAlert, X } from "lucide-react";
 import type { AvatarDefinition } from "open-bot-avatar";
 import { Avatar, useLegacyValidatorRevision } from "./Avatar";
 import { IconButton, Modal, Pill } from "./ui";
@@ -10,10 +10,12 @@ import { avatarMaterial, type AvatarMaterialName } from "../../../shared/avatar-
 import { ColorPicker } from "./ColorPicker";
 import { importDefinition, isLegacyDefinition, isObjectShape, loadLegacyValidator, OBJECT_AVATARS, objectShape, safeDefinition } from "../lib/objectAvatars";
 import type { Drawing, DrawingOption } from "../lib/avatarDrawing";
+import { petdexGet, petdexManifest, petdexPet, petdexRows, petdexSearch, petdexSlug, type PetdexPet } from "../lib/petdex";
+import { PETDEX_COLUMNS, PETDEX_FRAME, PETDEX_SHEET_HEIGHT, PETDEX_SHEET_ROWS, PETDEX_SHEET_WIDTH } from "../../../shared/petdex-sheet.mts";
 import "./avatar-editor.css";
 
-export type AvatarDraft = { shape: string; color: string; material?: AvatarMaterialName; avatarImage?: string | null; avatarDefinition?: unknown };
-export const resetAvatar = (): AvatarDraft => ({ ...DEFAULT_AVATAR, material: "flat", avatarImage: null, avatarDefinition: null });
+export type AvatarDraft = { shape: string; color: string; material?: AvatarMaterialName; avatarImage?: string | null; avatarPetdex?: string | null; avatarDefinition?: unknown };
+export const resetAvatar = (): AvatarDraft => ({ ...DEFAULT_AVATAR, material: "flat", avatarImage: null, avatarPetdex: null, avatarDefinition: null });
 const MATERIALS = { flat: "Flat", fluffy: "Fluffy", glass: "Glass" } satisfies Record<AvatarMaterialName, string>;
 const materialNames: AvatarMaterialName[] = ["flat", "fluffy", "glass"];
 
@@ -171,6 +173,106 @@ function DrawPanel({ draw, chosen, color, disabled, onClose }: { draw: DrawContr
 type Crop = { source: HTMLImageElement; zoom: number; x: number; y: number };
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 
+/** What the editor is waiting on; its label is the one "working on it" row, which sits outside the scrolling choices so it is always in view. */
+type Work = { label: string; reading?: boolean };
+function Busy({ label }: { label?: string }) {
+  return <div role="status" className="avatar-busy">{label && <><span>{label}</span><span className="avatar-draw-progress" aria-hidden="true" /></>}</div>;
+}
+
+// `version` is the editor's own counter: Reset and leaving bump it, which drops a pick still downloading. `setWork` keeps Done from closing over it and names what is loading.
+// Opening this tab is what asks Petdex for its pet list (see PRIVACY.md); nothing else in Threebot contacts Petdex.
+function PetdexPicker({ disabled, version, resets, setWork, onUse }: { disabled: boolean; version: { current: number }; resets: number; setWork: (work: Work | null) => void; onUse: (still: string, sheet: string) => void }) {
+  const [link, setLink] = useState("");
+  const [error, setError] = useState("");
+  const [pets, setPets] = useState<Map<string, PetdexPet> | null>(null);
+  const [listFailed, setListFailed] = useState(false);
+  const [picked, setPicked] = useState<PetdexPet | null>(null);
+  const download = useRef<AbortController | null>(null);
+  // Leaving the tab bumps `version` (dropping the pick) and stops the sheet still downloading; Reset starts the box over.
+  useEffect(() => () => download.current?.abort(), []);
+  useEffect(() => { download.current?.abort(); setLink(""); setError(""); setPicked(null); }, [resets]);
+  useEffect(() => {
+    let live = true;
+    petdexManifest().then(list => { if (live) setPets(list); }, () => { if (live) setListFailed(true); });
+    return () => { live = false; };
+  }, []);
+  const use = async (text: string) => {
+    const token = ++version.current; // a new submission, even a bad one, replaces the pick before it
+    download.current?.abort();
+    const slug = petdexSlug(text);
+    if (!slug) { setWork(null); setError("That isn't a Petdex pet link. Copy one from petdex.dev, like petdex.dev/pets/boba."); return; }
+    setError(""); setWork({ label: `Loading ${slug}…` });
+    const stale = () => token !== version.current;
+    const cancel = download.current = new AbortController();
+    let bitmap: ImageBitmap | undefined;
+    try {
+      const pet = await petdexPet(slug);
+      if (stale()) return;
+      if (!pet) { setError(`Petdex has no pet called "${slug}".`); return; }
+      const blob = await petdexGet(pet.sheet, 30_000, response => response.blob(), cancel, { redirect: "error" });
+      if (blob.size > MAX_IMAGE_BYTES || stale()) throw Error();
+      bitmap = await createImageBitmap(blob);
+      if (stale()) return;
+      let rows: number;
+      try { rows = petdexRows(bitmap.width, bitmap.height); } catch { setError("That pet's sheet isn't in a layout Threebot can use."); return; }
+      const frameWidth = bitmap.width / PETDEX_COLUMNS, frameHeight = bitmap.height / rows;
+      const make = (width: number, height: number) => {
+        const canvas = document.createElement("canvas"); canvas.width = width; canvas.height = height;
+        const context = canvas.getContext("2d", { willReadFrequently: true }); if (!context) throw Error();
+        return { canvas, context };
+      };
+      const draw = (context: CanvasRenderingContext2D, row: number, column: number, x: number, y: number, box: number) => {
+        const scale = Math.min(box / frameWidth, box / frameHeight);
+        context.drawImage(bitmap!, column * frameWidth, row * frameHeight, frameWidth, frameHeight, x + (box - frameWidth * scale) / 2, y + (box - frameHeight * scale) / 2, frameWidth * scale, frameHeight * scale);
+      };
+      // Rows are only partly filled (a wave may have 4 frames): the empty trailing cells would make the pet vanish, so the sheet stretches the drawn frames over all 8 cells.
+      const cell = make(frameWidth, frameHeight);
+      const drawn = (row: number, column: number) => {
+        cell.context.clearRect(0, 0, frameWidth, frameHeight); cell.context.drawImage(bitmap!, column * frameWidth, row * frameHeight, frameWidth, frameHeight, 0, 0, frameWidth, frameHeight);
+        const { data } = cell.context.getImageData(0, 0, frameWidth, frameHeight);
+        let opaque = 0; for (let i = 3; i < data.length; i += 4) if (data[i] > 16) opaque++;
+        return opaque > 100;
+      };
+      // The still is the pet at rest; the sheet holds only the rows Threebot's states play, small enough to keep with the Bot.
+      const still = make(256, 256); draw(still.context, 0, 0, 0, 0, 256);
+      const sheet = make(PETDEX_SHEET_WIDTH, PETDEX_SHEET_HEIGHT);
+      PETDEX_SHEET_ROWS.forEach((row, index) => {
+        const source = drawn(row, 0) ? row : 0; // a pet that leaves a state's row empty plays its idle row there instead
+        let frames = PETDEX_COLUMNS; while (frames > 1 && !drawn(source, frames - 1)) frames--;
+        for (let column = 0; column < PETDEX_COLUMNS; column++) draw(sheet.context, source, Math.floor(column * frames / PETDEX_COLUMNS), column * PETDEX_FRAME, index * PETDEX_FRAME, PETDEX_FRAME);
+      });
+      setPicked(pet);
+      onUse(still.canvas.toDataURL("image/png"), sheet.canvas.toDataURL("image/png"));
+    } catch { if (!stale()) setError("Couldn't load that pet. Check your connection and try again."); }
+    finally { bitmap?.close(); if (token === version.current) setWork(null); }
+  };
+  const results = pets ? petdexSearch(pets.values(), link) : [];
+  return <div className="avatar-upload avatar-petdex">
+    <p className="avatar-section-title !mt-0">Choose a Petdex pet</p>
+    <p>Pets from <a href="https://petdex.dev" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">Petdex <ExternalLink size={13} aria-hidden="true" /></a>, made by its community. Search, or paste a pet's link.</p>
+    <form className="avatar-pet-link" onSubmit={event => { event.preventDefault(); void use(results.length === 1 && !link.includes("petdex.dev/") && !pets?.has(petdexSlug(link) ?? "") ? results[0].slug : link); }}>
+      <input aria-label="Search Petdex or paste a pet link" disabled={disabled} className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-transparent px-3 text-[16px] outline-none focus:border-line-strong" value={link} onChange={event => setLink(event.target.value)} onPaste={event => { const text = event.clipboardData.getData("text"); if (!disabled && text.includes("petdex.dev/") && petdexSlug(text) && !Array.from(event.clipboardData.files).some(file => file.type.startsWith("image/"))) { event.preventDefault(); event.stopPropagation(); setLink(text); void use(text); } }} placeholder="Search pets, or petdex.dev/pets/boba" spellCheck={false} autoComplete="off" />
+      <Pill type="submit" disabled={disabled || !link.trim()}>Use pet</Pill>
+    </form>
+    {error && <p role="alert" className="avatar-editor-error">{error}</p>}
+    {picked && <p className="avatar-petdex-credit" data-petdex-credit><PetdexCredit pet={picked} prefix="Using" /></p>}
+    {listFailed && !pets ? <p className="avatar-petdex-note">Couldn't load the Petdex gallery. You can still paste a pet's link.</p>
+      : !pets ? <p className="avatar-petdex-note">Loading Petdex…</p>
+      : results.length === 0 ? <p className="avatar-petdex-note">No pets match “{link.trim()}”.</p>
+      : <ul className="avatar-petdex-list" aria-label="Petdex pets">{results.map(pet => <li key={pet.slug}>
+          <button type="button" disabled={disabled} aria-pressed={picked?.slug === pet.slug} onClick={() => void use(pet.slug)}><PetdexCredit pet={pet} /></button>
+        </li>)}</ul>}
+  </div>;
+}
+
+/** A pet's name with its credit and licence, as Petdex's list gives them. */
+function PetdexCredit({ pet, prefix }: { pet: PetdexPet; prefix?: string }) {
+  return <>
+    <span className="avatar-petdex-name">{prefix ? `${prefix} ${pet.name}` : pet.name}</span>
+    <span className="avatar-petdex-meta">{pet.by ? `by ${pet.by}` : "creator not listed"} · {pet.licence ? `Licence: ${pet.licence}` : "Licence not listed on Petdex"}</span>
+  </>;
+}
+
 function AvatarImport({ color, disabled, onImport }: { color: string; disabled: boolean; onImport: (draft: AvatarDraft) => void }) {
   const [json, setJson] = useState("");
   const [error, setError] = useState("");
@@ -180,7 +282,7 @@ function AvatarImport({ color, disabled, onImport }: { color: string; disabled: 
     if (!result.ok) { await loadLegacyValidator(); result = importDefinition(json); }
     if (!result.ok) return setError(result.error);
     setError(""); setJson("");
-    onImport({ shape: objectShape(result.definition.id), color, avatarImage: null, avatarDefinition: result.definition });
+    onImport({ shape: objectShape(result.definition.id), color, avatarImage: null, avatarPetdex: null, avatarDefinition: result.definition });
   };
   return <details className="avatar-import">
     <summary>Import an avatar</summary>
@@ -191,11 +293,13 @@ function AvatarImport({ color, disabled, onImport }: { color: string; disabled: 
   </details>;
 }
 
-export function AvatarEditor({ value, onChange, disabled = false, onPendingChange, shared, draw, actions }: { value: AvatarDraft; onChange: (value: AvatarDraft) => void; disabled?: boolean; onPendingChange?: (pending: boolean) => void; shared?: AvatarDefinition[]; draw?: DrawControls; /** Done and close, at the end of the header row on desktop. */ actions?: ReactNode }) {
-  const [tab, setTab] = useState<"bot" | "upload">("bot");
+export function AvatarEditor({ value, onChange, disabled = false, onPendingChange, shared, draw, actions, saveError }: { value: AvatarDraft; onChange: (value: AvatarDraft) => void; disabled?: boolean; onPendingChange?: (pending: boolean) => void; shared?: AvatarDefinition[]; draw?: DrawControls; /** Done and close, at the end of the header row on desktop. */ actions?: ReactNode; /** The dialog's failed save, shown in the editor's own error row so the fixed-size dialog never clips it. */ saveError?: string }) {
+  const [tab, setTab] = useState<"bot" | "upload" | "petdex">("bot");
   const [crop, setCrop] = useState<Crop | null>(null);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [work, setWork] = useState<Work | null>(null);
+  const [resets, setResets] = useState(0);
+  const reading = !!work?.reading;
   // A drawn option shows here before Use, like any other choice; closing without Use keeps the saved one.
   const [drawn, setDrawn] = useState<AvatarDefinition | null>(null);
   const [drawingMaterial, setDrawingMaterial] = useState<{ startedAt?: string; material: AvatarMaterialName } | null>(null);
@@ -203,18 +307,18 @@ export function AvatarEditor({ value, onChange, disabled = false, onPendingChang
   const previewMaterial = drawn && drawingMaterial && drawingMaterial.startedAt === startedAt ? drawingMaterial.material : value.material;
   useLegacyValidatorRevision();
   const previewDefinition = safeDefinition(drawn ?? value.avatarDefinition);
-  const materialAvailable = (drawn || (!value.avatarImage && isObjectShape(value.shape))) && !(previewDefinition && isLegacyDefinition(previewDefinition));
+  const materialAvailable = (drawn || (!value.avatarImage && !value.avatarPetdex && isObjectShape(value.shape))) && !(previewDefinition && isLegacyDefinition(previewDefinition));
   const drawWithMaterial = draw && { ...draw, use: (definition: AvatarDefinition) => draw.use(definition, previewMaterial) };
   const input = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
   const version = useRef(0);
   const drag = useRef<{ x: number; y: number; startX: number; startY: number } | null>(null);
   useEffect(() => () => { version.current++; }, []);
-  useEffect(() => { onPendingChange?.(loading || crop !== null); }, [loading, crop, onPendingChange]);
+  useEffect(() => { onPendingChange?.(!!work || crop !== null); }, [work, crop, onPendingChange]);
   const load = async (file: File | undefined) => {
     if (!file || disabled) return;
     const current = ++version.current;
-    setError(""); setLoading(true);
+    setError(""); setWork({ label: "Reading image…", reading: true });
     let url: string | undefined;
     try {
       if (file.size > MAX_IMAGE_BYTES) throw Error("Choose an image smaller than 25 MB");
@@ -229,7 +333,7 @@ export function AvatarEditor({ value, onChange, disabled = false, onPendingChang
       source.src = data; await source.decode();
       if (current === version.current) { setCrop({ source, zoom: 1, x: 0, y: 0 }); setTab("upload"); }
     } catch (cause) { if (current === version.current) setError(cause instanceof Error ? cause.message : "That image could not be loaded"); }
-    finally { if (url) URL.revokeObjectURL(url); if (current === version.current) setLoading(false); }
+    finally { if (url) URL.revokeObjectURL(url); if (current === version.current) setWork(null); }
   };
   const limitCrop = (next: Crop): Crop => {
     const min = Math.min(next.source.naturalWidth, next.source.naturalHeight);
@@ -245,13 +349,14 @@ export function AvatarEditor({ value, onChange, disabled = false, onPendingChang
       const scale = 1024 * crop.zoom / Math.min(crop.source.naturalWidth, crop.source.naturalHeight);
       const w = crop.source.naturalWidth * scale, h = crop.source.naturalHeight * scale;
       ctx.drawImage(crop.source, (1024 - w) / 2 + crop.x * 1024, (1024 - h) / 2 + crop.y * 1024, w, h);
-      onChange({ ...value, avatarImage: canvas.toDataURL("image/png") }); setCrop(null);
+      onChange({ ...value, avatarImage: canvas.toDataURL("image/png"), avatarPetdex: null }); setCrop(null);
     } catch { setError("Could not export the avatar"); }
   };
-  const reset = () => { version.current++; setLoading(false); setCrop(null); setError(""); onChange(resetAvatar()); };
+  const reset = () => { version.current++; setWork(null); setCrop(null); setError(""); setResets(count => count + 1); onChange(resetAvatar()); };
   const tabs = <div className="avatar-tabs" role="tablist" aria-label="Avatar source">
-    <button type="button" role="tab" aria-selected={tab === "bot"} disabled={disabled} onClick={() => { version.current++; setLoading(false); setCrop(null); setTab("bot"); }}><span className="avatar-desktop">Bot</span><span className="avatar-mobile">Shape</span></button>
-    <button type="button" role="tab" aria-selected={tab === "upload"} disabled={disabled} onClick={() => setTab("upload")}>Upload</button>
+    <button type="button" role="tab" aria-selected={tab === "bot"} disabled={disabled} onClick={() => { version.current++; setWork(null); setCrop(null); setError(""); setTab("bot"); }}><span className="avatar-desktop">Bot</span><span className="avatar-mobile">Shape</span></button>
+    <button type="button" role="tab" aria-selected={tab === "upload"} disabled={disabled} onClick={() => { if (tab === "petdex") { version.current++; setWork(null); } setError(""); setTab("upload"); }}>Upload</button>
+    <button type="button" role="tab" aria-selected={tab === "petdex"} disabled={disabled} onClick={() => { if (tab === "petdex") return; version.current++; setWork(null); setCrop(null); setError(""); setTab("petdex"); }}>Petdex</button>
   </div>;
   // One surface: the preview on the left (on top on mobile), the header row and the choices beside it.
   return <div className="avatar-editor" onPaste={e => { const file = Array.from(e.clipboardData.files).find(f => f.type.startsWith("image/")); if (file) { e.preventDefault(); void load(file); } }}>
@@ -259,13 +364,14 @@ export function AvatarEditor({ value, onChange, disabled = false, onPendingChang
       {tabs}
       <span className="avatar-desktop avatar-editor-actions"><button type="button" className="avatar-editor-reset" disabled={disabled} onClick={reset}>Reset</button>{actions}</span>
     </div>
-    <div className="avatar-editor-preview" aria-label="Avatar preview"><Avatar shape={drawn ? objectShape(drawn.id) : value.shape} color={value.color} material={previewMaterial} picture={drawn ? null : value.avatarImage} definition={drawn ?? value.avatarDefinition} size={112} /></div>
+    <div className="avatar-editor-preview" aria-label="Avatar preview"><Avatar shape={drawn ? objectShape(drawn.id) : value.shape} color={value.color} material={previewMaterial} picture={drawn ? null : value.avatarImage} petdex={drawn ? null : value.avatarPetdex} definition={drawn ?? value.avatarDefinition} size={112} /></div>
+    <Busy label={work?.label} />
     <div className="avatar-editor-body">
       {tab === "bot" && materialAvailable && <fieldset className="mb-4 flex flex-wrap gap-2" disabled={disabled}>
         <legend className="avatar-section-title !mt-0">Material</legend>
         {materialNames.map(material => <Pill key={material} variant={avatarMaterial(previewMaterial) === material ? "primary" : "soft"} aria-pressed={avatarMaterial(previewMaterial) === material} onClick={() => drawn ? setDrawingMaterial({ startedAt, material }) : onChange({ ...value, material })}>{MATERIALS[material]}</Pill>)}
       </fieldset>}
-      {tab === "bot" ? <AvatarPicker labels shape={value.shape} color={value.color} disabled={disabled} shared={shared} draw={drawWithMaterial} onPreview={setDrawn} onChange={(shape, color, definition) => onChange({ ...value, shape, color, avatarImage: null, avatarDefinition: definition ?? (shape === value.shape ? value.avatarDefinition : null) })} /> : <div className={clsx("avatar-upload", loading && "opacity-50")} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void load(e.dataTransfer.files[0]); }}>
+      {tab === "bot" ? <AvatarPicker labels shape={value.shape} color={value.color} disabled={disabled} shared={shared} draw={drawWithMaterial} onPreview={setDrawn} onChange={(shape, color, definition) => onChange({ ...value, shape, color, avatarImage: null, avatarPetdex: null, avatarDefinition: definition ?? (shape === value.shape ? value.avatarDefinition : null) })} /> : tab === "petdex" ? <PetdexPicker disabled={disabled} version={version} resets={resets} setWork={setWork} onUse={(avatarImage, avatarPetdex) => onChange({ ...value, avatarImage, avatarPetdex, avatarDefinition: null })} /> : <div className={clsx("avatar-upload", reading && "opacity-50")} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void load(e.dataTransfer.files[0]); }}>
         {crop ? <>
           <div className="avatar-crop" aria-label="Drag to reposition" onPointerDown={e => { if (disabled) return; e.currentTarget.setPointerCapture(e.pointerId); drag.current = { x: e.clientX, y: e.clientY, startX: crop.x, startY: crop.y }; }} onPointerMove={e => { if (!drag.current) return; const size = e.currentTarget.clientWidth; setCrop(limitCrop({ ...crop, x: drag.current.startX + (e.clientX - drag.current.x) / size, y: drag.current.startY + (e.clientY - drag.current.y) / size })); }} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}>
             <img draggable={false} alt="" src={crop.source.src} style={{ width: `${100 * crop.source.naturalWidth / Math.min(crop.source.naturalWidth, crop.source.naturalHeight) * crop.zoom}%`, maxWidth: "none", transform: `translate(calc(-50% + ${crop.x * 240}px), calc(-50% + ${crop.y * 240}px))` }} />
@@ -274,8 +380,8 @@ export function AvatarEditor({ value, onChange, disabled = false, onPendingChang
           <label className="avatar-zoom">Zoom<input aria-label="Zoom" type="range" min="1" max="4" step="0.01" value={crop.zoom} disabled={disabled} onChange={e => setCrop(limitCrop({ ...crop, zoom: Number(e.target.value) }))} /></label>
           <div className="flex justify-center gap-2"><Pill variant="soft" disabled={disabled} onClick={() => setCrop(null)}>Cancel</Pill><Pill disabled={disabled} onClick={setAvatar}>Set avatar</Pill></div>
         </> : <>
-          <div className="avatar-desktop avatar-drop"><p>Drag, drop, or paste an image</p><span>or</span><Pill variant="soft" disabled={disabled || loading} onClick={() => input.current?.click()}>Browse files</Pill></div>
-          <div className="avatar-mobile avatar-photo-actions"><button type="button" disabled={disabled || loading} onClick={() => input.current?.click()}><ImageIcon size={20} aria-hidden="true" /><span>Choose from Photos</span><ChevronRight size={18} aria-hidden="true" /></button><button type="button" disabled={disabled || loading} onClick={() => camera.current?.click()}><Camera size={20} aria-hidden="true" /><span>Take Photo</span><ChevronRight size={18} aria-hidden="true" /></button></div>
+          <div className="avatar-desktop avatar-drop"><p>Drag, drop, or paste an image</p><span>or</span><Pill variant="soft" disabled={disabled || reading} onClick={() => input.current?.click()}>Browse files</Pill></div>
+          <div className="avatar-mobile avatar-photo-actions"><button type="button" disabled={disabled || reading} onClick={() => input.current?.click()}><ImageIcon size={20} aria-hidden="true" /><span>Choose from Photos</span><ChevronRight size={18} aria-hidden="true" /></button><button type="button" disabled={disabled || reading} onClick={() => camera.current?.click()}><Camera size={20} aria-hidden="true" /><span>Take Photo</span><ChevronRight size={18} aria-hidden="true" /></button></div>
           <p className="avatar-mobile avatar-upload-hint">Images up to 25 MB. You can crop it next.</p>
         </>}
         <input ref={input} hidden aria-label="Browse files" type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={disabled} onChange={e => { void load(e.target.files?.[0]); e.target.value = ""; }} />
@@ -284,7 +390,7 @@ export function AvatarEditor({ value, onChange, disabled = false, onPendingChang
       {tab === "bot" && <AvatarImport color={value.color} disabled={disabled} onImport={imported => onChange({ ...value, ...imported })} />}
       {tab === "bot" && <button type="button" className="avatar-mobile avatar-reset" disabled={disabled} onClick={reset}>Reset to default</button>}
     </div>
-    {error && <p role="alert" className="avatar-editor-error">{error}</p>}
+    {(saveError || error) && <p role="alert" className="avatar-editor-error">{saveError || error}</p>}
   </div>;
 }
 
@@ -293,7 +399,7 @@ export function AvatarEditorDialog({ initial, onSave, onClose, shared, draw }: {
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const changed = draft.shape !== initial.shape || draft.color !== initial.color || avatarMaterial(draft.material) !== avatarMaterial(initial.material) || (draft.avatarImage ?? null) !== (initial.avatarImage ?? null) || (draft.avatarDefinition ?? null) !== (initial.avatarDefinition ?? null);
+  const changed = draft.shape !== initial.shape || draft.color !== initial.color || avatarMaterial(draft.material) !== avatarMaterial(initial.material) || (draft.avatarImage ?? null) !== (initial.avatarImage ?? null) || (draft.avatarPetdex ?? null) !== (initial.avatarPetdex ?? null) || (draft.avatarDefinition ?? null) !== (initial.avatarDefinition ?? null);
   const close = () => { if (!saving) onClose(); };
   const save = async () => {
     if (saving || pending) return;
@@ -304,7 +410,7 @@ export function AvatarEditorDialog({ initial, onSave, onClose, shared, draw }: {
   };
   // Use saves the drawing and its chosen colour and material, then clears the job.
   const use = async (definition: AvatarDefinition, material?: AvatarMaterialName) => {
-    const next = { ...draft, shape: objectShape(definition.id), material, avatarImage: null, avatarDefinition: definition };
+    const next = { ...draft, shape: objectShape(definition.id), material, avatarImage: null, avatarPetdex: null, avatarDefinition: definition };
     await onSave(next);
     setDraft(next);
     draw?.discard();
@@ -312,6 +418,6 @@ export function AvatarEditorDialog({ initial, onSave, onClose, shared, draw }: {
   const done = <Pill disabled={saving || pending} onClick={() => void save()}>Done</Pill>;
   // Mobile keeps the sheet's own header (Back, title, Done); desktop puts Done and close on the editor's header row.
   return <Modal title="Avatar" className="avatar-editor-sheet w-[560px]" onClose={close} onBack={close} headerActions={done}>
-    <div className="dialog-body"><AvatarEditor value={draft} onChange={setDraft} disabled={saving} onPendingChange={setPending} shared={shared} draw={draw && { ...draw, use }} actions={<>{done}<IconButton className="avatar-editor-close" onClick={close} aria-label="Close"><X size={16} /></IconButton></>} />{error && <p role="alert" className="avatar-editor-error">{error}</p>}</div>
+    <div className="dialog-body"><AvatarEditor value={draft} onChange={setDraft} disabled={saving} onPendingChange={setPending} saveError={error} shared={shared} draw={draw && { ...draw, use }} actions={<>{done}<IconButton className="avatar-editor-close" onClick={close} aria-label="Close"><X size={16} /></IconButton></>} /></div>
   </Modal>;
 }

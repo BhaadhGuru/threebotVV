@@ -294,6 +294,9 @@ export function createMainBotRegistry({
       if ("material" in clean) clean.material = avatarMaterial(clean.material);
       const next = { ...current, ...clean, slug, primary: current?.primary ?? false, updatedAt: new Date().toISOString() };
       if (requestedMain === true) next.hidden = false;
+      // A new still without a new sheet means the pet is gone, or the animation would disagree with the picture.
+      const stored: Record<string, unknown> = { ...current };
+      if (stored.avatarPetdex && "avatarImage" in clean && !("avatarPetdex" in clean) && clean.avatarImage !== stored.avatarImage) Object.assign(next, { avatarPetdex: null });
       // The loader skips a record with the wrong field types, so never write one.
       const problem = metadataProblem(withoutDerived(next));
       if (problem) throw failure(problem, 400);

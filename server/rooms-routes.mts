@@ -20,6 +20,7 @@ export type RoomBotView = BotIdentity & {
   color?: string;
   shape?: string;
   avatarImage?: string | null;
+  avatarPetdex?: string | null;
   /** Used to launch the member's room thread; never sent to the page. */
   projectId?: string | null;
   mainThreadId?: string | null;
@@ -70,6 +71,7 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
       color: bot?.color ?? "gray",
       shape: bot?.shape ?? "sphere",
       avatarImage: bot?.avatarImage ?? null,
+      avatarPetdex: bot?.avatarPetdex ?? null,
       threadId: member.threadId,
       status: roster.has(member.slug) ? member.status : "unavailable",
       model: member.model,
@@ -101,7 +103,7 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
       section: room.section,
       pinned: room.pinned,
       mode: room.settings.mode,
-      members: full.members.map(({ slug, name, label, color, shape, avatarImage }) => ({ slug, name, label, color, shape, avatarImage })),
+      members: full.members.map(({ slug, name, label, color, shape, avatarImage, avatarPetdex }) => ({ slug, name, label, color, shape, avatarImage, avatarPetdex })),
       lastTurnAt: room.turns.at(-1)?.at ?? null,
       lastActivityAt: activity,
       lastText: room.turns.at(-1)?.text.slice(0, 80) ?? room.description,

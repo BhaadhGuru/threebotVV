@@ -10,7 +10,7 @@ export const MENTION_FOCUS = "focus-visible:outline-2 focus-visible:outline-offs
 
 export function BotMention({ bot, exchange = false, muted = false }: { bot: Bot; exchange?: boolean; muted?: boolean }) {
   return <button type="button" className={`bot-mention inline-flex max-w-full items-baseline gap-1 whitespace-nowrap rounded-md align-baseline font-medium hover:bg-hover hover:underline ${MENTION_FOCUS}`} style={muted ? undefined : { color: botTextColor(bot.color) }} onClick={() => exchange ? openExchange(botReferenceKey(bot)) : select(botReferenceKey(bot))} aria-label={exchange ? `Open exchange with ${bot.name}` : `Open ${bot.name}'s chat`}>
-    <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} size={14} className="self-center" /><span className="truncate">{bot.name}</span>
+    <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={14} className="self-center" /><span className="truncate">{bot.name}</span>
   </button>;
 }
 
@@ -37,7 +37,7 @@ export function BotEvent({ bots, count }: { bots: Bot[]; count: number }) {
   const messages = `${count} ${count === 1 ? "message" : "messages"}`;
   if (bots.length === 1) {
     return <div className="flex justify-center py-2"><button type="button" onClick={() => openExchange(botReferenceKey(first))} aria-label={`Open ${messages} with ${first.name}`} className={`flex min-h-11 items-center gap-2 rounded-full px-3 text-[12.5px] text-muted hover:bg-hover ${MENTION_FOCUS}`}>
-      <Avatar shape={first.shape} color={first.color} picture={first.avatarImage} size={20} /><span>{messages} with {first.name}</span><ChevronRight size={15} aria-hidden="true" />
+      <Avatar shape={first.shape} color={first.color} picture={first.avatarImage} petdex={first.avatarPetdex} size={20} /><span>{messages} with {first.name}</span><ChevronRight size={15} aria-hidden="true" />
     </button></div>;
   }
   return <div className="bot-event fade-up flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 px-2 py-2 text-center text-[12.5px] text-muted">

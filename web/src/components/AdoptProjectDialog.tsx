@@ -114,7 +114,7 @@ function AdoptProjectForm({ project, onBack }: { project: AdoptableProject; onBa
     <Modal onClose={() => openDialog(null)} onBack={onBack} title="Make a Bot" className="adopt-sheet w-[480px]">
       <div className="dialog-body px-4 pt-2 pb-4">
         <div className="flex flex-col items-center pt-2">
-          <button type="button" aria-label="Edit Bot avatar" onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} definition={avatar.avatarDefinition} size={120} state="idle" /></button>
+          <button type="button" aria-label="Edit Bot avatar" onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} petdex={avatar.avatarPetdex} definition={avatar.avatarDefinition} size={120} state="idle" /></button>
           <input aria-label="Name your Bot" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} placeholder="Name your Bot"
             className="mt-3 h-10 w-full rounded-xl border border-line bg-transparent text-center text-[14px] outline-none placeholder:text-faint focus:border-line-strong" />
           <p className="mt-2 flex max-w-full min-w-0 items-center gap-2">
@@ -129,7 +129,7 @@ function AdoptProjectForm({ project, onBack }: { project: AdoptableProject; onBa
         </ul>
         <p className="mt-3 text-[12.5px] text-muted">The project's own threads, files and git history stay as they are. You can turn it back into a plain project any time.</p>
         <div className="mt-4 text-[12.5px] text-muted">Look</div>
-        <AvatarPicker shape={avatar.shape} color={avatar.color} disabled={busy} onChange={(shape, color) => setAvatar({ ...avatar, shape, color, avatarImage: null, avatarDefinition: shape === avatar.shape ? avatar.avatarDefinition : null })} />
+        <AvatarPicker shape={avatar.shape} color={avatar.color} disabled={busy} onChange={(shape, color) => setAvatar({ ...avatar, shape, color, avatarImage: null, avatarPetdex: null, avatarDefinition: shape === avatar.shape ? avatar.avatarDefinition : null })} />
       </div>
       <div className="dialog-footer flex items-center gap-2 border-t border-line px-3 py-3">
         <Pill onClick={create} disabled={!name.trim() || busy}>{busy && <Spinner />} Make Bot</Pill>

@@ -316,7 +316,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           </IconButton>
         )}
         <button onClick={() => setDetailsOpen(!detailsOpen)} onPointerEnter={preloadDetails} onFocus={preloadDetails} className={clsx("chat-title pointer-events-auto flex h-8 items-center gap-2 rounded-full border border-line bg-chat/80 pr-3.5 pl-1.5 backdrop-blur hover:bg-hover", hasDevServers ? "max-w-[35%] max-sm:max-w-[55%]" : "max-w-[55%]")} title="View conversation details">
-          <ActivityAvatar threadId={threadId} status={status} shape={identity.shape} color={identity.color} picture={identity.avatarImage} size={onBack ? 26 : 24} />
+          <ActivityAvatar threadId={threadId} status={status} shape={identity.shape} color={identity.color} picture={identity.avatarImage} petdex={identity.avatarPetdex} size={onBack ? 26 : 24} />
           <span className="chat-title-text min-w-0"><span className="chat-title-name flex min-w-0 items-center gap-1.5 text-[13.5px]"><span className="truncate">{identity.name}</span>{threadId && threadTarget(threadId).environmentId && <MachineBadge environmentId={threadTarget(threadId).environmentId!} />}</span>{statusText && <span className="chat-status block truncate text-[11px] text-muted">{statusText}</span>}</span>
         </button>
         <div className="pointer-events-auto absolute right-3 flex items-center gap-1">
@@ -358,7 +358,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           {threadId && <WatchdogNotice bot={bot} threadId={threadId} currentThreadId={threadId} active={!offline && data?.stale !== true && (working || !!shell?.pendingRuntimeRequest)} />}
           {threadId && !archived && <ChildApprovals bot={bot} threadId={threadId} />}
           {threadId && <ForceStop threadId={threadId} items={items} readOnly={archived} />}
-          {working && <WorkingLine threadId={threadId} shape={identity.shape} color={identity.color} picture={identity.avatarImage} phrases={phrases} />}
+          {working && <WorkingLine threadId={threadId} shape={identity.shape} color={identity.color} picture={identity.avatarImage} petdex={identity.avatarPetdex} phrases={phrases} />}
           {threadId === bot.mainThreadId && !embedded && <BotThreadsCard bot={bot} />}
         </div>
         </WorkspaceFileContext>
@@ -454,7 +454,7 @@ function duration(seconds: number) {
 }
 
 /** "Thinking…" under the transcript. Its phrase rotates on a timer here, not in the whole chat. */
-const WorkingLine = memo(function WorkingLine({ threadId, shape, color, picture, phrases }: { threadId: string | null; shape: Bot["shape"]; color: Bot["color"]; picture: Bot["avatarImage"]; phrases: string }) {
+const WorkingLine = memo(function WorkingLine({ threadId, shape, color, picture, petdex, phrases }: { threadId: string | null; shape: Bot["shape"]; color: Bot["color"]; picture: Bot["avatarImage"]; petdex: Bot["avatarPetdex"]; phrases: string }) {
   const [tick, setTick] = useState(0);
   useEffect(() => {
     const t = window.setInterval(() => setTick((x) => x + 1), 3500);
@@ -463,7 +463,7 @@ const WorkingLine = memo(function WorkingLine({ threadId, shape, color, picture,
   const list = phrases ? phrases.split("\n") : [];
   return (
     <div className="fade-up flex items-center gap-2 py-2 pl-1 text-[13px]">
-      <ActivityAvatar threadId={threadId} status="working" shape={shape} color={color} picture={picture} size={20} />
+      <ActivityAvatar threadId={threadId} status="working" shape={shape} color={color} picture={picture} petdex={petdex} size={20} />
       <span className="shimmer-text">{list.length ? list[tick % list.length] : ""}</span>
     </div>
   );
@@ -613,7 +613,7 @@ function MessageLink({ href, children }: { href?: string; children?: React.React
     const owner = thread && Object.values(bots).find((b) => b.projectId === thread.projectId);
     if (thread && owner) {
       const identity = threadIdentity(owner, thread.id, threads);
-      return <button className={`bot-mention inline-flex items-center gap-1 rounded-md align-baseline font-medium hover:bg-hover hover:underline ${MENTION_FOCUS}`} style={{ color: botTextColor(owner.color) }} onClick={() => selectThread(owner, thread.id)}><Avatar shape={identity.shape} color={identity.color} picture={identity.avatarImage} size={14} />{identity.name}</button>;
+      return <button className={`bot-mention inline-flex items-center gap-1 rounded-md align-baseline font-medium hover:bg-hover hover:underline ${MENTION_FOCUS}`} style={{ color: botTextColor(owner.color) }} onClick={() => selectThread(owner, thread.id)}><Avatar shape={identity.shape} color={identity.color} picture={identity.avatarImage} petdex={identity.avatarPetdex} size={14} />{identity.name}</button>;
     }
     // A thread on another machine opens in the app, beside the Bot that posted the link.
     const host = selectedBot && reference.environmentId ? selectedBot : null;

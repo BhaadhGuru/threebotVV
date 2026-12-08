@@ -86,7 +86,7 @@ function ComputerView({ bot, threadId }: { bot: Bot; threadId: string }) {
   return <div ref={root} role="dialog" aria-modal="true" aria-label={`${bot.name}’s computer`} className="fixed inset-0 z-50 flex flex-col bg-black text-white" style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
     <header className="flex min-h-20 shrink-0 items-center gap-3 px-4 py-4">
       <button type="button" aria-label="Back to conversation" onClick={close} className="grid size-11 shrink-0 place-items-center rounded-full border border-white/15 bg-white/10"><ArrowLeft size={23} /></button>
-      {controlling ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} size={28} state="waiting" /> : <ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} size={28} />}
+      {controlling ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={28} state="waiting" /> : <ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={28} />}
       <span className="min-w-0 flex-1 truncate text-[18px]">{bot.name}</span>
     </header>
     {tab && <div className="flex shrink-0 items-center gap-2 px-4 pb-2 text-[12px] text-white/55">
@@ -122,7 +122,7 @@ function DesktopView({ bot, url }: { bot: Bot; url: string }) {
   return <div role="dialog" aria-modal="true" aria-label={`${bot.name}’s remote desktop`} className="fixed inset-0 z-50 flex flex-col bg-black text-white" style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
     <header className="flex min-h-16 shrink-0 items-center gap-3 px-4 py-3">
       <button type="button" aria-label="Back to conversation" onClick={close} className="grid size-11 shrink-0 place-items-center rounded-full border border-white/15 bg-white/10"><ArrowLeft size={23} /></button>
-      <ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} size={28} />
+      <ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={28} />
       <span className="min-w-0 flex-1 truncate text-[18px]">{bot.name}</span>
       <a href={url} target="_blank" rel="noreferrer" className="shrink-0 rounded-full border border-white/15 bg-white/10 px-4 py-2 text-[13px]">Open in new tab</a>
     </header>
