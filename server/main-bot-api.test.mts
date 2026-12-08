@@ -29,17 +29,14 @@ async function seedBots(root: string, withProjects = false) {
 }
 
 async function gateway(root: string, t3Url = 'http://127.0.0.1:1', allowGlobalConfig = false) {
-  const socket = net.createServer();
-  socket.listen(0, '127.0.0.1');
-  await once(socket, 'listening');
-  const { port } = socket.address() as net.AddressInfo;
-  await new Promise((resolve) => socket.close(resolve));
-  const url = `http://127.0.0.1:${port}`;
+  // PORT=0: each start binds a free port itself and prints it, so no other test can take it between a
+  // choice here and the bind. A restart can land on another port, so read `url` after each start.
+  let url = '';
   let processHandle: ChildProcessByStdio<null, Readable, Readable> | undefined;
   let stderr = '';
 
   return {
-    url,
+    get url() { return url; },
     logs: () => stderr,
     async start() {
       stderr = '';
@@ -47,7 +44,7 @@ async function gateway(root: string, t3Url = 'http://127.0.0.1:1', allowGlobalCo
         env: {
           PATH: process.env.PATH, HOME: root, CODEX_HOME: path.join(root, 'codex'),
           CLAUDE_CONFIG_DIR: path.join(root, 'claude'), THREEBOT_ALLOW_GLOBAL_CONFIG: allowGlobalConfig ? '1' : undefined,
-          HOST: '127.0.0.1', PORT: String(port), BOTS_ROOT: path.join(root, 'bots'), T3_URL: t3Url,
+          HOST: '127.0.0.1', PORT: '0', BOTS_ROOT: path.join(root, 'bots'), T3_URL: t3Url,
           T3_TOKEN: 'fixture-only', BOT_MCP_TOKEN: 'fixture-only', BOT_PASSWORD: '', THREEBOT_TELEMETRY: '0',
           VAULT_FILE: path.join(root, 'vault.enc'), VAULT_KEY_FILE: path.join(root, 'vault-key'),
         }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -60,7 +57,8 @@ async function gateway(root: string, t3Url = 'http://127.0.0.1:1', allowGlobalCo
         child.once('exit', (code) => { clearTimeout(timeout); reject(new Error(`fixture gateway exited ${code}: ${stderr}`)); });
         child.stdout.on('data', (chunk) => {
           output += String(chunk);
-          if (output.includes('bot gateway on')) { clearTimeout(timeout); resolve(); }
+          const listening = /bot gateway on (http:\/\/[^ ]+) /.exec(output);
+          if (listening) { url = listening[1]; clearTimeout(timeout); resolve(); }
         });
       });
     },
@@ -86,10 +84,11 @@ test('gateway main-Bot endpoints persist replacement and reject unsafe hides/del
   const botsRoot = await seedBots(root);
   await mkdir(path.join(botsRoot, 'alpha', 'memory'), { recursive: true });
   await writeFile(path.join(botsRoot, 'alpha', 'memory', 'MEMORY.md'), '# Alpha memory\n\n- [preference] Prefers short answers.\n');
-  const { url, start, stop, request } = await gateway(root);
+  const app = await gateway(root);
+  const { start, stop, request } = app;
   try {
     const mcp = async (token: string, body: unknown) => {
-      const response = await fetch(url + '/mcp/bot', {
+      const response = await fetch(app.url + '/mcp/bot', {
         method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body),
       });
       return (await response.json()) as any;
@@ -158,7 +157,7 @@ test('gateway main-Bot endpoints persist replacement and reject unsafe hides/del
     assert.match(alphaToken, /^[a-f0-9]{64}$/u);
     assert.notEqual(alphaToken, 'fixture-only');
     const alphaPi = JSON.parse(await readFile(path.join(botsRoot, 'alpha/.pi/mcp.json'), 'utf8'));
-    assert.equal(alphaPi.mcpServers.bot.url, url + '/mcp/bot');
+    assert.equal(alphaPi.mcpServers.bot.url, app.url + '/mcp/bot');
     assert.equal(alphaPi.mcpServers.bot.type, 'streamable-http');
     assert.equal(alphaPi.mcpServers.bot.headers.Authorization, `Bearer ${alphaToken}`);
     const listed = await mcp(alphaToken, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
@@ -289,7 +288,8 @@ test('an invalid settings file survives startup and is not replaced by defaults'
   await mkdir(path.dirname(claudeInstructions), { recursive: true });
   await writeFile(codexInstructions, '# User disabled chat permissions\n');
   await writeFile(claudeInstructions, '# User disabled chat permissions\n');
-  const { url, start, stop, request } = await gateway(root, undefined, true);
+  const app = await gateway(root, undefined, true);
+  const { start, stop, request } = app;
   try {
     await start();
     assert.equal(await readFile(settingsFile, 'utf8'), invalid);
@@ -307,7 +307,7 @@ test('an invalid settings file survives startup and is not replaced by defaults'
     assert.equal((await request('/api/bots/alpha', 'PUT', { label: 'Still editable' })).status, 200);
 
     const rpc = async (message: unknown) => {
-      const response = await fetch(url + '/mcp/bot', {
+      const response = await fetch(app.url + '/mcp/bot', {
         method: 'POST', headers: { authorization: `Bearer ${tokenForBot('fixture-only', 'alpha')}`, 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify(message),
       });
@@ -338,8 +338,9 @@ test('an unreadable settings file stops Bot writes before they change anything',
   const settingsFile = path.join(botsRoot, '.botapp', 'settings.json');
   await mkdir(path.dirname(settingsFile), { recursive: true });
   await writeFile(settingsFile, '{}');
-  const { url, start, stop, request } = await gateway(root);
-  const tools = async (token: string) => (await (await fetch(url + '/mcp/bot', {
+  const app = await gateway(root);
+  const { start, stop, request } = app;
+  const tools = async (token: string) => (await (await fetch(app.url + '/mcp/bot', {
     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
   })).json() as { result?: { tools: unknown[] } }).result;
