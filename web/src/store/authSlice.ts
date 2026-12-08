@@ -9,16 +9,20 @@ import { vaultApi } from "../lib/vault";
 import { get, keepBoot, set, storeShared } from "./context";
 import { resumeGatewayEvents, startGatewayEvents } from "./events";
 import { notifyMcpChange } from "../lib/mcp";
-import { refreshBots, refreshRoutineAlerts, subscribeTasks, syncRemoteTasks } from "./botsSlice";
-import { hydrateRooms, loadRoom, loadRooms, selectRoom } from "./roomsSlice";
+import { botMainThreadKey, refreshBots, refreshRoutineAlerts, subscribeTasks, syncRemoteTasks } from "./botsSlice";
+import { parseAppRoute } from "../../../shared/deep-link.mts";
+import { hydrateRooms, loadRoom, loadRooms, selectRoom, showRoom } from "./roomsSlice";
 import { rememberNodes } from "../lib/nodeFailover";
 import { flushCache, flushPendingOutbox, loadArchivedThreads, resubscribeThreads, subscribeShell, syncRemoteShells } from "./threadsSlice";
 import { openBotMap, openWork } from "./uiSlice";
+import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
 
 let booted = false;
 let runtimeStarted = false;
 let bootRequest: Promise<void> | null = null;
 let routeRoomOpened = false;
+/** A launch link the saved copy could not open yet (a Bot it predates): the fresh roster gets a try. */
+let launchSearch: string | null = null;
 let heldShare: string | null = null;
 const PENDING_SHARE = "bot.pendingShare";
 let forgetListener: BroadcastChannel | null = null;
@@ -104,7 +108,9 @@ async function confirmLaunch() {
       set({ bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
       keepBoot({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, settings, bots, historical });
     }
-    openRoute(Object.values(get().bots), Object.values(get().historicalBots));
+    // By now the page has rewritten the address to what it shows: a link the copy could not open is kept aside.
+    openRoute(Object.values(get().bots), Object.values(get().historicalBots), { search: launchSearch ?? location.search });
+    launchSearch = null;
     void loadRooms().catch(() => {});
     void loadVault();
     void loadMachines();
@@ -114,21 +120,67 @@ async function confirmLaunch() {
   }
 }
 
-function openRoute(bots: Bot[], historical: Bot[], { share = true } = {}) {
-  const route = new URLSearchParams(location.search);
-  const routeRoom = /^[A-Za-z0-9_-]{1,64}$/.test(route.get("room")?.trim() ?? "") ? route.get("room")!.trim() : null;
-  const routeBot = bots.find((b) => b.slug === route.get("bot")) ?? historical.find((b) => `archived:${b.mainThreadId}` === route.get("bot"));
-  if (!routeBot && route.get("environment") && route.get("thread")) set({ selected: bots.find((bot) => bot.slug === get().selected)?.slug ?? bots.find((bot) => bot.primary)?.slug ?? bots[0]?.slug ?? null, selectedThreadId: threadKey({ environmentId: route.get("environment")!, threadId: route.get("thread")! }) });
-  if (route.get("page") === "projects" || route.get("item")) set({ page: "projects", projectItemId: /^[a-z0-9]{4,24}$/.test(route.get("item") ?? "") ? route.get("item") : null });
-  else if (route.get("page") === "map") openBotMap();
-  else if (route.get("page") === "work") openWork();
-  if (routeBot) set({ selected: bots.includes(routeBot) ? routeBot.slug : `archived:${routeBot.mainThreadId}`, selectedThreadId: route.get("thread") && route.get("environment") ? threadKey({ environmentId: route.get("environment")!, threadId: route.get("thread")! }) : route.get("thread"), exchangeBotSlug: bots.some((b) => b.slug === route.get("exchange")) ? route.get("exchange") : null });
-  if (routeRoom && !routeRoomOpened) {
+/**
+ * Open what the address names: at launch (`location.search`), or in place when a notification is
+ * clicked while the app is already open (`warm`), which also closes whatever was over it. Returns
+ * whether the link named somewhere this app knows.
+ */
+function openRoute(bots: Bot[], historical: Bot[], { share = true, search = location.search, warm = false }: { share?: boolean; search?: string; warm?: boolean } = {}): boolean {
+  const query = new URLSearchParams(search);
+  const route = parseAppRoute(search);
+  const routeBot = bots.find((b) => b.slug === route.bot) ?? historical.find((b) => `archived:${b.mainThreadId}` === route.bot);
+  const remote = route.thread && route.environment ? threadKey({ environmentId: route.environment, threadId: route.thread }) : null;
+  // In place, whatever covered the chat closes in the same update as the move: App's history sync
+  // reads a dialog closing on its own as Back, which would undo the move.
+  const closing = warm ? { dialog: null, sideChat: null, ...(matchMedia(MOBILE_LAYOUT_QUERY).matches ? { detailsOpen: false } : {}) } : {};
+  let opened = false;
+  if (!routeBot && remote) {
+    set({ selected: bots.find((bot) => bot.slug === get().selected)?.slug ?? bots.find((bot) => bot.primary)?.slug ?? bots[0]?.slug ?? null, selectedThreadId: remote, page: null, projectItemId: null, ...closing });
+    opened = true;
+  }
+  if (query.get("page") === "projects" || query.get("item")) { set({ page: "projects", projectItemId: /^[a-z0-9]{4,24}$/.test(query.get("item") ?? "") ? query.get("item") : null, ...closing }); opened = true; }
+  else if (query.get("page") === "map") { openBotMap(); opened = true; }
+  else if (query.get("page") === "work") { openWork(); opened = true; }
+  if (routeBot) {
+    const main = botMainThreadKey(routeBot);
+    const thread = remote ?? route.thread;
+    const selectedThreadId = thread && thread !== main ? thread : null;
+    const focusThread = selectedThreadId ?? main;
+    // The Bot's own chat is its plain view, as selectThread keeps it: presence then names the Bot, not a thread.
+    set({
+      selected: bots.includes(routeBot) ? routeBot.slug : `archived:${routeBot.mainThreadId}`,
+      selectedThreadId,
+      exchangeBotSlug: bots.some((b) => b.slug === query.get("exchange")) ? query.get("exchange") : null,
+      // Only a link that names a request sets one: the address the app has since rewritten (boot reads
+      // it again once the gateway answers) no longer carries it, and must not drop a focus still pending.
+      // A notification without one, clicked in an open app, drops a focus still waiting elsewhere.
+      ...(route.request && focusThread ? { requestFocus: { thread: focusThread, request: route.request } } : warm ? { requestFocus: null } : {}),
+      ...(warm ? { page: null, projectItemId: null, ...closing } : {}),
+    });
+    opened = true;
+  }
+  if (route.room && (warm || !routeRoomOpened)) {
     routeRoomOpened = true;
-    selectRoom(routeRoom);
+    if (warm) { showRoom(route.room); set({ sideChat: null, requestFocus: null }); }
+    else selectRoom(route.room);
+    opened = true;
   }
   // Last, so opening Work or the Bot Map above can't close the sheet it would have opened.
   if (share) openShareRoute();
+  return opened;
+}
+
+/**
+ * A notification clicked while the app is open (the service worker asks; see sw.ts): open its
+ * conversation in place instead of reloading the app. False when the link names nothing here yet,
+ * so the worker loads it instead.
+ */
+export function openAppLink(url: string): boolean {
+  if (get().auth !== "ready") return false;
+  let target: URL;
+  try { target = new URL(url, location.href); } catch { return false; }
+  if (target.origin !== location.origin) return false;
+  return openRoute(Object.values(get().bots), Object.values(get().historicalBots), { share: false, search: target.search, warm: true });
 }
 
 /**
@@ -159,7 +211,7 @@ function openFromCopy(cachedBoot: CachedBoot) {
   storeShared.copied = true;
   set({ botsRoot: cachedBoot.botsRoot, executorUrl: cachedBoot.executorUrl, settings: cachedBoot.settings, bots: Object.fromEntries(cachedBoot.bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(cachedBoot.historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
   // The share waits for confirmLaunch: an expired session must keep it through sign-in.
-  openRoute(cachedBoot.bots, cachedBoot.historical, { share: false });
+  launchSearch = openRoute(cachedBoot.bots, cachedBoot.historical, { share: false }) ? null : location.search;
   void hydrateRooms();
   void loadRooms().catch(() => {});
   startRuntime();
@@ -269,6 +321,7 @@ export function resetBootForTest() {
   booted = false;
   bootRequest = null;
   routeRoomOpened = false;
+  launchSearch = null;
   heldShare = null;
   storeShared.forgetting = false;
 }

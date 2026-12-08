@@ -56,6 +56,7 @@ import { ChildApprovals, ForceStop } from "./RunControls";
 import { BotThreadsCard } from "./BotThreads";
 import { UserMessageText } from "./UserMessageText";
 import { useChatScroll } from "../lib/chatScroll";
+import { requestEntryId } from "../lib/runtimeRequests";
 import "../mobile-chat.css";
 
 // Overlays most chats never open load on first use, outside the startup code.
@@ -242,7 +243,8 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     const { bot, threadId } = replyTo.current;
     chatDraft(bot, threadId).setReply(threadId && itemId ? { text, threadId, itemId, ...(partial ? { replyPart: true } : {}) } : text);
   }, []);
-  const [jumpTarget, setJumpTarget] = useState<string | null>(null);
+  // The entry to bring into view, and what to announce when it is there.
+  const [jumpTarget, setJumpTarget] = useState<{ id: string; reached: string } | null>(null);
   const [jumpStatus, setJumpStatus] = useState("");
   const jumpThread = useRef(threadId);
   jumpThread.current = threadId;
@@ -261,25 +263,39 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       if (jumpThread.current !== threadId) return;
       if (!added) { setJumpStatus("Original message unavailable"); return; }
     }
-    setJumpTarget(quote.itemId);
+    setJumpTarget({ id: quote.itemId, reached: "Original message reached" });
   };
   const jumpRef = useRef(jumpToQuoteNow);
   jumpRef.current = jumpToQuoteNow;
   const jumpToQuote = useCallback((quote: ReplyQuote) => jumpRef.current(quote), []);
   useEffect(() => {
     if (!jumpTarget) return;
-    const entry = entries.find((candidate) => candidate.id === jumpTarget);
+    const entry = entries.find((candidate) => candidate.id === jumpTarget.id);
     if (!entry) { setJumpStatus("Original message unavailable"); setJumpTarget(null); return; }
-    const element = Array.from(scroller.current?.querySelectorAll<HTMLElement>("[data-chat-entry]") ?? []).find((node) => node.dataset.chatEntry === jumpTarget);
-    if (!element) { revealEntry(jumpTarget); return; }
+    const element = Array.from(scroller.current?.querySelectorAll<HTMLElement>("[data-chat-entry]") ?? []).find((node) => node.dataset.chatEntry === jumpTarget.id);
+    if (!element) { revealEntry(jumpTarget.id); return; }
     element.scrollIntoView({ block: "center" });
     element.focus({ preventScroll: true });
     element.classList.remove("chat-jump-highlight");
     void element.offsetWidth;
     element.classList.add("chat-jump-highlight");
     window.setTimeout(() => element.classList.remove("chat-jump-highlight"), 2000);
-    setJumpStatus("Original message reached"); setJumpTarget(null);
+    setJumpStatus(jumpTarget.reached); setJumpTarget(null);
   }, [jumpTarget, entries, visibleEntries]);
+  // A notification opened this chat on a request card: bring it into view once it has loaded. One that
+  // isn't a card here (a child's approval shows under the chat) leaves the chat at its latest message.
+  const requestFocus = useApp((s) => s.requestFocus?.thread === threadId ? s.requestFocus.request : null);
+  const pendingRequest = shell?.pendingRuntimeRequest?.id;
+  useEffect(() => {
+    if (!requestFocus || !data?.loaded) return;
+    const card = requestEntryId(entries, requestFocus);
+    // A saved copy, or one kept from an earlier visit, may predate the request: while the thread
+    // still says it is waiting on it, the card is on its way.
+    if (!card && (data.stale || pendingRequest === requestFocus)) return;
+    useApp.setState({ requestFocus: null });
+    if (card) setJumpTarget({ id: card, reached: "Request reached" });
+    else scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
+  }, [requestFocus, data?.loaded, data?.stale, entries, pendingRequest]);
   const citeTo = useRef<((quote: string) => void) | null>(null);
   const cite = useCallback((quote: string) => citeTo.current?.(quote), []);
   const voiceObservation = useMemo(() => {

@@ -130,6 +130,31 @@ test('the room the URL names is opened once, not again when the gateway answers'
   assert.equal(roomFetches.length, 1, 'asking the gateway again does not close and reopen what is on screen');
 });
 
+test("a notification for a Bot the copy predates opens once the gateway's roster has it", async () => {
+  resetBootForTest();
+  resetCacheForTest();
+  sessionAnswer = async () => ({ authenticated: true });
+  const fresh = { ...bot, slug: 'newcomer', name: 'Newcomer', primary: false, mainThreadId: 'thread-new' };
+  api.bots = async () => [bot, fresh];
+  globalThis.location = new URL('http://boot-copy.test/?bot=newcomer&thread=side-1&request=req-1') as unknown as Location;
+  try {
+    await keepCopy();
+    await boot();
+    assert.notEqual(useApp.getState().selected, 'newcomer', 'the copy has never heard of it');
+    // The page rewrites the address to what it shows before the gateway answers.
+    globalThis.location = new URL('http://boot-copy.test/') as unknown as Location;
+    await settle();
+    await settle();
+    const state = useApp.getState();
+    assert.equal(state.selected, 'newcomer');
+    assert.equal(state.selectedThreadId, 'side-1');
+    assert.deepEqual(state.requestFocus, { thread: 'side-1', request: 'req-1' });
+  } finally {
+    api.bots = async () => [bot];
+    globalThis.location = new URL('http://boot-copy.test/') as unknown as Location;
+  }
+});
+
 test('signing out refuses the saves that are still on their way', async () => {
   resetCacheForTest();
   const view = { v: 1, key: 'thread-signout', savedAt: Date.now(), thread: null, items: [{ id: 'm1', text: 'kept' }], runs: [], requests: [], subagents: [], historyCursor: null, hasMoreHistory: false };

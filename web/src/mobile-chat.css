@@ -18,6 +18,8 @@
   .chat-scroller {
     overflow-x: hidden;
     overscroll-behavior-x: none;
+    /* The end of the conversation stops there instead of dragging the shell along. */
+    overscroll-behavior-y: contain;
   }
 
   .chat-messages,

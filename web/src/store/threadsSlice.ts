@@ -3,7 +3,8 @@ import { queueOutboxMessage, flushOutbox } from "../lib/outbox";
 import { revokeAssetHandles } from "../lib/assetCopies";
 import { isDrawingJob } from "../lib/avatarDrawing";
 import { isWorkflowStep, listedThreads } from "../lib/workflowSteps";
-import { botBadge, notificationContent, notificationTarget, waitingThread } from "../lib/notification";
+import { botBadge, notificationContent, notificationTarget, threadRoute, waitingThread } from "../lib/notification";
+import { appRouteUrl } from "../../../shared/deep-link.mts";
 import { chatOnScreen, threadNeedsRead } from "../lib/notificationDots";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import { enablePushNotifications, pushTurnedOff } from "../lib/push";
@@ -18,7 +19,7 @@ import { agentStatus, isProjectEnrichment } from "../lib/threadFamily";
 import type { Bot, Machine, ProjectShell, Run, RuntimeRequest, ScheduledTask, Subagent, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
 import { get, set, storeShared, useApp, type Attachment, type ThreadData } from "./context";
 import { botMainThreadKey, botReferenceKey, isSnoozed, previewForThread, refreshPreviews, schedulePreviews } from "./botsSlice";
-import { linkedOnly } from "./authSlice";
+import { linkedOnly, openAppLink } from "./authSlice";
 import { select, toast } from "./uiSlice";
 
 export { t3http, environmentT3, environmentHttp, threadClient, threadKey, threadTarget };
@@ -282,7 +283,7 @@ async function waitingNotification(thread: ThreadShell) {
   }
   const owner = botByThread(thread);
   if (!owner || owner.notifications === false || owner.hidden || watchingThread(owner, thread.id)) return;
-  return notify(owner, isSideChat(thread) ? "A side chat is waiting for you" : "Waiting for you", "waiting", thread.id);
+  return notify(owner, isSideChat(thread) ? "A side chat is waiting for you" : "Waiting for you", "waiting", thread.id, thread.pendingRuntimeRequest?.id);
 }
 
 function closeAnsweredNotifications() {
@@ -325,17 +326,17 @@ export async function completionNotification(completed: ThreadShell) {
   return notify(bot, fresh ? preview.text.slice(0, 140) : "Finished", "finished", completed.id);
 }
 
-async function notify(bot: Bot, body: string, kind: "finished" | "waiting", threadId: string) {
-  const target = notificationTarget(bot.slug, kind, threadId);
-  return showNotice(bot, threadId, kind, bot.name, body, target, false);
+async function notify(bot: Bot, body: string, kind: "finished" | "waiting", threadId: string, request?: string) {
+  const target = notificationTarget(bot.slug, kind, threadId, request);
+  return showNotice(bot, threadId, kind, bot.name, body, target);
 }
 
 async function notifyRoutine(bot: Bot, task: ScheduledTask, kind: "finished" | "waiting" | "failed", threadId: string, body: string) {
-  const target = kind === "waiting" ? notificationTarget(bot.slug, "waiting", threadId) : { tag: routineTag(task.id), url: `/?bot=${encodeURIComponent(bot.slug)}&thread=${encodeURIComponent(threadId)}` };
-  return showNotice(bot, threadId, kind, `${bot.name} · ${task.title}`, body, target, true);
+  const target = kind === "waiting" ? notificationTarget(bot.slug, "waiting", threadId, get().threads[threadId]?.pendingRuntimeRequest?.id) : { tag: routineTag(task.id), url: appRouteUrl({ bot: bot.slug, ...threadRoute(threadId) }) };
+  return showNotice(bot, threadId, kind, `${bot.name} · ${task.title}`, body, target);
 }
 
-async function showNotice(bot: Bot, threadId: string, kind: "finished" | "waiting" | "failed", title: string, body: string, target: { tag: string; url: string }, openThread: boolean) {
+async function showNotice(bot: Bot, threadId: string, kind: "finished" | "waiting" | "failed", title: string, body: string, target: { tag: string; url: string }) {
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
   const { title: shownTitle, options } = notificationContent({
     title, body, tag: target.tag, url: target.url,
@@ -359,8 +360,8 @@ async function showNotice(bot: Bot, threadId: string, kind: "finished" | "waitin
   notification.onclose = () => { if (pageNotices.get(target.tag) === notification) pageNotices.delete(target.tag); };
   notification.onclick = () => {
     window.focus();
-    if (openThread && threadId !== bot.mainThreadId) selectThread(bot, threadId);
-    else select(bot.slug);
+    // The same link a push opens, request card included.
+    if (!openAppLink(target.url)) select(bot.slug);
     notification.close();
   };
   if (stale()) notification.close();

@@ -155,7 +155,20 @@
   .composer-controls textarea { min-height: 36px; padding: 6px 8px; font-size: 16px; }
   .composer-controls > button,
   .composer-controls button[aria-label="Composer actions"],
-  .composer-controls .composer-stop > button { width: 36px; height: 36px; }
+  .composer-controls .composer-stop > button { position: relative; width: 36px; height: 36px; }
+  /* 44px to the finger: the title row grows to it, and the composer's 36px buttons reach it through
+     an invisible 4px rim, so the row keeps its look (neighbours overlap by 2px at most). */
+  .chat-title { min-height: 44px; }
+  .composer-controls > button::after,
+  .composer-controls button[aria-label="Composer actions"]::after,
+  .composer-controls .composer-stop > button::after { content: ""; position: absolute; inset: -4px; border-radius: inherit; }
+  /* A press answers under the finger. */
+  .chat-header button, .composer-controls button { transition: transform 90ms ease-out, background-color 150ms, color 150ms; }
+  .chat-header button:not(.chat-title):active:not(:disabled), .composer-controls button:active:not(:disabled) { transform: scale(.92); }
+  .chat-header .chat-title:active { background: var(--bg-hover); }
+  @media (prefers-reduced-motion: reduce) {
+    .chat-header button:not(.chat-title):active:not(:disabled), .composer-controls button:active:not(:disabled) { transform: none; opacity: .7; }
+  }
 }
 
 /* Subagents: one quiet row each. */

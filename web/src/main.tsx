@@ -5,10 +5,12 @@ import App from "./App";
 import "./threebot.css";
 import { applyCorners } from "./lib/corners";
 import { keepFullscreen } from "./lib/fullscreen";
+import { trackAppViewport } from "./lib/appViewport";
 import { ensurePushSubscription, startPushPresence } from "./lib/push";
-import { useApp, watchedView } from "./store";
+import { openAppLink, useApp, watchedView } from "./store";
 
 applyCorners();
+trackAppViewport();
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />
@@ -34,4 +36,10 @@ if ("serviceWorker" in navigator && window.isSecureContext && !import.meta.env.D
       .catch(() => {});
   });
   startPushPresence(watchedView, (listener) => useApp.subscribe(listener));
+  // A notification clicked while this window is open: the worker asks it to go there in place.
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const message: unknown = event.data;
+    if (typeof message !== "object" || message === null || !("type" in message) || message.type !== "threebot:open-link" || !("url" in message) || typeof message.url !== "string") return;
+    event.ports[0]?.postMessage(openAppLink(message.url));
+  });
 }
