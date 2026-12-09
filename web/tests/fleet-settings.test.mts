@@ -125,7 +125,7 @@ test("one machine shows its servers with no machine switcher", async () => {
   await render(h(McpServersPane));
   assert.equal(document.querySelector('[role="radiogroup"][aria-label="Machine"]'), null);
   assert.deepEqual(rows(), ["docs"]);
-  assert.deepEqual(sent.map((request) => request.url), ["/api/mcp"]);
+  assert.deepEqual(sent.map((request) => request.url), ["/api/mcp", "/api/mcp/icons"], "the list, then its icons apart from it");
 });
 
 test("a second machine adds the switcher, and every change goes to the machine that is showing", async () => {
@@ -139,7 +139,7 @@ test("a second machine adds the switcher, and every change goes to the machine t
 
   await click(radios()[1]);
   assert.equal(radios()[1].getAttribute("aria-checked"), "true");
-  assert.equal(sent.at(-1)!.url, "/api/mcp?environmentId=env-nas");
+  assert.deepEqual(sent.slice(-2).map((request) => request.url).sort(), ["/api/mcp/icons?environmentId=env-nas", "/api/mcp?environmentId=env-nas"]);
   assert.deepEqual(rows(), ["files", "mail", "wiki"]);
   assert.ok(document.body.textContent!.includes("On every Bot on NAS"));
   assert.ok(document.body.textContent!.includes("Off for Away"), "only the Bots on that machine count as exceptions");
@@ -174,7 +174,7 @@ test("a second machine adds the switcher, and every change goes to the machine t
   // Back to this machine: its own list, untouched.
   await click(radios()[0]);
   assert.deepEqual(rows(), ["docs"]);
-  assert.equal(sent.at(-1)!.url, "/api/mcp");
+  assert.deepEqual(sent.slice(-2).map((request) => request.url).sort(), ["/api/mcp", "/api/mcp/icons"]);
 });
 
 test("a paired machine that stops answering leaves the switcher, so this machine is one click away", async () => {

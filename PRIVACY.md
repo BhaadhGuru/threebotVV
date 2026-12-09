@@ -53,6 +53,17 @@ Messages, prompts or replies, thread or routine titles, Bot names, file names or
 
 To `https://stats.swk.tools`, a small collector in this repository ([`telemetry/`](telemetry)): a Cloudflare Worker that checks every ping against the format above, drops any other field, keeps one ping per install ID per day, and stores no IP addresses or request headers. Pings are kept for at most 400 days; a daily job deletes older ones.
 
+## Site and MCP server icons
+
+To show logos, the Threebot gateway (not your browser) fetches a site's own icon from that site: for a login in your Vault, a connected app, and an MCP server that T3 Code shows no icon for. No icon service is asked, so none learns which sites, apps or servers you use.
+
+- **What it asks for:** the site's home page, to read its `<link rel="icon">` tags, then that icon or `/favicon.ico`, `/favicon.svg` or `/favicon.png`. Plain `GET` requests with no cookies, no credentials, no referrer, and the user agent `Threebot (site icon)`. An MCP server's own address, headers and tokens are never sent: the gateway asks the product's public site, such as `slack.com` for `mcp.slack.com` or `github.com` for `api.githubcopilot.com`. For Google's MCP servers (`gmailmcp.googleapis.com` and the like) it first fetches that product's icon from Google's static host, `ssl.gstatic.com`.
+- **Only public HTTPS sites.** Every hop of a redirect must be HTTPS to a name whose addresses are all public, and the connection goes only to the address that was checked. Loopback, private (RFC 1918), link-local, cloud metadata, carrier-grade NAT and IPv6 private and mapped addresses are refused, so an icon lookup can't reach your local network. MCP servers on a plain-HTTP, IP or local address get no lookup at all.
+- **Size and time limits:** at most 3 redirects, 8 seconds per request, 512 KB of page and 1 MB of image. An image is re-encoded as a small PNG (an `.ico` is checked to be one), so nothing else from the site reaches your browser.
+- **Cached** on the computer running Threebot (`bots/.botapp/site-icons`) and in memory: a found icon for 30 days, a site without one for a day, and a site that didn't answer for 5 minutes. A list of MCP servers never waits more than a few seconds for icons; slower ones show on the next visit.
+
+Icons T3 Code finds itself come from T3 Code, which asks the MCP server it already signs in to and its site's favicon.
+
 ## Petdex avatars
 
 Threebot contacts Petdex only from your browser, and only while you use the Petdex tab of the avatar editor. Opening that tab downloads Petdex's pet list from `https://petdex.dev/api/manifest` (about 2 MB, once per page load) so you can search it; picking a pet downloads that one pet's sprite sheet from `assets.petdex.dev`. Both downloads carry no cookies and no referrer. The Threebot gateway never contacts Petdex: it stores a small copy of the picked pet with the Bot, so showing the avatar later never contacts Petdex again.

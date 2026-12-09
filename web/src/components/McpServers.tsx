@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Copy, ExternalLink, KeyRound, Lock, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { Group } from "./SettingsParts";
+import { McpServerIcon, useMcpIcons } from "./McpServerIcon";
 import { Modal, Pill, Spinner, Switch } from "./ui";
 import { loadMachines, toast, useApp } from "../store";
 import type { Bot, Machine, TurnItem } from "../lib/types";
@@ -56,6 +57,7 @@ export function McpServersPane() {
   const remote = machines.find((machine) => !machine.local && machine.environmentId === picked);
   const environmentId = remote?.environmentId;
   const { list, error, reload } = useMcpList(environmentId);
+  const foundIcons = useMcpIcons(environmentId);
   // Sign-in notices come from this machine's conversations.
   const { notices: ownNotices } = useSignInNotices(Object.values(bots).map((bot) => bot.mainThreadId));
   const notices = remote ? [] : ownNotices;
@@ -71,6 +73,8 @@ export function McpServersPane() {
   if (!list) return <>{switcher}{error ? <p role="alert" className="px-1 text-[13px] text-danger">{error}</p> : <div role="status" className="grid h-32 place-items-center"><Spinner /></div>}</>;
   if (!list.supported) return <>{switcher}<Unsupported machine={remote?.label} /></>;
   const names = Object.keys(list.servers).sort();
+  // T3's own icon for a server wins over one the gateway found on its site.
+  const icons = { ...foundIcons, ...list.icons };
   const directPeers = machines.filter((machine) => !machine.local);
   const toggle = async (name: string, on: boolean) => {
     setBusy(name);
@@ -101,12 +105,12 @@ export function McpServersPane() {
   };
   return <>
     {switcher}
-    <SignInBanners notices={notices} />
+    <SignInBanners notices={notices} icons={icons} />
     <Group title={remote ? `On every Bot on ${remote.label}` : "On every Bot"}>
       {names.length === 0 && <p className="px-4 py-3.5 text-[13px] text-muted">{remote ? `No MCP servers on ${remote.label} yet.` : "No MCP servers yet. Add one to give your Bots its tools."}</p>}
       {names.map((name) => {
         const gateway = gatewaySignIn(list, name);
-        return <ServerRow key={name} name={name} summary={serverSummary(list.servers[name])} tag={[exceptions(list, name, targets), gateway ? (gateway === "signed-in" ? "MCP Gateway · signed in" : "MCP Gateway") : undefined].filter(Boolean).join(" · ") || undefined} enabled={list.servers[name].enabled} busy={busy === name}
+        return <ServerRow key={name} name={name} icon={icons[name]} command={list.servers[name].command !== undefined} summary={serverSummary(list.servers[name])} tag={[exceptions(list, name, targets), gateway ? (gateway === "signed-in" ? "MCP Gateway · signed in" : "MCP Gateway") : undefined].filter(Boolean).join(" · ") || undefined} enabled={list.servers[name].enabled} busy={busy === name}
           needsSignIn={notices.some((notice) => notice.server === name)} onOpen={() => setEditing({ name })} onToggle={(on) => void toggle(name, on)}>
           {gateway === "signed-out" && <Pill variant="soft" disabled={busy === name} onClick={() => setSigningIn(name)} aria-label={`Sign in to ${name}`}>Sign in</Pill>}
           {gateway === "signed-in" && <button type="button" disabled={busy === name} onClick={() => void signOut(name)} aria-label={`Sign out of ${name}`}
@@ -124,10 +128,10 @@ export function McpServersPane() {
     </div>
     <p className="mt-4 px-1 text-[12.5px] leading-5 text-muted">{remote ? `Bots on ${remote.label} get changes when their next session starts.` : "Bots get changes when their next session starts. Open a server to choose which Bots get it."}</p>
     {!remote && <CopyFromMachine taken={names} onCopy={(copy) => setEditing({ name: null, copy })} />}
-    {editing && <ServerEditor name={editing.name} initialName={editing.copy?.name} server={editing.name ? list.servers[editing.name] : editing.copy?.server} taken={names}
+    {editing && <ServerEditor name={editing.name} icon={editing.name ? icons[editing.name] : undefined} initialName={editing.copy?.name} server={editing.name ? list.servers[editing.name] : editing.copy?.server} taken={names}
       environmentId={environmentId} machine={remote?.label} targets={targets}
       list={editing.name ? list : undefined} reload={reload} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload(); }} />}
-    {signingIn && <GatewaySignInDialog key={`${environmentId ?? ""}:${signingIn}`} server={signingIn} environmentId={environmentId} onClose={() => setSigningIn(null)} />}
+    {signingIn && <GatewaySignInDialog key={`${environmentId ?? ""}:${signingIn}`} server={signingIn} icon={icons[signingIn]} environmentId={environmentId} onClose={() => setSigningIn(null)} />}
   </>;
 }
 
@@ -160,13 +164,16 @@ function CopyFromMachine({ taken, onCopy }: { taken: string[]; onCopy: (copy: { 
   const machines = useApp((s) => s.machines);
   const [open, setOpen] = useState<string | null>(null);
   const [servers, setServers] = useState<Record<string, McpServer> | null | "unsupported">(null);
+  const [icons, setIcons] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
+  // The same icons that machine's own settings show: T3's, else the ones its gateway found.
+  const found = useMcpIcons(open ?? undefined);
   useEffect(() => { if (!machines) void loadMachines(); }, [machines]);
   useEffect(() => {
     if (!open) return;
     let live = true;
-    setServers(null); setError("");
-    mcpApi.machine(open).then((result) => { if (live) setServers(result.supported ? result.servers : "unsupported"); },
+    setServers(null); setError(""); setIcons({});
+    mcpApi.machine(open).then((result) => { if (live) { setServers(result.supported ? result.servers : "unsupported"); setIcons(result.icons ?? {}); } },
       (e: unknown) => { if (live) setError(errorText(e, "That machine didn't answer")); });
     return () => { live = false; };
   }, [open]);
@@ -184,6 +191,7 @@ function CopyFromMachine({ taken, onCopy }: { taken: string[]; onCopy: (copy: { 
           : servers === "unsupported" ? <p className="text-[13px] text-muted">That machine's T3 Code can't share its MCP servers.</p>
           : !Object.keys(servers).length ? <p className="text-[13px] text-muted">No MCP servers there.</p>
           : Object.keys(servers).sort().map((name) => <div key={name} className="flex items-center gap-3 py-1.5">
+            <McpServerIcon icon={icons[name] ?? found[name]} command={servers[name].command !== undefined} size={24} />
             <span className="min-w-0 flex-1"><span className="block text-[13px]">{name}{taken.includes(name) && <span className="text-muted"> · here too</span>}</span>
               <span className="block truncate font-mono text-[12px] text-muted">{serverSummary(servers[name])}</span></span>
             <Pill variant="soft" onClick={() => onCopy({ name, server: withoutSecrets(servers[name]) })} aria-label={`Copy ${name}`}><Copy size={13} /> Copy</Pill>
@@ -198,17 +206,20 @@ function Unsupported({ machine }: { machine?: string }) {
 }
 
 /** `children` sit between the server and its switch: the gateway's Sign in or Sign out. */
-function ServerRow({ name, summary, tag, enabled, busy, needsSignIn, onOpen, onToggle, children }: {
-  name: string; summary: string; tag?: string; enabled: boolean; busy?: boolean; needsSignIn?: boolean; onOpen?: () => void; onToggle: (on: boolean) => void; children?: React.ReactNode;
+function ServerRow({ name, icon, command, summary, tag, enabled, busy, needsSignIn, onOpen, onToggle, children }: {
+  name: string; icon?: string; command?: boolean; summary: string; tag?: string; enabled: boolean; busy?: boolean; needsSignIn?: boolean; onOpen?: () => void; onToggle: (on: boolean) => void; children?: React.ReactNode;
 }) {
   const labelId = useId();
   return <div className="flex items-center gap-3 border-b border-line px-4 py-3 last:border-0">
-    <button type="button" onClick={onOpen} disabled={!onOpen} className="min-w-0 flex-1 text-left disabled:cursor-default">
+    <button type="button" onClick={onOpen} disabled={!onOpen} className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-default">
+      <McpServerIcon icon={icon} command={command} dimmed={!enabled} />
+      <span className="min-w-0 flex-1">
       <span id={labelId} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13.5px]">{name}
         {tag && <span className="rounded-full bg-pill-soft px-2 py-px text-[11px] text-muted">{tag}</span>}
         {needsSignIn && <span className="rounded-full bg-pill-soft px-2 py-px text-[11px] text-attention">Needs sign-in</span>}
       </span>
       <span className="mt-0.5 block truncate font-mono text-[12px] text-muted">{summary}</span>
+      </span>
     </button>
     {children}
     <Switch checked={enabled} onChange={onToggle} labelledBy={labelId} busy={busy} disabled={busy} />
@@ -218,6 +229,8 @@ function ServerRow({ name, summary, tag, enabled, busy, needsSignIn, onOpen, onT
 // ---------- A Bot's MCP servers (Details) ----------
 export function BotMcpSection({ bot }: { bot: Bot }) {
   const { list, error, reload } = useMcpList();
+  const foundIcons = useMcpIcons();
+  const icons = { ...foundIcons, ...list?.icons };
   const { notices } = useSignInNotices([bot.mainThreadId]);
   const [editing, setEditing] = useState<{ name: string | null } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -256,15 +269,15 @@ export function BotMcpSection({ bot }: { bot: Bot }) {
     <div className="mb-1.5 flex items-center px-1 text-[12.5px] text-muted">MCP servers
       <button onClick={() => setEditing({ name: null })} disabled={!list} aria-label={`Add an MCP server for ${bot.name}`} className="ml-auto flex min-h-9 items-center gap-1 text-fg disabled:opacity-40"><Plus size={14} /> Add</button>
     </div>
-    <SignInBanners notices={notices} />
+    <SignInBanners notices={notices} icons={icons} />
     <div className="overflow-hidden rounded-2xl bg-card">
       {!list && (error ? <p role="alert" className="px-3.5 py-3 text-[13px] text-danger">{error}</p> : <div role="status" className="grid h-16 place-items-center"><Spinner /></div>)}
       {list && rows.length === 0 && <p className="px-3.5 py-3 text-[13px] text-muted">No MCP servers. Add one for {bot.name}, or for every Bot in Settings.</p>}
-      {rows.map((row) => <ServerRow key={row.name} name={row.name} summary={serverSummary(row.server)} tag={row.ownServer ? `${bot.name} only` : undefined}
+      {rows.map((row) => <ServerRow key={row.name} name={row.name} icon={icons[row.name]} command={row.server.command !== undefined} summary={serverSummary(row.server)} tag={row.ownServer ? `${bot.name} only` : undefined}
         enabled={row.enabled} busy={busy === row.name} needsSignIn={notices.some((notice) => notice.server === row.name)}
         onOpen={row.ownServer ? () => setEditing({ name: row.name }) : undefined} onToggle={(on) => void change(row, on)} />)}
     </div>
-    {editing && <ServerEditor projectId={projectId} botName={bot.name} name={editing.name} server={editing.name ? own[editing.name] : undefined}
+    {editing && <ServerEditor projectId={projectId} botName={bot.name} name={editing.name} icon={editing.name ? icons[editing.name] : undefined} server={editing.name ? own[editing.name] : undefined}
       taken={rows.map((row) => row.name)} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload(); }} />}
   </div>;
 }
@@ -281,8 +294,8 @@ function variablesOf(values: McpServer["env"] = {}): Variable[] {
 }
 
 /** `environmentId` and `machine` name a paired machine whose T3 takes the server; `targets` are the Bots it can be switched for. */
-function ServerEditor({ name: existing, initialName, server, taken, list, reload, projectId, botName, environmentId, machine, targets, onClose, onSaved }: {
-  name: string | null; initialName?: string; server?: McpServer; taken: string[]; list?: McpList; reload?: () => Promise<void>; projectId?: string; botName?: string;
+function ServerEditor({ name: existing, icon, initialName, server, taken, list, reload, projectId, botName, environmentId, machine, targets, onClose, onSaved }: {
+  name: string | null; icon?: string; initialName?: string; server?: McpServer; taken: string[]; list?: McpList; reload?: () => Promise<void>; projectId?: string; botName?: string;
   environmentId?: string; machine?: string; targets?: BotTarget[]; onClose: () => void; onSaved: () => void;
 }) {
   const [name, setName] = useState(existing ?? initialName ?? "");
@@ -371,7 +384,7 @@ function ServerEditor({ name: existing, initialName, server, taken, list, reload
   // A result, or "Save anyway", belongs to the values it checked: any edit makes it stale.
   useEffect(() => { setProblem(null); setNotice(""); }, [name, kind, url, command, args, variables, oauth, clientId, clientSecret, enabled]);
   // While a check or save runs, the dialog stays open and its fields stay as they were sent.
-  return <Modal onClose={() => { if (!busy && !checking) onClose(); }} title={existing ? (machine ? `${existing} on ${machine}` : existing) : projectId ? `Add a server for ${botName}` : machine ? `Add an MCP server on ${machine}` : "Add an MCP server"} className="w-[min(560px,94vw)]">
+  return <Modal onClose={() => { if (!busy && !checking) onClose(); }} title={existing ? <ServerTitle icon={icon} command={server?.command !== undefined}>{machine ? `${existing} on ${machine}` : existing}</ServerTitle> : projectId ? `Add a server for ${botName}` : machine ? `Add an MCP server on ${machine}` : "Add an MCP server"} className="w-[min(560px,94vw)]">
     <form className="dialog-body flex flex-1 flex-col gap-4 p-4 sm:p-5" onSubmit={(e) => { e.preventDefault(); if (ready && !busy && !checking) void save(); }}>
       <fieldset disabled={busy || checking} className="contents">
       {!existing && <Field label="Name" hint={nameError || "Agents see its tools as mcp__name__tool."} error={Boolean(nameError)}>
@@ -482,17 +495,22 @@ function SecretInput({ variable: v, label, onChange }: { variable: Variable; lab
   return <input type="password" value={v.value} onChange={(e) => onChange({ value: e.target.value })} aria-label={label} placeholder="Paste the secret" autoComplete="off" spellCheck={false} className="settings-input w-full" />;
 }
 
+/** A dialog's title for one server: its icon, then the text. */
+function ServerTitle({ icon, command, children }: { icon?: string; command?: boolean; children: React.ReactNode }) {
+  return <span className="flex min-w-0 items-center gap-2.5"><McpServerIcon icon={icon} command={command} size={24} /><span className="min-w-0 break-words">{children}</span></span>;
+}
+
 // ---------- Sign-in ----------
-function SignInBanners({ notices }: { notices: McpSignInNotice[] }) {
+function SignInBanners({ notices, icons }: { notices: McpSignInNotice[]; icons: Record<string, string> }) {
   const [open, setOpen] = useState<McpSignInNotice | null>(null);
   if (!notices.length && !open) return null;
   return <div className="mb-4 flex flex-col gap-2">
     {notices.map((notice) => <div key={`${notice.threadId}:${notice.server}`} className="flex items-center gap-3 rounded-2xl bg-card px-3.5 py-3">
-      <KeyRound size={16} className="shrink-0 text-attention" />
-      <span className="min-w-0 flex-1 truncate text-[13px]"><span className="font-medium">{notice.server}</span> needs sign-in</span>
+      <McpServerIcon icon={icons[notice.server]} />
+      <span className="min-w-0 flex-1 truncate text-[13px]"><span className="font-medium">{notice.server}</span> <span className="text-attention">needs sign-in</span></span>
       <Pill onClick={() => setOpen(notice)}>Sign in</Pill>
     </div>)}
-    {open && <McpSignInDialog notice={open} onClose={() => setOpen(null)} />}
+    {open && <McpSignInDialog notice={open} icon={icons[open.server]} onClose={() => setOpen(null)} />}
   </div>;
 }
 
@@ -511,7 +529,7 @@ type SignInFlow = {
  * notices. Anywhere else, such as a phone or a paired machine's sign-in, that page won't load and its address
  * is pasted here instead.
  */
-function SignInDialog({ server, flow, elsewhere, onClose }: { server: string; flow: SignInFlow; elsewhere?: boolean; onClose: () => void }) {
+function SignInDialog({ server, icon, flow, elsewhere, onClose }: { server: string; icon?: string; flow: SignInFlow; elsewhere?: boolean; onClose: () => void }) {
   const [url, setUrl] = useState<string | null>(null);
   const [opened, setOpened] = useState(false);
   const [paste, setPaste] = useState(() => Boolean(elsewhere) || (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches));
@@ -550,7 +568,7 @@ function SignInDialog({ server, flow, elsewhere, onClose }: { server: string; fl
     try { await flow.complete(callback.trim()); setCallback(""); done(); }
     catch (e) { setError(errorText(e, "Couldn't finish the sign-in")); setBusy(false); }
   };
-  return <Modal onClose={onClose} title={`Sign in to ${server}`} className="w-[min(480px,94vw)]">
+  return <Modal onClose={onClose} title={<ServerTitle icon={icon}>Sign in to {server}</ServerTitle>} className="w-[min(480px,94vw)]">
     <form className="dialog-body flex flex-1 flex-col gap-4 p-4 sm:p-5" onSubmit={(e) => { e.preventDefault(); if (callback.trim() && !busy) void finish(); }}>
       {!url && busy && <div role="status" className="flex items-center gap-2 text-[13px] text-muted"><Spinner /> Starting the sign-in…</div>}
       {url && <>
@@ -572,18 +590,18 @@ function SignInDialog({ server, flow, elsewhere, onClose }: { server: string; fl
 }
 
 /** An agent session's own sign-in, from T3's notice in a conversation. */
-export function McpSignInDialog({ notice, onClose }: { notice: McpSignInNotice; onClose: () => void }) {
+export function McpSignInDialog({ notice, icon, onClose }: { notice: McpSignInNotice; icon?: string; onClose: () => void }) {
   const flow: SignInFlow = {
     start: () => mcpApi.signInStart(notice),
     check: () => mcpApi.signInCheck(notice).then((result) => result.signedIn),
     complete: (callbackUrl) => mcpApi.signInComplete(notice, callbackUrl),
     signedIn: () => markSignedIn(notice),
   };
-  return <SignInDialog server={notice.server} flow={flow} onClose={onClose} />;
+  return <SignInDialog server={notice.server} icon={icon} flow={flow} onClose={onClose} />;
 }
 
 /** T3's Labs MCP Gateway: one sign-in per server and machine, which every session there then uses. */
-function GatewaySignInDialog({ server, environmentId, onClose }: { server: string; environmentId?: string; onClose: () => void }) {
+function GatewaySignInDialog({ server, icon, environmentId, onClose }: { server: string; icon?: string; environmentId?: string; onClose: () => void }) {
   const flow: SignInFlow = {
     start: () => mcpApi.gatewaySignInStart(server, environmentId),
     check: () => mcpApi.gateway(environmentId).then((gateway) => gatewaySignIn({ gateway }, server) === "signed-in"),
@@ -591,5 +609,5 @@ function GatewaySignInDialog({ server, environmentId, onClose }: { server: strin
     // Every open list re-reads who is signed in.
     signedIn: notifyMcpChange,
   };
-  return <SignInDialog server={server} flow={flow} elsewhere={Boolean(environmentId)} onClose={onClose} />;
+  return <SignInDialog server={server} icon={icon} flow={flow} elsewhere={Boolean(environmentId)} onClose={onClose} />;
 }

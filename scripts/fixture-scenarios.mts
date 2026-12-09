@@ -990,6 +990,12 @@ export function seedWork({ threads, items, runs, model, routineDelegated = false
 // answer shows it as `{ value: "", valueRedacted: true }`. Every value here is a dummy.
 export const MCP_DUMMY_SECRET = 'fixture-mcp-dummy-secret';
 export const MCP_SIGN_IN_URL = 'https://auth.fixture.invalid/approve?client=fixture';
+// Server icons as T3 sends them: small image data URLs, a PNG and an SVG. Drawn here, so no real logo.
+const MCP_ICON_PNG_BYTES = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAMAAABEpIrGAAAAflBMVEVMaXEOdm4Odm0OdW4Lc2gOdW4OdW4Odm0Pdm0Pdm4PdW8Odm0Pdm4Odm0PdW0PdmwPdW4McnIPdm4MeW0OdW7///8Pdm78/f3W5+Y3jYYUeXGUwr4VeXGXxMDy9/f1+fmVwr+/2tj0+fg4joeZxcLX6Ofz+PiXw8CaxsLB3Nmzf3iQAAAAFXRSTlMA8fTwFvPO8lT+Vc+DzYJShBSBFdDr0xHfAAAACXBIWXMAAAsTAAALEwEAmpwYAAAAqUlEQVQ4y6WTyRaDIAxFnxYF61gtOHce//8HS3XTcyrJwrvNBQ5JHgCIIvbNH36YCExspXEg1VSPjJPIGkIaAq9CYUgy7GkhREALEobhR9Azx/vzSgqW+jXQgtbvgRH0jRPqlhH0iRMaTnhwwmH1E/3ab45Mo84dPayxI4Z1afp2edyOhZF03UPMLW1CCyUTnM0OUFT08m84lec8n8/xrrJ0IT5BWtr78QEdiFN6gu99BwAAAABJRU5ErkJggg==';
+export const MCP_ICON_PNG = `data:image/png;base64,${MCP_ICON_PNG_BYTES}`;
+export const MCP_ICON_SVG = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#7c3aed"/><path d="M9 11h14v12H9z" fill="#fff"/><path d="M9 14h14" stroke="#7c3aed" stroke-width="2"/></svg>').toString('base64')}`;
+/** The gateway list T3's Labs MCP Gateway gives (`mcpGateway.servers`), and the icons its `serverIcons` gives. */
+const MCP_GATEWAY_ICONS: Record<string, string> = { docs: MCP_ICON_PNG, calendar: MCP_ICON_SVG };
 type McpVariable = { name: string; value: string; sensitive?: boolean; valueRedacted?: boolean };
 type McpEntry = { enabled?: boolean; transport?: { type: 'stdio'; command: string; args?: string[]; env?: McpVariable[] } | { type: 'http'; url: string; headers?: McpVariable[]; oauth?: { clientId: string; clientSecret?: Omit<McpVariable, 'name'> } } };
 /** A linked machine's servers as its `t3_mcp_servers_read` shows them. */
@@ -1071,6 +1077,18 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
         return { value: wire() };
       }
       if (tag === 'tools.list') return { value: { mcpServers: effective(payload?.projectId), skills: [] } };
+      if (tag === 'mcpGateway.serverIcons') return { value: { icons: Object.fromEntries(Object.entries(MCP_GATEWAY_ICONS).filter(([name]) => settings.mcpServers[name])) } };
+      if (tag === 'mcpGateway.servers') {
+        return { value: { enabled: true, servers: Object.entries(settings.mcpServers).sort(([a], [b]) => a.localeCompare(b)).map(([name, entry]) => ({
+          name, summary: entry.transport?.type === 'http' ? entry.transport.url : entry.transport?.command ?? '',
+          ...(MCP_GATEWAY_ICONS[name] ? { icon: MCP_GATEWAY_ICONS[name] } : {}),
+          ...(entry.transport?.type !== 'http' ? { unavailable: 'runs-locally', signIn: 'no-sign-in' } : entry.enabled === false ? { unavailable: 'turned-off', signIn: 'signed-out' } : { signIn: name === 'docs' ? 'signed-in' : 'signed-out' }),
+        })) } };
+      }
+      if (tag === 'mcpGateway.signIn.start') {
+        signIns.push({ step: 'gateway-start', server: payload.server, threadId: '' });
+        return { value: { authorizationUrl: MCP_SIGN_IN_URL } };
+      }
       if (tag === 'provider.mcpSignIn.start') {
         signIns.push({ step: 'start', server: payload.server, threadId: payload.threadId });
         return { value: { authorizationUrl: MCP_SIGN_IN_URL, signedInAt: null } };

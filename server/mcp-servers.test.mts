@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createMcpServers, sanitizeView, toT3Entry, viewServer } from './mcp-servers.mts';
+import { createMcpServers, sanitizeView, toT3Entry, viewGatewayServer, viewServer, viewServerIcons } from './mcp-servers.mts';
 import { createMcpRoutes } from './routes/mcp.mts';
 
 const SECRET = 'sk-never-shown-123';
@@ -93,7 +93,7 @@ test('per-project entries add, switch and inherit, keeping the rest of the proje
 
 test('an older T3 without MCP settings is reported, not broken', async () => {
   const mcp = createMcpServers({ rpc: async (tag) => (tag === 'server.getSettings' ? { providerModelPreferences: {} } : Promise.reject(new Error('unknown'))), mcpTool: async () => { throw new Error('Unknown tool: t3_mcp_servers_read'); } });
-  assert.deepEqual(await mcp.list(), { supported: false, servers: {}, projects: {} });
+  assert.deepEqual(await mcp.list(), { supported: false, servers: {}, projects: {}, icons: {} });
   await assert.rejects(mcp.save('docs', { url: 'https://docs.test' }), { status: 409 });
   assert.equal(await mcp.effective({ projectId: 'p' }), null);
   assert.deepEqual(await mcp.linked('air'), { supported: false, servers: {} });
@@ -281,4 +281,86 @@ test('the verify route stages the proposed input and answers without an MCP chan
     events: { emit: () => {} } as any, send: (_res, status, body: any) => { sent.push({ status, body }); }, readBody: async () => ({ name: 'docs', input: { url: 'https://docs.test/mcp' } }), requireJson: () => {} });
   await failing.handle({ method: 'POST', headers: {} } as any, {} as any, new URL('http://x/api/mcp/verify'));
   assert.deepEqual(sent.at(-1), { status: 422, body: { error: "Couldn't reach the server. Check the URL." } });
+});
+
+const PNG_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const SVG_ICON = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=';
+
+test("T3's gateway list reaches the app with its icons checked: only an image data URL passes", () => {
+  assert.deepEqual(viewGatewayServer({ name: 'docs', summary: 'https://docs.test/mcp', signIn: 'signed-in', icon: PNG_ICON }), { name: 'docs', signIn: 'signed-in', icon: PNG_ICON });
+  assert.deepEqual(viewGatewayServer({ name: 'wiki', signIn: 'signed-out', unavailable: 'labs-off', icon: SVG_ICON }), { name: 'wiki', signIn: 'signed-out', unavailable: 'labs-off', icon: SVG_ICON });
+  for (const icon of ['https://evil.test/logo.png', 'javascript:alert(1)', 'data:text/html;base64,PHNjcmlwdD4=', 'data:image/svg+xml,<svg onload=alert(1)>', ' data:image/png;base64,AAAA', 42, null]) {
+    assert.equal(viewGatewayServer({ name: 'docs', signIn: 'signed-out', icon })!.icon, undefined, String(icon));
+  }
+  // An older T3's fields map onto T3's `signIn`.
+  assert.equal(viewGatewayServer({ name: 'a', signedIn: true })!.signIn, 'signed-in');
+  assert.equal(viewGatewayServer({ name: 'a', signedInAt: '2026-01-01T00:00:00Z' })!.signIn, 'signed-in');
+  assert.equal(viewGatewayServer({ name: 'a', signInRequired: false })!.signIn, 'no-sign-in');
+  assert.equal(viewGatewayServer({ name: 'a' })!.signIn, 'signed-out');
+  for (const raw of [null, 'docs', { name: 'BAD NAME' }, { name: 't3-code' }, { signIn: 'signed-in' }]) assert.equal(viewGatewayServer(raw), null);
+  assert.deepEqual(viewServerIcons({ icons: { docs: PNG_ICON, wiki: 'https://evil.test/x.png', 'BAD NAME': PNG_ICON, mail: 'data:text/html,<b>' } }), { docs: PNG_ICON });
+  assert.deepEqual(viewServerIcons(null), {});
+});
+
+test("a machine's MCP list carries T3's icons, and gateway sign-ins name the server as T3 asks", async () => {
+  const t3 = fakeT3({ mcpServers: { docs: { enabled: true, transport: { type: 'http', url: 'https://docs.test/mcp', headers: [] } } } });
+  const sent: { tag: string; payload: any }[] = [];
+  const rpc = async (tag: string, payload: any) => {
+    sent.push({ tag, payload });
+    if (tag === 'mcpGateway.servers') return { enabled: false, servers: [{ name: 'docs', summary: 'https://docs.test/mcp', signIn: 'signed-out', unavailable: 'labs-off', icon: PNG_ICON }, { name: 'evil', signIn: 'signed-out', icon: 'javascript:alert(1)' }] };
+    if (tag.startsWith('mcpGateway.sign')) return { authorizationUrl: 'https://auth.test/approve' };
+    return t3.rpc(tag, payload);
+  };
+  const mcp = createMcpServers({ rpc, mcpTool: async () => ({}) });
+  const list = await mcp.list();
+  assert.deepEqual(list.icons, { docs: PNG_ICON });
+  assert.deepEqual((list as any).gateway, { supported: true, enabled: false, servers: [{ name: 'docs', signIn: 'signed-out', unavailable: 'labs-off', icon: PNG_ICON }, { name: 'evil', signIn: 'signed-out' }] });
+  await mcp.gatewaySignIn('start', { name: 'docs' });
+  await mcp.gatewaySignIn('complete', { name: 'docs', callbackUrl: 'http://localhost:1/cb?code=x' });
+  await mcp.gatewaySignIn('signOut', { name: 'docs' });
+  assert.deepEqual(sent.filter((call) => call.tag.startsWith('mcpGateway.sign')).map((call) => [call.tag, call.payload.server]),
+    [['mcpGateway.signIn.start', 'docs'], ['mcpGateway.signIn.complete', 'docs'], ['mcpGateway.signOut', 'docs']]);
+});
+
+test("icons come from T3 first; the gateway looks up only HTTP servers T3 found none for", async () => {
+  const t3 = fakeT3({
+    mcpServers: {
+      docs: { enabled: true, transport: { type: 'http', url: 'https://docs.test/mcp', headers: [] } },
+      gmail: { enabled: false, transport: { type: 'http', url: 'https://gmailmcp.googleapis.com/mcp/v1', headers: [] } },
+      tracker: { enabled: true, transport: { type: 'stdio', command: 'npx', args: [], env: [] } },
+    },
+    projectSettingsOverrides: { 'project-main': { mcpServers: { printer: { enabled: true, transport: { type: 'http', url: 'https://printer.example.com/mcp', headers: [] } }, docs: { enabled: false } } } },
+  });
+  const asked: Record<string, string>[] = [];
+  const rpc = async (tag: string, payload: any) => tag === 'mcpGateway.serverIcons' ? { icons: { docs: PNG_ICON, tracker: 'https://evil.test/x.png' } } : t3.rpc(tag, payload);
+  const mcp = createMcpServers({ rpc, mcpTool: async () => ({}), resolveIcons: async (servers) => {
+    asked.push(servers);
+    return { gmail: SVG_ICON, printer: 'javascript:alert(1)', docs: SVG_ICON };
+  } });
+  assert.deepEqual(await mcp.icons(), { icons: { gmail: SVG_ICON, docs: PNG_ICON } });
+  assert.deepEqual(asked, [{ gmail: 'https://gmailmcp.googleapis.com/mcp/v1', printer: 'https://printer.example.com/mcp' }]);
+  // A T3 without the icons RPC still gets the gateway's; a gateway without a resolver answers T3's alone.
+  const older = createMcpServers({ rpc: t3.rpc, mcpTool: async () => ({}), resolveIcons: async () => ({ docs: PNG_ICON }) });
+  assert.deepEqual(await older.icons(), { icons: { docs: PNG_ICON } });
+  assert.deepEqual(await createMcpServers({ rpc: t3.rpc, mcpTool: async () => ({}) }).icons(), { icons: {} });
+});
+
+test('the icons route answers the machine asked for, without an MCP change event', async () => {
+  const sent: any[] = [];
+  const events: any[] = [];
+  const seen: (string | undefined)[] = [];
+  const routes = createMcpRoutes({ mcp: { icons: async (environmentId?: string) => { seen.push(environmentId); return { icons: { docs: PNG_ICON } }; } } as any,
+    events: { emit: (name: string) => events.push(name) } as any, send: (_res, status, body: any) => { sent.push({ status, body }); }, readBody: async () => ({}), requireJson: () => {} });
+  assert.equal(await routes.handle({ method: 'GET', headers: {} } as any, {} as any, new URL('http://x/api/mcp/icons?environmentId=env-nas')), true);
+  assert.deepEqual(seen, ['env-nas']);
+  assert.deepEqual(sent, [{ status: 200, body: { icons: { docs: PNG_ICON } } }]);
+  assert.deepEqual(events, []);
+});
+
+test("an icons request never waits long on a T3 that doesn't answer", async () => {
+  const hang = new Promise(() => {});
+  const mcp = createMcpServers({ rpc: async () => hang, mcpTool: async () => ({}), resolveIcons: async () => ({}) });
+  const started = Date.now();
+  assert.deepEqual(await mcp.icons(), { icons: {} });
+  assert.ok(Date.now() - started < 6000, `answered in ${Date.now() - started} ms`);
 });
