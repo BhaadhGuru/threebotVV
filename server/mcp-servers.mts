@@ -33,8 +33,11 @@ type T3Servers = Record<string, T3Entry>;
 /** How long an icons request waits for each T3 answer (its icons, its settings): a list's icons are never worth more. */
 const T3_ICONS_WAIT = 4000;
 /** `work`, or undefined once `ms` pass (its timer never keeps the process up). */
-const within = <T,>(work: Promise<T>, ms: number): Promise<T | undefined> =>
-  Promise.race([work, new Promise<undefined>((resolve) => { setTimeout(resolve, ms, undefined).unref?.(); })]);
+const within = <T,>(work: Promise<T>, ms: number): Promise<T | undefined> => {
+  // The timer holds the process open for as long as anything waits on it, and goes once the work answers.
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([work, new Promise<undefined>((resolve) => { timer = setTimeout(resolve, ms, undefined); })]).finally(() => clearTimeout(timer));
+};
 
 const failure = (message: string, status = 400) => Object.assign(new Error(message), { status });
 
