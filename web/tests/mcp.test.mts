@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asInput, botsOnMachine, gatewaySignIn, markSignedIn, onMcpChange, serverSummary, signInNotices, withoutSecrets } from "../src/lib/mcp.ts";
+import { asInput, botsOnMachine, gatewaySignIn, markSignedIn, onMcpChange, safeMcpIcon, serverSummary, signInNotices, withoutSecrets } from "../src/lib/mcp.ts";
 import type { TurnItem } from "../src/lib/types.ts";
 
 const store = new Map<string, string>();
@@ -50,6 +50,34 @@ test("the MCP Gateway's word on a server: signed in, wanting a sign-in, or not i
   assert.equal(gatewaySignIn({ gateway: { supported: false, servers: [{ name: "docs", signedIn: true }] } }, "docs"), null);
   assert.equal(gatewaySignIn({}, "docs"), null);
   assert.equal(gatewaySignIn(null, "docs"), null);
+});
+
+test("T3's gateway list: a sign-in only where the gateway can serve the server, a sign-out wherever T3 holds one", () => {
+  const list = { gateway: { supported: true, enabled: true, servers: [
+    { name: "docs", signIn: "signed-in" as const }, { name: "mail", signIn: "signed-out" as const }, { name: "local", signIn: "no-sign-in" as const, unavailable: "runs-locally" },
+    { name: "down", signIn: "unreachable" as const }, { name: "labs", signIn: "signed-out" as const, unavailable: "labs-off" }, { name: "off", signIn: "signed-in" as const, unavailable: "turned-off" },
+    // T3's word wins over an older field.
+    { name: "both", signIn: "signed-out" as const, signedIn: true },
+  ] } };
+  assert.equal(gatewaySignIn(list, "docs"), "signed-in");
+  assert.equal(gatewaySignIn(list, "mail"), "signed-out");
+  assert.equal(gatewaySignIn(list, "local"), null);
+  assert.equal(gatewaySignIn(list, "down"), null);
+  assert.equal(gatewaySignIn(list, "labs"), null, "no sign-in while the Labs setting is off");
+  assert.equal(gatewaySignIn(list, "off"), "signed-in", "a held sign-in can still be signed out of");
+  assert.equal(gatewaySignIn(list, "both"), "signed-out");
+});
+
+test("only an image data URL is an MCP server icon", () => {
+  for (const icon of ["data:image/png;base64,iVBORw0KGgo=", "data:image/svg+xml;base64,PHN2Zy8+", "data:image/x-icon;base64,AAABAA==", "data:image/vnd.microsoft.icon;base64,AAABAA==",
+    "data:image/jpeg;base64,/9j/", "data:image/webp;base64,UklGRg==", "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E", "DATA:IMAGE/PNG;BASE64,iVBORw0KGgo="]) {
+    assert.equal(safeMcpIcon(icon), icon, icon);
+  }
+  for (const icon of ["https://example.com/favicon.ico", "http://localhost/x.png", "//evil.test/x.png", "javascript:alert(1)", "data:text/html;base64,PHNjcmlwdD4=", "data:text/html,<script>alert(1)</script>",
+    "data:image/svg+xml,<svg onload=alert(1)>", "data:image/svg+xml;utf8,<svg/>", "data:application/octet-stream;base64,AAAA", "data:image/png;base64,iVBOR w0K", "data:image/png;base64,\"x", " data:image/png;base64,iVBORw0KGgo=",
+    "data:image/tiff;base64,AAAA", `data:image/png;base64,${"A".repeat(70_000)}`, "", undefined, null, 42, { src: "data:image/png;base64,AAAA" }]) {
+    assert.equal(safeMcpIcon(icon), undefined, String(icon).slice(0, 60));
+  }
 });
 
 test("a machine's MCP list names only the Bots it hosts, each by its project there", () => {

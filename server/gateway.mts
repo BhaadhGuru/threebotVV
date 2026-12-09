@@ -21,6 +21,7 @@ import { withFileLock } from "./file-lock.mts";
 import { syncT3AntigravityBridge } from "./harness-bridge.mts";
 import { tokenForBot, tokenMatches } from "./bot-token.mts";
 import { createSiteIcons, normalizeDomain } from "./site-icons.mts";
+import { createMcpIcons } from "./mcp-icons.mts";
 import { createCompressionCache, encodeBody, isCompressible, pickEncoding } from "./static-compression.mts";
 import { createJsonResponder } from "./json-response.mts";
 import { startProvisioner } from "./provisioner.mts";
@@ -1656,6 +1657,7 @@ const mcpRoutes = () => (cachedMcpRoutes ??= createMcpRoutes({
     envRpc: (environmentId, tag, payload) => environmentPool.call(environmentId, tag, payload, 15_000),
     mcpTool: (tool, args) => t3Mcp.call(tool, args),
     directMachines: async () => (await machines.list()).machines,
+    resolveIcons: createMcpIcons({ siteIcons }),
   }),
   events,
   send,

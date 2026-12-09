@@ -4,6 +4,7 @@
 // See docs/mcp.md for the T3 contract this follows.
 
 import { McpVerifyError, verifyMcpServer as probeMcpServer, type VerifyServer, type VerifyValue } from "./mcp-verify.mts";
+import { safeMcpIcon } from "../shared/mcp-icon.mts";
 
 /** A value as the app sees it: plain text, or a secret it can only know is there. */
 export type McpValue = string | { stored: boolean };
@@ -28,6 +29,12 @@ type T3Transport =
   | { type: "http"; url: string; headers?: T3Variable[]; oauth?: { clientId: string; clientSecret?: Omit<T3Variable, "name"> } };
 type T3Entry = { enabled?: boolean; transport?: T3Transport };
 type T3Servers = Record<string, T3Entry>;
+
+/** How long an icons request waits for each T3 answer (its icons, its settings): a list's icons are never worth more. */
+const T3_ICONS_WAIT = 4000;
+/** `work`, or undefined once `ms` pass (its timer never keeps the process up). */
+const within = <T,>(work: Promise<T>, ms: number): Promise<T | undefined> =>
+  Promise.race([work, new Promise<undefined>((resolve) => { setTimeout(resolve, ms, undefined).unref?.(); })]);
 
 const failure = (message: string, status = 400) => Object.assign(new Error(message), { status });
 
@@ -80,6 +87,39 @@ export function sanitizeView(servers: unknown): Record<string, McpServerView> {
       if (typeof server.oauth?.clientId === "string") view.oauth = { clientId: server.oauth.clientId, ...(server.oauth.clientSecret !== undefined ? { clientSecret: { stored: typeof server.oauth.clientSecret === "string" ? server.oauth.clientSecret !== "" : Boolean(server.oauth.clientSecret?.stored) } } : {}) };
     }
     return [name, view];
+  }));
+}
+
+/** T3's word on its own sign-in to a server for the Labs MCP Gateway (`McpGatewayServer.signIn`). */
+export type GatewaySignIn = "signed-in" | "signed-out" | "no-sign-in" | "unreachable";
+/** One server as T3's gateway lists it, with only the fields the app uses. `icon` is a checked image data URL. */
+export type GatewayServerView = { name: string; signIn: GatewaySignIn; unavailable?: string; icon?: string };
+const GATEWAY_SIGN_IN = new Set<unknown>(["signed-in", "signed-out", "no-sign-in", "unreachable"]);
+
+/**
+ * A `mcpGateway.servers` entry as the app gets it. T3's `signIn` stands; an older listing's `signedIn` /
+ * `signedInAt` / `signInRequired` maps onto it. An icon that isn't an image data URL is dropped here, before
+ * any browser sees it.
+ */
+export function viewGatewayServer(raw: unknown): GatewayServerView | null {
+  if (!isRecord(raw) || typeof raw.name !== "string" || !validServerName(raw.name)) return null;
+  const signIn: GatewaySignIn = GATEWAY_SIGN_IN.has(raw.signIn) ? raw.signIn as GatewaySignIn
+    : raw.signedIn === true || (typeof raw.signedInAt === "string" && raw.signedInAt !== "") ? "signed-in"
+    : raw.signInRequired === false ? "no-sign-in" : "signed-out";
+  const icon = safeMcpIcon(raw.icon);
+  return {
+    name: raw.name, signIn,
+    ...(typeof raw.unavailable === "string" && /^[a-z-]{1,32}$/.test(raw.unavailable) ? { unavailable: raw.unavailable } : {}),
+    ...(icon ? { icon } : {}),
+  };
+}
+
+/** `mcpGateway.serverIcons`' answer, keeping only valid names with image data URLs. */
+export function viewServerIcons(raw: unknown): Record<string, string> {
+  const icons = isRecord(raw) && isRecord(raw.icons) ? raw.icons : {};
+  return Object.fromEntries(Object.entries(icons).flatMap(([name, value]) => {
+    const icon = validServerName(name) ? safeMcpIcon(value) : undefined;
+    return icon ? [[name, icon]] : [];
   }));
 }
 
@@ -155,8 +195,24 @@ function verifyTransport(transport: T3Transport): VerifyServer {
   return { url: transport.url, headers: values(transport.headers) };
 }
 
-export function createMcpServers({ rpc, envRpc, mcpTool, directMachines }: {
+/** Each HTTP server's address by name: the environment's, then each project's own under names not taken. */
+function httpAddresses(settings: any): Record<string, string> {
+  const found: Record<string, string> = {};
+  const add = (servers: unknown) => {
+    for (const [name, entry] of Object.entries(isRecord(servers) ? servers : {})) {
+      const transport = (entry as T3Entry | undefined)?.transport;
+      if (validServerName(name) && !Object.hasOwn(found, name) && transport?.type === "http" && typeof transport.url === "string") found[name] = transport.url;
+    }
+  };
+  add(settings?.mcpServers);
+  for (const entry of Object.values(isRecord(settings?.projectSettingsOverrides) ? settings.projectSettingsOverrides : {})) add((entry as any)?.mcpServers);
+  return found;
+}
+
+export function createMcpServers({ rpc, envRpc, mcpTool, directMachines, resolveIcons }: {
   rpc: Rpc;
+  /** Icons for servers T3 shows none for (mcp-icons.mts), by name from `{ name: address }`. */
+  resolveIcons?: (servers: Record<string, string>) => Promise<Record<string, string>>;
   /** Optional multi-environment RPC router (EnvironmentPool.call) so MCP settings & Labs MCP Gateway work on any paired machine. */
   envRpc?: (environmentId: string | null | undefined, tag: string, payload: object) => Promise<any>;
   mcpTool: McpTool;
@@ -180,14 +236,16 @@ const viewProjectServers = (servers: T3Servers = {}) =>
 
   async function list(environmentId?: string | null) {
     const value = await settings(environmentId);
-    if (!supported(value)) return { supported: false, servers: {}, projects: {} };
+    if (!supported(value)) return { supported: false, servers: {}, projects: {}, icons: {} };
     const projects = Object.fromEntries(Object.entries(value.projectSettingsOverrides ?? {})
       .flatMap(([id, entry]: [string, any]) => {
         const filtered = entry?.mcpServers ? viewProjectServers(entry.mcpServers) : {};
         return Object.keys(filtered).length ? [[id, filtered]] : [];
       }));
     const gateway = await gatewayServers(environmentId).catch(() => null);
-    return { supported: true, servers: viewServers(value.mcpServers), projects, ...(gateway?.supported ? { gateway } : {}) };
+    // The gateway's list carries each server's icon whether or not its Labs setting is on.
+    const icons = Object.fromEntries((gateway?.servers ?? []).flatMap((server) => (server.icon ? [[server.name, server.icon]] : [])));
+    return { supported: true, servers: viewServers(value.mcpServers), projects, icons, ...(gateway?.supported ? { gateway } : {}) };
   }
 
   // Writes read, change and send back whole entries, so one at a time keeps two saves from undoing each other.
@@ -269,15 +327,33 @@ const viewProjectServers = (servers: T3Servers = {}) =>
     } catch { return null; }
   }
 
-  /** Read T3 Code's Labs MCP Gateway server sign-in states (`mcpGateway.servers`). */
-  async function gatewayServers(environmentId?: string | null): Promise<{ supported: boolean; servers: unknown[] }> {
+  /** Read T3 Code's Labs MCP Gateway server sign-in states and icons (`mcpGateway.servers`). */
+  async function gatewayServers(environmentId?: string | null): Promise<{ supported: boolean; enabled?: boolean; servers: GatewayServerView[] }> {
     try {
       const value = await callRpc(environmentId, "mcpGateway.servers", {});
-      const list = Array.isArray(value?.servers) ? value.servers : Array.isArray(value) ? value : null;
-      return list ? { supported: true, servers: list } : { supported: false, servers: [] };
+      const list: unknown[] | null = Array.isArray(value?.servers) ? value.servers : Array.isArray(value) ? value : null;
+      if (!list) return { supported: false, servers: [] };
+      const servers = list.flatMap((entry) => viewGatewayServer(entry) ?? []);
+      return { supported: true, ...(typeof value?.enabled === "boolean" ? { enabled: value.enabled } : {}), servers };
     } catch {
       return { supported: false, servers: [] };
     }
+  }
+
+  /**
+   * Each server's icon by name: T3's (`mcpGateway.serverIcons`, without the sign-in checks the gateway's list
+   * makes), else one the gateway finds from the server's address. Its own request, so a list never waits on it.
+   */
+  async function icons(environmentId?: string | null): Promise<{ icons: Record<string, string> }> {
+    const [fromT3, value] = await Promise.all([
+      // T3 looks each server up the first time (seconds each): one that takes longer still caches them for the next ask.
+      within(callRpc(environmentId, "mcpGateway.serverIcons", {}), T3_ICONS_WAIT).then(viewServerIcons, () => ({} as Record<string, string>)),
+      within(settings(environmentId), T3_ICONS_WAIT).catch(() => null),
+    ]);
+    // T3's icon stands; the gateway looks up only the servers T3 found none for.
+    const missing = Object.fromEntries(Object.entries(httpAddresses(value)).filter(([name]) => !fromT3[name]));
+    const local = resolveIcons && Object.keys(missing).length ? await resolveIcons(missing).catch(() => ({})) : {};
+    return { icons: { ...viewServerIcons({ icons: local }), ...fromT3 } };
   }
 
   /** Sign in or out of an HTTP MCP server centrally through T3 Code's Labs MCP Gateway. */
@@ -285,17 +361,19 @@ const viewProjectServers = (servers: T3Servers = {}) =>
     const serverName = String(input?.name ?? "");
     checkName(serverName);
     const envId = input?.environmentId;
+    // T3 names the server `server` (McpGatewayServerInput); `name` stays for a T3 Code from before that.
+    const target = { server: serverName, name: serverName };
     if (step === "start") {
-      const res = await callRpc(envId, "mcpGateway.signIn.start", { name: serverName });
+      const res = await callRpc(envId, "mcpGateway.signIn.start", target);
       return { authorizationUrl: typeof res?.authorizationUrl === "string" ? res.authorizationUrl : null, signedInAt: res?.signedInAt ?? null };
     }
     if (step === "complete") {
       const callbackUrl = String(input?.callbackUrl ?? "").trim();
       if (!callbackUrl || callbackUrl.length > 16_384) throw failure("Paste the address the sign-in page ended on.");
-      const res = await callRpc(envId, "mcpGateway.signIn.complete", { name: serverName, callbackUrl });
+      const res = await callRpc(envId, "mcpGateway.signIn.complete", { ...target, callbackUrl });
       return { signedInAt: res?.signedInAt ?? null };
     }
-    await callRpc(envId, "mcpGateway.signOut", { name: serverName });
+    await callRpc(envId, "mcpGateway.signOut", target);
     return { signedOut: true };
   }
 
@@ -313,6 +391,7 @@ const viewProjectServers = (servers: T3Servers = {}) =>
           writable: true,
           servers: projectId ? (direct.projects[projectId] ?? {}) : direct.servers,
           projects: direct.projects,
+          icons: direct.icons,
           gateway: direct.gateway ?? null,
         };
       }
@@ -435,6 +514,6 @@ const viewProjectServers = (servers: T3Servers = {}) =>
     }
   }
 
-  return { list, save, saveProject, verify, effective, linked, signIn, gatewayServers, gatewaySignIn, syncToFleet };
+  return { list, save, saveProject, verify, effective, linked, signIn, gatewayServers, icons, gatewaySignIn, syncToFleet };
 }
 export type McpServers = ReturnType<typeof createMcpServers>;

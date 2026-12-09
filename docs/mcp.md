@@ -67,11 +67,18 @@ Everything is feature-detected:
 - If a linked machine has no `t3_mcp_servers_read` tool, it reports `supported: false`.
 - If T3 has no sign-in RPC, the gateway returns a plain error.
 
+## Server icons
+
+T3 Code sends an MCP server's icon as `icon` on `mcpGateway.servers` entries and by name from `mcpGateway.serverIcons`: a small image data URL, the icon the server advertises or its site's favicon. The gateway passes on only image data URLs (PNG, JPEG, GIF, WebP, AVIF, BMP, ICO, SVG; base64 or percent-encoded; at most 64 KB) and drops anything else, such as an address, `javascript:` or `data:text/html`. The app checks again and shows an icon only as an `<img>`, so an SVG runs no script; one that fails to load, or none, shows a globe (URL server) or terminal (command server).
+
+For an HTTPS server T3 shows no icon for, the gateway looks one up from the product's own site (`server/mcp-icons.mts`): `mcp.` and `api.` endpoints map to their domain (`mcp.linear.app` → `linear.app`), Google's MCP hosts to their product's icon on `ssl.gstatic.com`, then its site (`gmailmcp.googleapis.com` → `mail.google.com`), `api.githubcopilot.com` to `github.com`, `mcp.notion.com` to `notion.so`, `*.metabaseapp.com` to `metabase.com`; any other host is tried as itself, then its domain. The fetch is `server/site-icons.mts`'s, public HTTPS only; [PRIVACY.md](../PRIVACY.md#site-and-mcp-server-icons) has its limits and caching.
+
 ## Gateway routes
 
 | Route | Does |
 |---|---|
-| `GET /api/mcp` | `{ supported, servers, projects }` for this machine. |
+| `GET /api/mcp` | `{ supported, servers, projects, icons, gateway? }` for this machine. `icons` are the ones T3's gateway list carried. |
+| `GET /api/mcp/icons` | `{ icons }`: each server's icon by name, T3's (`mcpGateway.serverIcons`) else one the gateway found from the server's address. |
 | `PUT` / `DELETE /api/mcp/servers/:name` | Add, replace, switch or remove a global server. |
 | `PUT` / `DELETE /api/mcp/projects/:projectId/servers/:name` | Give a Bot its own server, or `{ enabled }` to switch a global one; DELETE goes back to inheriting. |
 | `POST /api/mcp/verify` | Staged `initialize` + `tools/list` for `{ name, projectId?, input }`; never saves. |

@@ -1,6 +1,9 @@
 // T3 Code's MCP servers through the gateway (/api/mcp, docs/mcp.md). A secret only ever comes back as
 // `{ stored }`; the app sends a new one as `{ secret }` and `{ stored: true }` to keep it.
 import type { Bot, TurnItem } from "./types";
+import { safeMcpIcon } from "../../../shared/mcp-icon.mts";
+
+export { safeMcpIcon };
 
 export type McpValue = string | { stored: boolean };
 export type McpValueInput = string | { secret: string } | { stored: true };
@@ -14,11 +17,22 @@ export type McpServerInput = {
   command?: string; args?: string[]; env?: Record<string, McpValueInput>;
   url?: string; headers?: Record<string, McpValueInput>; oauth?: { clientId: string; clientSecret?: McpValueInput };
 };
+/**
+ * One server as T3's Labs MCP Gateway lists it. `signIn` and `unavailable` are T3's; `signedIn`, `signedInAt` and
+ * `signInRequired` are an older T3's. `icon` is an image data URL, already checked by the gateway.
+ */
+export type McpGatewayEntry = {
+  name: string; signIn?: "signed-in" | "signed-out" | "no-sign-in" | "unreachable"; unavailable?: string; icon?: string;
+  signedIn?: boolean; signedInAt?: string; signInRequired?: boolean;
+};
+export type McpGateway = { supported: boolean; enabled?: boolean; servers: McpGatewayEntry[] };
 export type McpList = {
   supported: boolean;
   servers: Record<string, McpServer>;
   projects: Record<string, Record<string, McpServer>>;
-  gateway?: { supported: boolean; servers: Array<{ name: string; signedIn?: boolean; signInRequired?: boolean; [key: string]: unknown }> } | null;
+  /** Each server's icon T3's gateway list carried, by name. */
+  icons?: Record<string, string>;
+  gateway?: McpGateway | null;
 };
 export type McpEffective = { name: string; enabled: boolean };
 export type McpSyncResult = { results: Array<{ environmentId: string; label: string; synced: string[]; needsSecrets: string[]; error?: string }> };
@@ -55,11 +69,13 @@ export const mcpApi = {
   /** What T3 gives the Bot's sessions (`tools.list`); null on a T3 Code that can't say. */
   effective: (projectId: string, environmentId?: string) => req<{ servers: McpEffective[] | null }>(`/api/mcp/projects/${name(projectId)}/effective${envQuery(environmentId)}`),
   /** Another machine's servers: direct + writable when paired, else read-only through T3's link. */
-  machine: (environmentId: string) => req<{ supported: boolean; writable?: boolean; servers: Record<string, McpServer>; gateway?: McpList["gateway"] }>(`/api/mcp/machines/${name(environmentId)}`),
+  machine: (environmentId: string) => req<{ supported: boolean; writable?: boolean; servers: Record<string, McpServer>; icons?: Record<string, string>; gateway?: McpList["gateway"] }>(`/api/mcp/machines/${name(environmentId)}`),
   /** Sync global MCP definitions across all online directly paired machines. */
   sync: (input: { names?: string[]; sourceEnvironmentId?: string; targetEnvironmentIds?: string[] } = {}) =>
     req<McpSyncResult>("/api/mcp/sync", { method: "POST", body: JSON.stringify(input) }),
-  gateway: (environmentId?: string) => req<{ supported: boolean; servers: Array<{ name: string; signedIn?: boolean; signInRequired?: boolean }> }>(`/api/mcp/gateway${envQuery(environmentId)}`),
+  gateway: (environmentId?: string) => req<McpGateway>(`/api/mcp/gateway${envQuery(environmentId)}`),
+  /** Each server's icon by name: T3's, else one Threebot's gateway found from the server's address. */
+  icons: (environmentId?: string) => req<{ icons: Record<string, string> }>(`/api/mcp/icons${envQuery(environmentId)}`),
   gatewaySignInStart: (server: string, environmentId?: string) => req<{ authorizationUrl: string | null; signedInAt: string | null }>(`/api/mcp/gateway/start${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server }) }),
   gatewaySignInComplete: (server: string, callbackUrl: string, environmentId?: string) => req<{ signedInAt: string | null }>(`/api/mcp/gateway/complete${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server, callbackUrl }) }),
   gatewaySignOut: (server: string, environmentId?: string) => req<{ signedOut: boolean }>(`/api/mcp/gateway/sign-out${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server }) }),
@@ -77,8 +93,49 @@ export function gatewaySignIn(list: Pick<McpList, "gateway"> | null | undefined,
   if (!list?.gateway?.supported) return null;
   const entry = list.gateway.servers.find((candidate) => candidate.name === server);
   if (!entry) return null;
-  if (entry.signedIn === true || (typeof entry.signedInAt === "string" && entry.signedInAt !== "")) return "signed-in";
-  return entry.signInRequired === false ? null : "signed-out";
+  const signIn = entry.signIn ?? (entry.signedIn === true || (typeof entry.signedInAt === "string" && entry.signedInAt !== "") ? "signed-in"
+    : entry.signInRequired === false ? "no-sign-in" : "signed-out");
+  // A sign-in T3 holds can always be signed out of, even for a server switched off or with the Labs setting off.
+  if (signIn === "signed-in") return "signed-in";
+  // As T3's own Settings: a sign-in only for a server the gateway can serve.
+  return signIn === "signed-out" && entry.unavailable === undefined ? "signed-out" : null;
+}
+
+// Icons by machine, read once and again after any MCP change: rows and sign-in cards share one request.
+const iconRequests = new Map<string, Promise<Record<string, string>>>();
+const iconListeners = new Set<(environmentId: string) => void>();
+onMcpChange(() => iconRequests.clear());
+/** Called when a machine's icons are worth reading again (`loadMcpIcons` has a newer answer). */
+export function onMcpIconsStale(listener: (environmentId: string) => void) { iconListeners.add(listener); return () => { iconListeners.delete(listener); }; }
+/** An answer slower than this stopped waiting for some icons, which the gateway goes on looking up. */
+const SLOW_ICONS_MS = 2500;
+/** When to ask again after a slow answer, for the icons found since. */
+export const ICONS_RETRY_MS = 5000;
+/** Each MCP server's icon on a machine (this one without `environmentId`), checked again here; `{}` when none answer. */
+export function loadMcpIcons(environmentId?: string): Promise<Record<string, string>> {
+  const key = environmentId ?? "local";
+  let request = iconRequests.get(key);
+  if (!request) {
+    const started = Date.now();
+    const current: Promise<Record<string, string>> = mcpApi.icons(environmentId).then(({ icons }) => {
+      // Once, a few seconds on, the icons the gateway was still looking up are there.
+      if (Date.now() - started > SLOW_ICONS_MS) setTimeout(() => {
+        if (iconRequests.get(key) !== current) return;
+        iconRequests.delete(key);
+        iconListeners.forEach((listener) => listener(key));
+      }, ICONS_RETRY_MS);
+      return Object.fromEntries(Object.entries(icons ?? {}).flatMap(([server, icon]) => {
+        const safe = safeMcpIcon(icon);
+        return safe ? [[server, safe]] : [];
+      }));
+    }, () => {
+      iconRequests.delete(key);
+      return {};
+    });
+    request = current;
+    iconRequests.set(key, request);
+  }
+  return request;
 }
 
 /**

@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ADOPT_REPO, createFixture, gatewayInvocation, smokeFixture } from './fixture.mts';
 import { FIXTURE_PAIRING_CODE, startFakeT3, type FixtureLink } from './fixture-t3.mts';
-import { APPROVAL_OPTIONS, DUMMY_SECRET, LATEST_T3_IDS, THREAD_GROUP, THREAD_GROUPS_OFF, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_SIGN_IN_URL, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
+import { APPROVAL_OPTIONS, DUMMY_SECRET, LATEST_T3_IDS, THREAD_GROUP, THREAD_GROUPS_OFF, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_ICON_PNG, MCP_ICON_SVG, MCP_SIGN_IN_URL, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
 import { T3Client } from '../server/t3rpc.mts';
 import { EXECUTOR_FIXTURE_IDS, EXECUTOR_FIXTURE_TOKEN } from './fixture-executor.mts';
 
@@ -1389,6 +1389,12 @@ test('mcp: the gateway manages T3 MCP servers, keeps secrets write-only and read
     assert.deepEqual(listed.servers.docs, { enabled: true, url: 'https://docs.example.invalid/mcp', headers: { Authorization: { stored: true } } });
     assert.deepEqual(listed.servers.tracker.env, { TRACKER_TOKEN: { stored: true }, TRACKER_REGION: 'eu' });
     assert.deepEqual(listed.projects['project-beta'], { docs: { enabled: false }, tracker: { enabled: false } });
+    // T3's gateway list: its icons come through, each one an image data URL.
+    assert.deepEqual(listed.icons, { docs: MCP_ICON_PNG, calendar: MCP_ICON_SVG });
+    assert.deepEqual(listed.gateway.servers.find((server: Json) => server.name === 'docs'), { name: 'docs', signIn: 'signed-in', icon: MCP_ICON_PNG });
+    assert.deepEqual(listed.gateway.servers.find((server: Json) => server.name === 'tracker'), { name: 'tracker', signIn: 'no-sign-in', unavailable: 'runs-locally' });
+    assert.deepEqual((await call('/api/mcp/icons')).body, { icons: { docs: MCP_ICON_PNG, calendar: MCP_ICON_SVG } });
+    assert.deepEqual((await call('/api/mcp/gateway/start', 'POST', { name: 'calendar' })).body, { authorizationUrl: MCP_SIGN_IN_URL, signedInAt: null });
     // Add an HTTP server with a new key: T3 stores it apart, the gateway only says it's stored.
     const added = await call('/api/mcp/servers/work', 'PUT', { url: 'https://work.example.invalid/mcp', headers: { Authorization: { secret: `Bearer ${NEW_SECRET}` } } });
     assert.equal(added.status, 200);
@@ -1424,7 +1430,8 @@ test('mcp: the gateway manages T3 MCP servers, keeps secrets write-only and read
     assert.equal(done.status, 200); assert.equal(done.body.signedInAt, '2026-01-01T12:05:00.000Z');
     const bad = await call('/api/mcp/sign-in/complete', 'POST', { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar', callbackUrl: 'http://localhost:4567/callback?error=denied' });
     assert.equal(bad.status, 502); assert.match(bad.body.error, /Couldn't finish the sign-in to calendar/);
-    assert.deepEqual((await inspect()).signIns.map((entry: Json) => entry.step), ['start', 'complete']);
+    assert.deepEqual((await inspect()).signIns.map((entry: Json) => entry.step), ['gateway-start', 'start', 'complete']);
+    assert.equal((await inspect()).signIns[0].server, 'calendar', 'the gateway names the server as T3 asks');
     const target = { threadId: 'thread-alpha', providerThreadId: 'provider-alpha', server: 'calendar' };
     assert.deepEqual((await call('/api/mcp/sign-in/check', 'POST', target)).body, { signedIn: false, signedInAt: null });
     await new Promise((resolve) => setTimeout(resolve, 2200));
@@ -1440,7 +1447,7 @@ test('mcp: the gateway manages T3 MCP servers, keeps secrets write-only and read
 test('mcp: an older T3 without MCP settings shows nothing to manage', { timeout: 30000 }, async () => {
   const fixture = await createFixture();
   try {
-    assert.deepEqual((await fixture.request('/api/mcp')).body, { supported: false, servers: {}, projects: {} });
+    assert.deepEqual((await fixture.request('/api/mcp')).body, { supported: false, servers: {}, projects: {}, icons: {} });
     assert.equal((await fixture.request('/api/mcp/servers/docs', 'PUT', { url: 'https://docs.example.invalid' })).status, 409);
     assert.deepEqual((await fixture.request('/api/mcp/projects/project-alpha/effective')).body, { servers: null });
   } finally { await fixture.close(); }
