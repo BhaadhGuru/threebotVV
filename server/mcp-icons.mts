@@ -69,7 +69,7 @@ export function mcpIconSites(address: string): string[] {
   if (url.protocol !== "https:" || url.username || url.password) return [];
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
   if (net.isIP(host.replace(/^\[|\]$/g, "")) || !normalizeDomain(host)) return [];
-  const known = PRODUCT_SITES[host] ?? PRODUCT_SUFFIXES.find(([suffix]) => host.endsWith(suffix))?.[1];
+  const known = (Object.hasOwn(PRODUCT_SITES, host) ? PRODUCT_SITES[host] : undefined) ?? PRODUCT_SUFFIXES.find(([suffix]) => host.endsWith(suffix))?.[1];
   if (known) return [known];
   if (SHARED_HOSTS.some((suffix) => host.endsWith(suffix))) return [host];
   const labels = host.split(".");
@@ -82,7 +82,10 @@ export function mcpIconSites(address: string): string[] {
 
 /** The product's own icon address for an MCP host whose site doesn't show it, or null. */
 export function mcpIconImage(address: string): string | null {
-  try { return PRODUCT_ICONS[new URL(address).hostname.toLowerCase().replace(/\.$/, "")] ?? null; } catch { return null; }
+  let url: URL;
+  try { url = new URL(address); } catch { return null; }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  return url.protocol === "https:" && !url.username && !url.password && Object.hasOwn(PRODUCT_ICONS, host) ? PRODUCT_ICONS[host] : null;
 }
 
 export type McpIconResolver = (servers: Record<string, string>) => Promise<Record<string, string>>;

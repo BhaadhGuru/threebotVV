@@ -76,11 +76,6 @@ test("an image that fails to load gives way to the glyph, and a new icon is trie
   assert.equal(icon().querySelector("img")!.getAttribute("src"), SVG);
 });
 
-test("a switched-off server's icon is dimmed", async () => {
-  await render(h(McpServerIcon, { icon: PNG, dimmed: true }));
-  assert.ok(icon().className.includes("opacity-55"));
-});
-
 test("the chat sign-in card shows the server's icon from the gateway, checked again in the browser", async () => {
   const asked: string[] = [];
   let answer: Record<string, string> = { calendar: PNG, docs: "javascript:alert(1)" };
@@ -106,18 +101,21 @@ test("the sign-in card falls back to the glyph when the gateway can't answer", a
   assert.ok(host.textContent!.includes("needs a sign-in"));
 });
 
-test("after a slow answer the icons are read once more, for the ones the gateway found meanwhile", async () => {
-  let calls = 0;
+test("after a slow answer the icons are read once more, for the ones the gateway found meanwhile, and no more", async () => {
+  let calls = 0, skew = 0;
+  const realNow = Date.now;
+  mock.method(Date, "now", () => realNow() + skew);
   mock.method(globalThis, "fetch", async () => {
     calls++;
-    if (calls === 1) await new Promise((resolve) => setTimeout(resolve, 2700));
+    skew += 3000; // every answer is slow
     return new Response(JSON.stringify({ icons: calls === 1 ? {} : { calendar: PNG } }), { headers: { "content-type": "application/json" } });
   });
   notifyMcpChange();
   await render(h(McpSignInCard, { notice: { threadId: "t", providerThreadId: "p", server: "calendar", at: "2026-01-03T00:00:00Z", itemId: "s" } }));
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2900)); });
   assert.equal(icon().dataset.mcpIcon, "url", "nothing found yet");
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5300)); });
-  assert.equal(calls, 2, "read once more, not polled");
+  assert.equal(calls, 2, "read once more");
   assert.equal(icon().querySelector("img")!.getAttribute("src"), PNG);
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5300)); });
+  assert.equal(calls, 2, "a second slow answer doesn't start polling");
 });

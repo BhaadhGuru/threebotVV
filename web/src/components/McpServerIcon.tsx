@@ -24,8 +24,9 @@ export function useMcpIcons(environmentId?: string): Record<string, string> {
   const [state, setState] = useState<{ key: string; icons: Record<string, string> }>({ key: "", icons: {} });
   const key = environmentId ?? "local";
   useEffect(() => {
-    let live = true;
-    const load = () => void loadMcpIcons(environmentId).then((icons) => { if (live) setState({ key, icons }); });
+    // Only the latest read is shown: an older one that answers late never puts back icons from before a change.
+    let live = true, latest = 0;
+    const load = () => { const read = ++latest; void loadMcpIcons(environmentId).then((icons) => { if (live && read === latest) setState({ key, icons }); }); };
     load();
     const stop = onMcpChange(load);
     const stopStale = onMcpIconsStale((machine) => { if (machine === key) load(); });

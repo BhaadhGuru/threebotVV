@@ -104,7 +104,9 @@ export function gatewaySignIn(list: Pick<McpList, "gateway"> | null | undefined,
 // Icons by machine, read once and again after any MCP change: rows and sign-in cards share one request.
 const iconRequests = new Map<string, Promise<Record<string, string>>>();
 const iconListeners = new Set<(environmentId: string) => void>();
-onMcpChange(() => iconRequests.clear());
+/** Machines whose slow answer was already read again since the last MCP change: once, not a poll. */
+const iconRetried = new Set<string>();
+onMcpChange(() => { iconRequests.clear(); iconRetried.clear(); });
 /** Called when a machine's icons are worth reading again (`loadMcpIcons` has a newer answer). */
 export function onMcpIconsStale(listener: (environmentId: string) => void) { iconListeners.add(listener); return () => { iconListeners.delete(listener); }; }
 /** An answer slower than this stopped waiting for some icons, which the gateway goes on looking up. */
@@ -119,8 +121,9 @@ export function loadMcpIcons(environmentId?: string): Promise<Record<string, str
     const started = Date.now();
     const current: Promise<Record<string, string>> = mcpApi.icons(environmentId).then(({ icons }) => {
       // Once, a few seconds on, the icons the gateway was still looking up are there.
-      if (Date.now() - started > SLOW_ICONS_MS) setTimeout(() => {
+      if (Date.now() - started > SLOW_ICONS_MS && !iconRetried.has(key)) setTimeout(() => {
         if (iconRequests.get(key) !== current) return;
+        iconRetried.add(key);
         iconRequests.delete(key);
         iconListeners.forEach((listener) => listener(key));
       }, ICONS_RETRY_MS);
@@ -129,7 +132,7 @@ export function loadMcpIcons(environmentId?: string): Promise<Record<string, str
         return safe ? [[server, safe]] : [];
       }));
     }, () => {
-      iconRequests.delete(key);
+      if (iconRequests.get(key) === current) iconRequests.delete(key);
       return {};
     });
     request = current;

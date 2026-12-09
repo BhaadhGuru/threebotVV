@@ -10,7 +10,7 @@ import { Readable } from "node:stream";
 import sharp from "sharp";
 
 const DOMAIN = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
-const MAX_PAGE = 512 * 1024, MAX_ICON = 1024 * 1024, MAX_HOPS = 3, TIMEOUT = 8000;
+const MAX_PAGE = 512 * 1024, MAX_ICON = 1024 * 1024, MAX_ICO = 48 * 1024, MAX_HOPS = 3, TIMEOUT = 8000;
 const FOUND_FOR = 30 * 864e5, MISSING_FOR = 864e5, UNSURE_FOR = 5 * 60_000;
 const RASTER = /^image\/(png|jpeg|webp|gif|avif)\b/, ICO = /^image\/(x-icon|vnd\.microsoft\.icon)\b/, SVG = /^image\/svg\+xml\b/;
 
@@ -19,18 +19,28 @@ export const normalizeDomain = (value: unknown) => {
   return DOMAIN.test(domain) ? domain : null;
 };
 
+const subnets = (type: "ipv4" | "ipv6", ranges: [string, number][]) => {
+  const list = new net.BlockList();
+  for (const [address, prefix] of ranges) list.addSubnet(address, prefix, type);
+  return list;
+};
+const PRIVATE_V4 = subnets("ipv4", [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12],
+  ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 3]]);
+/** IPv6 on the internet is global unicast (2000::/3), less Teredo, documentation and 6to4, which wrap other addresses. */
+const GLOBAL_V6 = subnets("ipv6", [["2000::", 3]]);
+const SPECIAL_V6 = subnets("ipv6", [["2001::", 32], ["2001:db8::", 32], ["2002::", 16]]);
+
 /** Only public addresses: a saved login must never make the gateway probe the local network. */
 export function isPublicAddress(address: string): boolean {
-  if (net.isIPv4(address)) {
-    const [a, b, c] = address.split(".").map(Number);
-    return !(a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168) || (a === 192 && b === 0 && c === 0) || (a === 198 && (b === 18 || b === 19)));
-  }
+  if (net.isIPv4(address)) return !PRIVATE_V4.check(address, "ipv4");
   if (!net.isIPv6(address)) return false;
-  const value = address.toLowerCase();
-  const mapped = value.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return isPublicAddress(mapped[1]);
-  return !(value === "::" || value === "::1" || /^f[cd]/.test(value) || /^fe[89ab]/.test(value) || /^ff/.test(value) || value.startsWith("64:ff9b") || value.startsWith("::ffff:"));
+  // An IPv4 address written as IPv6 (`::ffff:7f00:1`, however spelled) is judged as the IPv4 address it is.
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(new URL(`http://[${address}]`).hostname.slice(1, -1));
+  if (mapped) {
+    const [high, low] = [parseInt(mapped[1], 16), parseInt(mapped[2], 16)];
+    return isPublicAddress([high >> 8, high & 255, low >> 8, low & 255].join("."));
+  }
+  return GLOBAL_V6.check(address, "ipv6") && !SPECIAL_V6.check(address, "ipv6");
 }
 
 async function readLimited(response: Response, limit: number) {
@@ -75,6 +85,8 @@ const isIco = (bytes: Buffer) => bytes.length >= 6 && bytes.readUInt16LE(0) === 
  */
 export function pinnedFetch(resolve: Resolver = lookup): Fetcher {
   return (url, init) => new Promise((done, fail) => {
+    // An address in the URL is connected to without any lookup, so only names are fetched.
+    if (net.isIP(url.hostname.replace(/^\[|\]$/g, ""))) return fail(new Error(`${url.hostname} is not a public address name`));
     const request = https.request(url, {
       method: "GET", headers: init.headers as Record<string, string>, signal: init.signal ?? undefined, agent: false,
       lookup: (hostname, options, callback) => {
@@ -91,7 +103,8 @@ export function pinnedFetch(resolve: Resolver = lookup): Fetcher {
       const status = response.statusCode ?? 502;
       const empty = status === 204 || status === 205 || status === 304;
       if (empty) response.resume();
-      done(new Response(empty ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers }));
+      // A status a Response can't hold (a server answering 999) is a failed request, not a crash.
+      try { done(new Response(empty ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers })); } catch (error) { response.destroy(); fail(error); }
     });
     request.on("error", fail);
     request.end();
@@ -114,7 +127,7 @@ export function createSiteIcons({ dir, fetcher, resolve = lookup, now = Date.now
   async function fetchPublic(start: string | URL, limit: number) {
     let url = new URL(start);
     for (let hop = 0; hop <= MAX_HOPS; hop++) {
-      if (url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443")) return null;
+      if (url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443") || !normalizeDomain(url.hostname)) return null;
       const addresses = await resolve(url.hostname, { all: true }).catch(() => []);
       if (!addresses.length || !addresses.every(({ address }) => isPublicAddress(address))) return null;
       const response = await request(url, { redirect: "manual", signal: AbortSignal.timeout(TIMEOUT), headers: { accept: "text/html,image/*;q=0.9,*/*;q=0.5", "user-agent": "Threebot (site icon)" } });
@@ -139,7 +152,8 @@ export function createSiteIcons({ dir, fetcher, resolve = lookup, now = Date.now
     if (!ICO.test(type) && !untypedIco && !RASTER.test(type) && !SVG.test(type)) return null;
     // Only an .ico's own bytes are passed on as they are; whatever else a server calls an image (a PNG served
     // as .ico, say) is decoded and re-encoded, so nothing else from the site reaches the browser, SVG scripts included.
-    if (isIco(bytes)) return { type: "image/x-icon", bytes };
+    // One too big for a page to show (a data URL is kept under 64 KB) gives way to the site's next icon.
+    if (isIco(bytes)) return bytes.length <= MAX_ICO ? { type: "image/x-icon", bytes } : null;
     const png = await sharp(bytes, { limitInputPixels: 16e6 }).resize(96, 96, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer().catch(() => null);
     return png && { type: "image/png", bytes: png };
   }

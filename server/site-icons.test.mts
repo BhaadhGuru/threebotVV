@@ -17,8 +17,10 @@ test("only real public hostnames are accepted", () => {
 });
 
 test("private, loopback and metadata addresses are refused", () => {
-  for (const address of ["10.0.0.1", "127.0.0.1", "169.254.169.254", "172.16.0.1", "192.168.1.137", "100.87.182.51", "::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1"]) assert.equal(isPublicAddress(address), false, address);
-  for (const address of ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"]) assert.equal(isPublicAddress(address), true, address);
+  for (const address of ["10.0.0.1", "127.0.0.1", "169.254.169.254", "172.16.0.1", "192.168.1.137", "100.87.182.51", "::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1",
+    // IPv4 inside IPv6, old site-local, 6to4, Teredo, documentation, discard and spelled-out forms.
+    "::127.0.0.1", "::7f00:1", "::", "fec0::1", "2002:7f00:1::", "2001:0::1", "2001:db8::1", "100::1", "0:0:0:0:0:0:0:1", "0:0:0:0:0:ffff:127.0.0.1", "not an address"]) assert.equal(isPublicAddress(address), false, address);
+  for (const address of ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946", "2a00:1450:4001:80b::200e", "::ffff:93.184.216.34"]) assert.equal(isPublicAddress(address), true, address);
 });
 
 test("the largest declared icon comes first", () => {
@@ -108,6 +110,13 @@ test("an .ico must be an icon file, whatever its server calls it", async () => w
   assert.equal((await sharp(mislabelled!.bytes).metadata()).width, 96);
 }));
 
+test("an .ico too big to show is passed over for the site's next icon", async () => withDir(async (dir) => {
+  const big = Buffer.concat([Buffer.from([0, 0, 1, 0, 4, 0]), Buffer.alloc(60 * 1024)]);
+  const fetcher = async (url: URL) => url.pathname === "/" ? reply('<link rel="icon" href="/big.ico">', "text/html")
+    : url.pathname === "/big.ico" ? reply(new Uint8Array(big), "image/x-icon") : url.pathname === "/favicon.png" ? reply(png, "image/png") : reply("", "text/plain", 404);
+  assert.equal((await createSiteIcons({ dir, fetcher, resolve: publicDns }).get("example.com"))!.type, "image/png");
+}));
+
 test("a product's icon at a known address is fetched once, public HTTPS only", async () => withDir(async (dir) => {
   const seen: string[] = [];
   const icons = createSiteIcons({ dir, fetcher: async (url: URL) => { seen.push(url.href); return reply(png, "image/png"); }, resolve: publicDns });
@@ -127,18 +136,24 @@ test("a page or image past its size limit is cut off, never read whole", async (
 }));
 
 test("a redirect to a plain-HTTP or private address is not followed", async () => withDir(async (dir) => {
-  for (const location of ["http://example.com/", "https://127.0.0.1/", "https://169.254.169.254/latest/meta-data/", "https://[::1]/"]) {
+  for (const [index, location] of ["http://example.com/", "https://127.0.0.1/", "https://169.254.169.254/latest/meta-data/", "https://[::1]/", "https://[::7f00:1]/", "https://[fec0::1]/", "https://93.184.216.34/"].entries()) {
+    // Each its own site, so no answer comes from the cache.
+    const site = `site${index}.example.com`;
     const seen: string[] = [];
     const resolve = async (host: string) => [{ address: host.replace(/^\[|\]$/g, "").match(/^[\d.]+$|:/) ? host.replace(/^\[|\]$/g, "") : "93.184.216.34", family: 4 }];
     const fetcher = async (url: URL) => { seen.push(url.href); return reply("", "text/plain", 301, { location }); };
-    assert.equal(await createSiteIcons({ dir, fetcher, resolve }).get("example.com"), null, location);
-    assert.ok(seen.every((href) => href.startsWith("https://example.com/")), `${location}: ${seen}`);
+    assert.equal(await createSiteIcons({ dir, fetcher, resolve }).get(site), null, location);
+    assert.ok(seen.length && seen.every((href) => href.startsWith(`https://${site}/`)), `${location}: ${seen}`);
   }
 }));
 
 test("the connection itself only goes to a public address, so DNS rebinding can't reach the local network", async () => {
   for (const address of ["127.0.0.1", "10.1.2.3", "169.254.169.254", "::1", "fd00::1", "::ffff:192.168.0.1"]) {
     await assert.rejects(pinnedFetch(async () => [{ address }])(new URL("https://rebind.example.com/"), { signal: AbortSignal.timeout(5000) }), /not a public address/, address);
+  }
+  // An address in the URL itself never goes through a name lookup, so it is refused outright.
+  for (const href of ["https://127.0.0.1:1/", "https://[::1]:1/"]) {
+    await assert.rejects(pinnedFetch(publicDns)(new URL(href), { signal: AbortSignal.timeout(5000) }), /not a public address/, href);
   }
   // A name that answers public first and private second: the first check passes, the connection is refused.
   let asked = 0;

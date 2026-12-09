@@ -73,7 +73,8 @@ export function McpServersPane() {
   if (!list) return <>{switcher}{error ? <p role="alert" className="px-1 text-[13px] text-danger">{error}</p> : <div role="status" className="grid h-32 place-items-center"><Spinner /></div>}</>;
   if (!list.supported) return <>{switcher}<Unsupported machine={remote?.label} /></>;
   const names = Object.keys(list.servers).sort();
-  const icons = { ...list.icons, ...foundIcons };
+  // T3's own icon for a server wins over one the gateway found on its site.
+  const icons = { ...foundIcons, ...list.icons };
   const directPeers = machines.filter((machine) => !machine.local);
   const toggle = async (name: string, on: boolean) => {
     setBusy(name);
@@ -165,6 +166,8 @@ function CopyFromMachine({ taken, onCopy }: { taken: string[]; onCopy: (copy: { 
   const [servers, setServers] = useState<Record<string, McpServer> | null | "unsupported">(null);
   const [icons, setIcons] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
+  // The same icons that machine's own settings show: T3's, else the ones its gateway found.
+  const found = useMcpIcons(open ?? undefined);
   useEffect(() => { if (!machines) void loadMachines(); }, [machines]);
   useEffect(() => {
     if (!open) return;
@@ -188,7 +191,7 @@ function CopyFromMachine({ taken, onCopy }: { taken: string[]; onCopy: (copy: { 
           : servers === "unsupported" ? <p className="text-[13px] text-muted">That machine's T3 Code can't share its MCP servers.</p>
           : !Object.keys(servers).length ? <p className="text-[13px] text-muted">No MCP servers there.</p>
           : Object.keys(servers).sort().map((name) => <div key={name} className="flex items-center gap-3 py-1.5">
-            <McpServerIcon icon={icons[name]} command={servers[name].command !== undefined} size={24} />
+            <McpServerIcon icon={icons[name] ?? found[name]} command={servers[name].command !== undefined} size={24} />
             <span className="min-w-0 flex-1"><span className="block text-[13px]">{name}{taken.includes(name) && <span className="text-muted"> · here too</span>}</span>
               <span className="block truncate font-mono text-[12px] text-muted">{serverSummary(servers[name])}</span></span>
             <Pill variant="soft" onClick={() => onCopy({ name, server: withoutSecrets(servers[name]) })} aria-label={`Copy ${name}`}><Copy size={13} /> Copy</Pill>
@@ -227,7 +230,7 @@ function ServerRow({ name, icon, command, summary, tag, enabled, busy, needsSign
 export function BotMcpSection({ bot }: { bot: Bot }) {
   const { list, error, reload } = useMcpList();
   const foundIcons = useMcpIcons();
-  const icons = { ...list?.icons, ...foundIcons };
+  const icons = { ...foundIcons, ...list?.icons };
   const { notices } = useSignInNotices([bot.mainThreadId]);
   const [editing, setEditing] = useState<{ name: string | null } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
